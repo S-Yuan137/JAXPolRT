@@ -134,12 +134,13 @@ def _compare(frequency, observed, observed_tau, field):
     # POLARIS's Einstein source uses the line center and catalog energy.
     matched = actual * (source / np.asarray(planck_nu(frequency, TEMPERATURE)))[:, None]
     observed_iv = observed[:, [0, 3]]
+    actual_iv = actual[:, [0, 3]]
     scale = np.max(np.abs(observed_iv), axis=0)
 
     def error(candidate):
         return np.max(np.abs(candidate - observed_iv), axis=0) / scale
 
-    raw_error = error(actual[:, [0, 3]])
+    raw_error = error(actual_iv)
     analytic_error = error(reference)
     matched_error = error(matched[:, [0, 3]])
     depth_error = np.max(np.abs(optical_depth.mean(axis=-1) - observed_tau))
@@ -149,7 +150,7 @@ def _compare(frequency, observed, observed_tau, field):
     np.testing.assert_array_less(matched_error, 1e-6)
     np.testing.assert_array_less(depth_error, 1e-8)
     np.testing.assert_array_less(linear_error, 1e-12)
-    return {
+    report = {
         "voigt_damping": float(damping),
         "abs_split_over_sigma": abs(separation) / sigma,
         "peak_individual_mode_optical_depth": float(
@@ -162,6 +163,71 @@ def _compare(frequency, observed, observed_tau, field):
         "optical_depth_max_abs_error": float(depth_error),
         "polaris_max_linear_over_peak_i": float(linear_error),
     }
+    return report, actual_iv
+
+
+def _plot_comparison(path, frequency, observed, model):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    velocity_km_s = (1 - frequency / REST_FREQUENCY) * C / 1e3
+    residual_ppm = (model - observed) / np.max(np.abs(observed), axis=0) * 1e6
+    residual_limit = 1.18 * np.max(np.abs(residual_ppm))
+    fig, axes = plt.subplots(
+        2, 2, figsize=(9.6, 5.8), sharex="col", gridspec_kw={"height_ratios": (3, 1.2)}
+    )
+    fig.subplots_adjust(left=0.11, right=0.98, top=0.74, bottom=0.18, wspace=0.25, hspace=0.14)
+    fig.text(
+        0.11, 0.952, "H I 21 cm Zeeman transfer", fontsize=18, fontweight="bold", color="#182a39"
+    )
+    fig.text(
+        0.11, 0.902, r"Uniform LTE cube, $B_z=+3$ mG along the line of sight, 65 velocity channels",
+        fontsize=10, color="#425365",
+    )
+
+    for column, component in enumerate(("I", "V")):
+        spectrum, residual = axes[:, column]
+        spectrum.set_title(f"Stokes {component}", loc="left", color="#182a39", fontsize=11)
+        spectrum.plot(
+            velocity_km_s, model[:, column] / 1e-20, color="#17608b", lw=2,
+            label="JAXPolRT Gaussian LTE",
+        )
+        spectrum.plot(
+            velocity_km_s, observed[:, column] / 1e-20, linestyle="none", marker="o",
+            markerfacecolor="none", markeredgecolor="#ad4e2a", markeredgewidth=0.85,
+            markersize=3.8, label="POLARIS Voigt LTE",
+        )
+        if component == "V":
+            spectrum.axhline(0, color="#aebbc5", lw=0.8, zorder=0)
+        residual.axhline(0, color="#aebbc5", lw=0.8, zorder=0)
+        residual.plot(velocity_km_s, residual_ppm[:, column], color="#17608b", lw=1.4)
+        residual.set_ylim(-residual_limit, residual_limit)
+        residual.text(
+            0.98, 0.07, f"Peak |residual| {np.max(np.abs(residual_ppm[:, column])):.2f} ppm",
+            transform=residual.transAxes, ha="right", va="bottom", fontsize=8, color="#425365",
+        )
+        residual.set_xlabel(r"Radio velocity (km s$^{-1}$)", labelpad=5)
+
+    for axis in axes.flat:
+        axis.spines[["top", "right"]].set_visible(False)
+        axis.spines[["left", "bottom"]].set_color("#aebbc5")
+        axis.tick_params(colors="#364758", labelsize=9)
+        axis.grid(axis="y", color="#e5ebef", linewidth=0.7)
+        axis.set_axisbelow(True)
+        axis.set_xlim(velocity_km_s[0], velocity_km_s[-1])
+    axes[0, 0].set_ylabel("Specific intensity\n" r"($10^{-20}$ W m$^{-2}$ Hz$^{-1}$ sr$^{-1}$)")
+    axes[1, 0].set_ylabel("Residual (ppm)")
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.105, 0.875), ncol=2, frameon=False)
+    fig.text(
+        0.11, 0.065, "Raw residuals are JAXPolRT minus POLARIS, in ppm of each POLARIS Stokes peak.",
+        fontsize=9, color="#425365",
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(path, dpi=200, facecolor="white")
+    plt.close(fig)
 
 
 def main():
@@ -170,6 +236,7 @@ def main():
     parser.add_argument("--gas", type=Path, required=True, help="Official input/gas/h1.dat")
     parser.add_argument("--zeeman", type=Path, required=True, help="Official input/gas/h1_zeeman.dat")
     parser.add_argument("--workdir", type=Path, required=True, help="Parent directory for run files")
+    parser.add_argument("--plot", type=Path, help="Save an optional figure of the positive-field comparison")
     args = parser.parse_args()
 
     executable = shutil.which(args.polaris)
@@ -188,13 +255,18 @@ def main():
     negative = _run_polaris(str(Path(executable).resolve()), gas, zeeman, directory / "negative", -FIELD)
     np.testing.assert_array_equal(positive[0], negative[0])
     np.testing.assert_allclose(positive[1], negative[1] * [1, 1, 1, -1], rtol=1e-9, atol=1e-32)
+    positive_report, positive_model = _compare(*positive, FIELD)
+    negative_report, _ = _compare(*negative, -FIELD)
     report = {
         "jax": jax.__version__,
         "channels": CHANNELS,
-        "positive_b_z": _compare(*positive, FIELD),
-        "negative_b_z": _compare(*negative, -FIELD),
+        "positive_b_z": positive_report,
+        "negative_b_z": negative_report,
         "run_directory": str(directory),
     }
+    if args.plot is not None:
+        _plot_comparison(args.plot, positive[0], positive[1][:, [0, 3]], positive_model)
+        report["plot"] = str(args.plot.resolve())
     print(json.dumps(report, indent=2))
 
 

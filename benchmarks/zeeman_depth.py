@@ -148,14 +148,16 @@ def _cold_foreground():
 
     forward = render(np.array([0, 1]))
     reverse = render(np.array([1, 0]))
+    forward_reference = exact((0, 1))
+    reversed_reference = exact((1, 0))
     model_error = max(
-        max(relative_errors(forward, exact((0, 1)), (("I", 0), ("V", 3))).values()),
-        max(relative_errors(reverse, exact((1, 0)), (("I", 0), ("V", 3))).values()),
+        max(relative_errors(forward, forward_reference, (("I", 0), ("V", 3))).values()),
+        max(relative_errors(reverse, reversed_reference, (("I", 0), ("V", 3))).values()),
     )
     middle = channels.size // 2
     forward_dip = 1 - forward[middle, 0] / forward[:, 0].max()
     reverse_dip = 1 - reverse[middle, 0] / reverse[:, 0].max()
-    return channels, forward, reverse, {
+    return channels, (forward, reverse), (forward_reference, reversed_reference), {
         "exact_circular_mode_peak_normalized_error": model_error,
         "cold_foreground_line_center_dip_fraction": float(forward_dip),
         "hot_foreground_line_center_dip_fraction": float(reverse_dip),
@@ -198,18 +200,24 @@ def run(crop, output_dir, plot):
         display_ray, _ray_for_peak(thick[..., 3]), _ray_for_peak(np.hypot(thick[..., 1], thick[..., 2])),
         (density.shape[0] // 2, density.shape[1] // 2),
     )))
+    display_index = rays.index(display_ray)
     case_results = []
+    references = []
     for tau, model in zip(TARGET_DEPTHS, predictions):
         cases = np.stack([model[:, x, y, :] for x, y in rays], axis=1)
         reference = np.stack([
             _integrate_scipy_ray(tau * opacity[:, x, y], blackbody[:, x, y], incident) - incident
             for x, y in rays
         ], axis=1)
+        references.append(reference)
         total = model + background
         cone_margin = total[..., 0] - np.linalg.norm(total[..., 1:], axis=-1)
         case_results.append({
             "peak_scalar_optical_depth": tau,
             "scipy_iquv_peak_normalized_error": relative_errors(cases, reference, COMPONENTS),
+            "plotted_ray_scipy_iv_peak_normalized_error": relative_errors(
+                cases[:, display_index], reference[:, display_index], (("I", 0), ("V", 3)),
+            ),
             "thin_approx_peak_normalized_error": relative_errors(tau * thin, model, COMPONENTS),
             "max_continuum_subtracted_i_si": float(model[..., 0].max()),
             "min_stokes_cone_margin_over_peak_i": float(cone_margin.min() / total[..., 0].max()),
@@ -221,7 +229,10 @@ def run(crop, output_dir, plot):
         render, channels, center[x, y], TARGET_DEPTHS[-1] * strength[x, y], field[x, y],
         temperature[x, y], incident, thick[:, x, y],
     )
-    slab_channels, slab_forward, slab_reversed, slab = _cold_foreground()
+    slab_channels, (slab_forward, slab_reversed), (slab_reference, slab_reversed_reference), slab = (
+        _cold_foreground()
+    )
+    references = np.stack(references)
     report = {
         "jax": jax.__version__,
         "crop": crop.name,
@@ -257,7 +268,9 @@ def run(crop, output_dir, plot):
         output_dir / "zeeman_depth_observables.npz", velocity_kms=radio_velocity(channels),
         peak_optical_depths=np.array(TARGET_DEPTHS), continuum_subtracted_stokes=np.stack(predictions),
         first_order_thick=TARGET_DEPTHS[-1] * thin, reversed_thick=reverse,
+        reference_rays_xy=np.asarray(rays), scipy_reference_stokes=references,
         slab_velocity_kms=radio_velocity(slab_channels), slab_forward=slab_forward, slab_reversed=slab_reversed,
+        slab_reference=slab_reference, slab_reversed_reference=slab_reversed_reference,
     )
     (output_dir / "zeeman_depth_summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if plot:
@@ -267,6 +280,8 @@ def run(crop, output_dir, plot):
             output_dir / "zeeman_depth_diagnostics.png", radio_velocity(channels), TARGET_DEPTHS,
             np.stack([cube[:, x, y] for cube in predictions]), TARGET_DEPTHS[-1] * thin[:, x, y],
             reverse[:, x, y], display_ray, radio_velocity(slab_channels), slab_forward, slab_reversed,
+            reference_spectra=references[:, :, display_index], slab_reference=slab_reference,
+            slab_reversed_reference=slab_reversed_reference,
         )
     return report
 

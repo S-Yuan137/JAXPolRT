@@ -123,17 +123,18 @@ python -m pip install -e '.[test,prototype]'
 python benchmarks/zeeman_depth.py --output-dir /tmp/jaxpolrt-zeeman-depth
 ```
 
-The CATS example sweeps peak scalar optical depths 0.001, 1 and 5 with prescribed LTE temperatures and a 2.725 K incident background. At the thickest setting the first-order thin approximation differs from the finite-depth intensity by up to 287% of the finite-depth peak. The figure shows changes in the shapes of both I and V, as well as a separate two-layer slab with a cold foreground and a 50.7% central absorption dip. Independent SciPy integrations of four representative rays agreed to within $1.75\times10^{-12}$ of the peak of the relevant Stokes component. [Zeeman figure](docs/zeeman_depth_diagnostics.png) · [Numerical results](docs/zeeman_depth_report.json)
+The CATS example sweeps peak scalar optical depths 0.001, 1 and 5 with prescribed LTE temperatures and a 2.725 K incident background. At the thickest setting the first-order thin approximation differs from the finite-depth intensity by up to 287% of the finite-depth peak. The figure overlays the independent SciPy DOP853 spectra for the same plotted ray on Stokes I and V. The two-layer slab panel overlays its analytical circular-mode reference. Independent SciPy integrations of four representative rays agreed to within $1.75\times10^{-12}$ of the peak of the relevant Stokes component. The output NPZ includes the reference spectra and their ray coordinates. [Zeeman figure](docs/zeeman_depth_diagnostics.png) · [Numerical results](docs/zeeman_depth_report.json)
 
-For the separate H I comparison, supply the official POLARIS executable and its gas catalogs. The example compares both magnetic field polarities in a longitudinal slab with peak circular-mode optical depth 3.59. [POLARIS comparison and conventions](docs/milestones.md#longitudinal-h-i-comparison-with-polaris)
+For the separate H I 21 cm comparison, supply the official POLARIS executable and its gas catalogs. The example compares both magnetic field polarities in a longitudinal slab with peak circular-mode optical depth 3.59. The optional figure overlays the raw POLARIS I and V spectra and shows the residuals. [POLARIS spectral figure](docs/polaris_zeeman_diagnostics.png) · [Comparison and conventions](docs/milestones.md#longitudinal-h-i-comparison-with-polaris)
 
 ```sh
-python -m pip install -e '.[benchmark]'
+python -m pip install -e '.[benchmark,prototype]'
 python benchmarks/polaris_zeeman.py \
   --polaris /path/to/polaris \
   --gas /path/to/POLARIS/input/gas/h1.dat \
   --zeeman /path/to/POLARIS/input/gas/h1_zeeman.dat \
-  --workdir /tmp/jaxpolrt-polaris
+  --workdir /tmp/jaxpolrt-polaris \
+  --plot /tmp/jaxpolrt-polaris/diagnostics.png
 ```
 
 ### Run the Kratos-polrad analytical cases
