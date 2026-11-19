@@ -1,7 +1,9 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
+from jaxpolrt import render_zeeman_triplet, zeeman_triplet_coefficients
 from jaxpolrt.dust import integrate_optically_thin
 from jaxpolrt.zeeman import weak_zeeman_emissivity
 
@@ -95,3 +97,207 @@ def test_velocity_components_mix_with_frequency_dependent_field_weights():
     )
     effective_fields = result[:, 3] / (coefficient * derivative.sum(axis=-1))
     np.testing.assert_allclose(effective_fields, fields, atol=0.01)
+
+
+def _blackbody(frequency, temperature):
+    planck, boltzmann, speed_of_light = 6.62607015e-34, 1.380649e-23, 299792458.0
+    exponent = planck * frequency / (boltzmann * temperature)
+    return (2 * planck / speed_of_light**2) * frequency**3 / np.expm1(exponent)
+
+
+def _gaussian(offset, sigma):
+    return np.exp(-0.5 * (offset / sigma) ** 2) / (np.sqrt(2 * np.pi) * sigma)
+
+
+@pytest.mark.parametrize("reference_tau, field_sign", [(1e-4, 1), (1.2, 1), (8.0, -1)])
+def test_longitudinal_sigma_modes_transfer(reference_tau, field_sign):
+    center, sigma, coefficient, length = 1.665e9, 6000.0, 2300.0, 1.4
+    offset = sigma * np.array([-2.0, -0.45, 0.0, 0.7, 2.1])
+    frequencies = center + offset
+    temperature = 14.0
+    blackbody = _blackbody(frequencies, temperature)
+    incident = np.array([0.37, -0.06, 0.11, -0.13])
+    bz = 1.8 * field_sign
+    extinction = reference_tau / (length * _gaussian(0.0, sigma))
+
+    tau_right = extinction * length * _gaussian(offset + coefficient * bz, sigma)
+    tau_left = extinction * length * _gaussian(offset - coefficient * bz, sigma)
+    right = (incident[0] + incident[3]) * np.exp(-tau_right) - np.expm1(-tau_right)
+    left = (incident[0] - incident[3]) * np.exp(-tau_left) - np.expm1(-tau_left)
+    attenuation = np.exp(-0.5 * (tau_right + tau_left))
+    expected = np.stack((
+        0.5 * (right + left), incident[1] * attenuation,
+        incident[2] * attenuation, 0.5 * (right - left),
+    ), axis=-1)
+
+    actual = render_zeeman_triplet(
+        frequencies[:, None], center, sigma, extinction, np.array([0, 0, bz]),
+        coefficient, temperature, length, stokes_in=blackbody[:, None] * incident,
+    )
+
+    np.testing.assert_allclose(actual / blackbody[:, None], expected, rtol=2e-12, atol=2e-13)
+
+
+@pytest.mark.parametrize("angle", [0.0, np.pi / 4])
+def test_transverse_triplet_selects_pi_polarization_in_the_sky_plane(angle):
+    center, sigma, coefficient, length = 1.665e9, 5500.0, 4400.0, 2.0
+    field_strength = 1.6
+    offset = sigma * np.array([-1.4, 0.0, 1.4])
+    frequencies = center + offset
+    temperature = 8.0
+    blackbody = _blackbody(frequencies, temperature)
+    extinction = 2.7 / (length * _gaussian(0.0, sigma))
+    field = field_strength * np.array([np.cos(angle), np.sin(angle), 0.0])
+
+    shift = coefficient * field_strength
+    tau_pi = extinction * length * _gaussian(offset, sigma)
+    tau_sigma = 0.5 * extinction * length * (
+        _gaussian(offset + shift, sigma) + _gaussian(offset - shift, sigma)
+    )
+    parallel, perpendicular = -np.expm1(-tau_pi), -np.expm1(-tau_sigma)
+    linear = 0.5 * (parallel - perpendicular)
+    expected = np.stack((
+        0.5 * (parallel + perpendicular), linear * np.cos(2 * angle),
+        linear * np.sin(2 * angle), np.zeros_like(linear),
+    ), axis=-1)
+
+    actual = render_zeeman_triplet(
+        frequencies[:, None], center, sigma, extinction, field, coefficient, temperature, length,
+    )
+
+    np.testing.assert_allclose(actual / blackbody[:, None], expected, rtol=2e-12, atol=2e-13)
+
+
+def test_oblique_triplet_lte_equilibrium_and_zero_temperature_opacity():
+    center, sigma, frequency, coefficient = 1.665e9, 4200.0, 1.665002e9, -5100.0
+    extinction, temperature, length = 3e4, 16.0, 1.2
+    fields = np.array([[0.5, -0.9, 0.7], [1.1, 0.3, -0.8]])
+    magnitude = np.linalg.norm(fields, axis=-1)
+    x, y, z = (fields / magnitude[:, None]).T
+    shift = coefficient * magnitude
+    pi = _gaussian(frequency - center, sigma)
+    right = _gaussian(frequency - center + shift, sigma)
+    left = _gaussian(frequency - center - shift, sigma)
+    sigma_mean = 0.5 * (right + left)
+    eta = 0.5 * extinction * np.stack((
+        pi * (1 - z**2) + sigma_mean * (1 + z**2),
+        (pi - sigma_mean) * (x**2 - y**2),
+        (pi - sigma_mean) * 2 * x * y,
+        (right - left) * z,
+    ), axis=-1)
+
+    matrix, source = zeeman_triplet_coefficients(
+        frequency, center, sigma, extinction, fields, coefficient, np.array([temperature, 0.0])
+    )
+
+    np.testing.assert_allclose(matrix[:, 0, :], eta, rtol=2e-13)
+    np.testing.assert_allclose(matrix[:, :, 0], eta, rtol=2e-13)
+    expected_polarized_block = eta[:, :1, None] * np.eye(3)
+    np.testing.assert_allclose(matrix[:, 1:, 1:], expected_polarized_block, rtol=2e-13)
+    assert np.all(eta[:, 0] >= np.linalg.norm(eta[:, 1:], axis=-1))
+
+    blackbody = _blackbody(frequency, temperature)
+    np.testing.assert_allclose(source[0] / blackbody, eta[0], rtol=2e-13)
+    np.testing.assert_array_equal(source[1], np.zeros(4))
+    equilibrium = np.array([blackbody, 0.0, 0.0, 0.0])
+    output = jax.jit(render_zeeman_triplet)(
+        frequency, center, sigma, extinction, fields, coefficient, temperature,
+        length, stokes_in=equilibrium,
+    )
+    np.testing.assert_allclose(output / blackbody, equilibrium / blackbody, atol=3e-13)
+
+
+def test_triplet_zero_field_derivative_matches_weak_field_limit():
+    center, sigma, coefficient, length = 1.665e9, 6200.0, 3300.0, 1.4
+    frequency, temperature = center - sigma, 15.0
+    extinction = 2.4 / (length * _gaussian(0.0, sigma))
+    blackbody = _blackbody(frequency, temperature)
+    incident = 0.16 * blackbody
+
+    def source(field):
+        _, j = zeeman_triplet_coefficients(
+            frequency, center, sigma, extinction, field, coefficient, temperature,
+        )
+        return j / blackbody
+
+    def observation(field):
+        return render_zeeman_triplet(
+            frequency, center, sigma, extinction, field, coefficient, temperature,
+            length, stokes_in=jnp.array([incident, 0.0, 0.0, 0.0]),
+        ) / blackbody
+
+    def weak(field):
+        return weak_zeeman_emissivity(
+            frequency, center, sigma, extinction, field, coefficient,
+        )[3]
+
+    zero_field = jnp.zeros(3)
+    d_eta_v_d_bz = jax.grad(weak)(0.0)
+    source_derivative = np.zeros((4, 3))
+    source_derivative[3, 2] = d_eta_v_d_bz
+    np.testing.assert_allclose(jax.jit(jax.jacrev(source))(zero_field), source_derivative, atol=2e-13)
+
+    tau = extinction * length * _gaussian(frequency - center, sigma)
+    observation_derivative = source_derivative * (1 - incident / blackbody) * length * np.exp(-tau)
+    np.testing.assert_allclose(
+        jax.jit(jax.jacfwd(observation))(zero_field), observation_derivative, atol=2e-13,
+    )
+
+    # For very small splitting, subtracting the nominally equal sigma
+    # profiles directly would lose precision before extracting Stokes V.
+    tiny_bz = 1e-10 * sigma / coefficient
+    positive = source(jnp.array([0.0, 0.0, tiny_bz]))[3]
+    negative = source(jnp.array([0.0, 0.0, -tiny_bz]))[3]
+    np.testing.assert_allclose(positive / tiny_bz, d_eta_v_d_bz, rtol=2e-10)
+    np.testing.assert_allclose(negative, -positive, rtol=2e-13)
+
+
+def test_thick_cold_foreground_self_absorbs_and_order_matters():
+    center, broad_sigma, coefficient = 1.665e9, 6000.0, 1700.0
+    frequencies = center + broad_sigma * np.array([-1.5, 0.0, 1.5])
+    centers = np.array([center - 500.0, center + 300.0])
+    sigmas = broad_sigma * np.array([1.0, 0.45])
+    temperature = np.array([35.0, 4.0])
+    fields = np.array([[0.0, 0.0, 0.6], [0.0, 0.0, -0.5]])
+    lengths = np.array([0.9, 1.3])
+    extinction = np.array([4.0, 7.0]) / (lengths * _gaussian(0.0, sigmas))
+    offset = frequencies[:, None] - centers
+    tau_right = extinction * lengths * _gaussian(offset + coefficient * fields[:, 2], sigmas)
+    tau_left = extinction * lengths * _gaussian(offset - coefficient * fields[:, 2], sigmas)
+    blackbody = _blackbody(frequencies[:, None], temperature)
+
+    def reference(order):
+        right = np.zeros(frequencies.shape)
+        left = np.zeros_like(right)
+        for index in order:
+            right = right * np.exp(-tau_right[:, index]) - blackbody[:, index] * np.expm1(-tau_right[:, index])
+            left = left * np.exp(-tau_left[:, index]) - blackbody[:, index] * np.expm1(-tau_left[:, index])
+        return np.stack((0.5 * (right + left), np.zeros_like(right),
+                         np.zeros_like(right), 0.5 * (right - left)), axis=-1)
+
+    @jax.jit
+    def render(scale, order):
+        ordered_centers, ordered_sigmas, ordered_extinction = (
+            jnp.asarray(value)[order] for value in (centers, sigmas, extinction)
+        )
+        ordered_fields, ordered_temperature, ordered_lengths = (
+            jnp.asarray(value)[order] for value in (fields, temperature, lengths)
+        )
+        return render_zeeman_triplet(
+            frequencies[:, None], ordered_centers, ordered_sigmas, scale * ordered_extinction,
+            ordered_fields, coefficient, ordered_temperature, ordered_lengths,
+        )
+
+    forward_order, reverse_order = np.array([0, 1]), np.array([1, 0])
+    forward = render(1.0, forward_order)
+    reverse = render(1.0, reverse_order)
+    normalization = blackbody[:, :1]
+    np.testing.assert_allclose(forward / normalization, reference(forward_order) / normalization, atol=2e-13)
+    np.testing.assert_allclose(reverse / normalization, reference(reverse_order) / normalization, atol=2e-13)
+    assert forward[1, 0] < 0.3 * min(forward[0, 0], forward[2, 0])
+    assert reverse[1, 0] > 5 * forward[1, 0]
+
+    step = 1e-5
+    derivative = jax.jacfwd(render, argnums=0)(1.0, forward_order)
+    difference = (render(1.0 + step, forward_order) - render(1.0 - step, forward_order)) / (2 * step)
+    np.testing.assert_allclose(derivative / normalization, difference / normalization, rtol=1e-8, atol=1e-10)

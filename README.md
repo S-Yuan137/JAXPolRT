@@ -1,6 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and optically thin weak Zeeman models for Cartesian grids, plus a full-Stokes formal solver for rays with prescribed coefficients.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer for Cartesian grids, a Rayleigh source for prescribed illumination, and a full-Stokes formal solver for rays with prescribed coefficients.
+
+[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Continuum and joint inversion example](#run-the-finite-depth-prototype) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -12,7 +14,7 @@ JAX_ENABLE_X64=1 python examples/molecular_cloud.py
 JAX_ENABLE_X64=1 python -m pytest
 ```
 
-The example synthesizes a continuum Stokes map and a Zeeman spectral cube from the same grid. It differentiates the continuum Stokes $I$ with respect to a density scale and the line Stokes $V$ with respect to a line-of-sight field scale.
+The introductory optically thin example synthesizes a continuum Stokes map and a Zeeman spectral cube from the same grid. It differentiates the continuum Stokes $I$ with respect to a density scale and the line Stokes $V$ with respect to a line-of-sight field scale.
 
 ## Optically thin thermal dust
 
@@ -32,7 +34,13 @@ For positive $\kappa_P f$, the electric-vector orientation is perpendicular to t
 
 For finite depth, `thermal_dust_coefficients(...)` returns the LTE Stokes propagation matrix and emissivity. It evaluates the opacity independently of temperature, so a cold foreground still absorbs. `render_thermal_dust(frequency_hz, temperature_k, density, kappa_i, kappa_p, magnetic_field, ds, alignment=1.0, *, stokes_in=None)` propagates those coefficients along the last sample axis. Order cells from the far boundary toward the observer and use leading axes for image positions or frequency. For example, shape frequency as `(n_freq, 1, 1, 1)` and density as `(nx, ny, nz)` to obtain `(n_freq, nx, ny, 4)` intensities. The model includes thermal emission and dichroic absorption with zero scattering and dispersion.
 
-## Optically thin weak Zeeman emission
+## Zeeman line transfer
+
+`zeeman_triplet_coefficients(frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field, zeeman_coefficient, temperature_k)` constructs a normal Zeeman triplet using the unshifted π profile and the two σ profiles at detunings $\nu-\nu_c\pm C_Z|\mathbf B|$. It combines the profiles using the field orientation to obtain the four extinction coefficients. The zero-field frequency-integrated extinction is in Hz m⁻¹. The LTE emissivity is $\mathbf j_\nu=B_\nu(T)\,\mathbf K_{\nu,:,I}$ and the temperature and integrated extinction are prescribed for each cell. This model uses Gaussian profiles with dichroism and zero magneto-optical dispersion.
+
+`render_zeeman_triplet(frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field, zeeman_coefficient, temperature_k, ds, *, stokes_in=None)` propagates the finite-depth IQUV solution. Order cells from the background toward the observer along the last sample axis, supply path lengths in metres, and broadcast a boundary Stokes vector over the leading sample axes when needed. With frequency shaped `(n_freq, 1, 1, 1)` and density-like fields shaped `(nx, ny, nz)`, the output has shape `(n_freq, nx, ny, 4)`. Use FP64 for closely spaced channels at GHz frequencies.
+
+### Optically thin weak Zeeman limit
 
 `weak_zeeman_emissivity(frequency_hz, center_hz, sigma_hz, line_emissivity, b_los, zeeman_coefficient)` evaluates a Gaussian with velocity-shifted center frequency $\nu_c$ and positive standard deviation $\sigma_\nu$ in Hz. The line-integrated emissivity $j_\mathrm{line}$ is in W m⁻³ sr⁻¹. All arguments broadcast, and the trailing Stokes axis holds emissivity per Hz.
 
@@ -63,6 +71,10 @@ stokes_out = formal_solve(K, j, ds, jnp.zeros(4))
 List segments in propagation order from background to observer. For a single ray with $n$ segments, the shapes are `K[n, 4, 4]`, `j[n, 4]`, `ds[n]` and `stokes_in[4]`. An optional Boolean `valid_mask[n]` makes padded segments optically inactive. Use `jax.vmap` across rays or frequencies. The solver supports JAX JIT and automatic differentiation.
 
 For a passive reference-axis rotation by `angle` radians from $x$ toward $y$, `rotate_stokes` multiplies $Q+iU$ by $e^{-2i\,\mathrm{angle}}$ and preserves $I$ and $V$. The formal solver uses the supplied Stokes $V$ convention. Specify the handedness when comparing circular polarization coefficients with another code.
+
+## Rayleigh source from prescribed illumination
+
+`rayleigh_scattering_emissivity(incident_direction, incident_intensity, solid_angle_weights, scattering_coefficient)` integrates unpolarized incident intensities over angles to obtain the local IQUV source toward $+z$. Supply unit photon propagation vectors with a trailing `(n_directions, 3)` shape, solid-angle weights in sr and a scattering coefficient in m⁻¹. Add the result to the other local emissivities and prescribe the total extinction for the outgoing ray. This is a scattering source for known illumination, with the radiation field held fixed in that forward calculation. [Analytic Rayleigh benchmark](docs/milestones.md#prescribed-rayleigh-scattering)
 
 ## CATS cross-code benchmark
 
@@ -103,6 +115,26 @@ python benchmarks/prototype.py --radmc3d /path/to/radmc3d --output-dir /tmp/jaxp
 The example writes the Stokes arrays, validation metrics, diagnostic figure and two RADMC-3D model directories. The largest peak-normalized IQU difference was 0.0187% at a maximum 450 µm optical depth of 0.996. A thin approximation changed the 450 µm intensity by up to 72.5% of the reference peak. Reversing the layers changed it by up to 18.1%. [Per-band and per-component errors](docs/prototype_report.json)
 
 The joint fit uses noiseless RADMC-3D dust maps and independent finite-split NumPy line spectra as mock data. The recovered density scale, sky-plane field rotation and field-strength scale were 1.25024, 16.00028° and 0.79981, for injected values of 1.25, 16° and 0.8. The dust-only Jacobian had rank 2, and the joint Jacobian had rank 3. These are local identifiability results for the three selected parameters and fixed cloud geometry.
+
+### Run the finite-depth Zeeman benchmark
+
+```sh
+python -m pip install -e '.[test,prototype]'
+python benchmarks/zeeman_depth.py --output-dir /tmp/jaxpolrt-zeeman-depth
+```
+
+The CATS example sweeps peak scalar optical depths 0.001, 1 and 5 with prescribed LTE temperatures and a 2.725 K incident background. At the thickest setting the first-order thin approximation differs from the finite-depth intensity by up to 287% of the finite-depth peak. The figure shows changes in the shapes of both I and V, as well as a separate two-layer slab with a cold foreground and a 50.7% central absorption dip. Independent SciPy integrations of four representative rays agreed to within $1.75\times10^{-12}$ of the peak of the relevant Stokes component. [Zeeman figure](docs/zeeman_depth_diagnostics.png) · [Numerical results](docs/zeeman_depth_report.json)
+
+For the separate H I comparison, supply the official POLARIS executable and its gas catalogs. The example compares both magnetic field polarities in a longitudinal slab with peak circular-mode optical depth 3.59. [POLARIS comparison and conventions](docs/milestones.md#longitudinal-h-i-comparison-with-polaris)
+
+```sh
+python -m pip install -e '.[benchmark]'
+python benchmarks/polaris_zeeman.py \
+  --polaris /path/to/polaris \
+  --gas /path/to/POLARIS/input/gas/h1.dat \
+  --zeeman /path/to/POLARIS/input/gas/h1_zeeman.dat \
+  --workdir /tmp/jaxpolrt-polaris
+```
 
 ### Run the Kratos-polrad analytical cases
 

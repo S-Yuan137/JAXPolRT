@@ -1,13 +1,12 @@
 """Thermal emission and dichroic absorption from aligned dust."""
 
 import operator
-from math import prod
 
-from jax import Array, lax, vmap
+from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .stokes import formal_solve, propagation_matrix
+from .stokes import _formal_solve_rays, propagation_matrix
 
 
 _PLANCK_CONSTANT = 6.62607015e-34  # J s
@@ -147,25 +146,7 @@ def render_thermal_dust(
     K, emissivity = thermal_dust_coefficients(
         frequency_hz, temperature_k, density, kappa_i, kappa_p, magnetic_field, alignment
     )
-    ds = jnp.asarray(ds)
-    sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape) or (1,)
-    depth = sample_shape[-1]
-
-    incident = (
-        jnp.zeros(4, dtype=emissivity.dtype) if stokes_in is None else jnp.asarray(stokes_in)
-    )
-    if incident.shape[-1:] != (4,):
-        raise ValueError("stokes_in must have a final Stokes axis of size 4")
-    batch_shape = jnp.broadcast_shapes(sample_shape[:-1], incident.shape[:-1])
-    batch_size = prod(batch_shape)
-    ray_shape = (*batch_shape, depth)
-    stokes_shape = (*batch_shape, 4)
-
-    K = jnp.broadcast_to(K, (*ray_shape, 4, 4)).reshape(batch_size, depth, 4, 4)
-    emissivity = jnp.broadcast_to(emissivity, (*ray_shape, 4)).reshape(batch_size, depth, 4)
-    ds = jnp.broadcast_to(ds, ray_shape).reshape(batch_size, depth)
-    incident = jnp.broadcast_to(incident, stokes_shape).reshape(batch_size, 4)
-    return vmap(formal_solve)(K, emissivity, ds, incident).reshape(stokes_shape)
+    return _formal_solve_rays(K, emissivity, ds, stokes_in)
 
 
 def integrate_optically_thin(

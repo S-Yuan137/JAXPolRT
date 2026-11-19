@@ -1,0 +1,46 @@
+{
+  "polaris_version": "4.13.02",
+  "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "jax": "0.12.1",
+  "channels": 65,
+  "positive_b_z": {
+    "voigt_damping": 1.4863317360867184e-13,
+    "abs_split_over_sigma": 1.0866233763588067,
+    "peak_individual_mode_optical_depth": 3.587626140024856,
+    "peak_polaris_optical_depth": 2.0282749488222604,
+    "jax_iv_error_raw": [
+      6.147477408566132e-06,
+      1.1658297994377759e-05
+    ],
+    "jax_iv_error_source_matched": [
+      1.9302926963304135e-07,
+      2.393230820825797e-07
+    ],
+    "voigt_modes_iv_error": [
+      1.930292879227913e-07,
+      2.393232440584043e-07
+    ],
+    "optical_depth_max_abs_error": 2.912081686901047e-11,
+    "polaris_max_linear_over_peak_i": 0.0
+  },
+  "negative_b_z": {
+    "voigt_damping": 1.4863317360867184e-13,
+    "abs_split_over_sigma": 1.0866233763588067,
+    "peak_individual_mode_optical_depth": 3.587626140024856,
+    "peak_polaris_optical_depth": 2.0282749488222604,
+    "jax_iv_error_raw": [
+      6.147477408566132e-06,
+      1.1658297994377759e-05
+    ],
+    "jax_iv_error_source_matched": [
+      1.9302926963304135e-07,
+      2.393230820825797e-07
+    ],
+    "voigt_modes_iv_error": [
+      1.930292879227913e-07,
+      2.393232440584043e-07
+    ],
+    "optical_depth_max_abs_error": 2.912081686901047e-11,
+    "polaris_max_linear_over_peak_i": 2.4794202733232776e-33
+  }
+}

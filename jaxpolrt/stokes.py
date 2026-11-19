@@ -1,6 +1,8 @@
 """Piecewise-constant propagation of Stokes vectors ordered as (I, Q, U, V)."""
 
-from jax import Array, lax
+from math import prod
+
+from jax import Array, lax, vmap
 import jax.numpy as jnp
 from jax.scipy.linalg import expm
 from jax.typing import ArrayLike
@@ -121,3 +123,26 @@ def formal_solve(
 
     stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
     return stokes_out
+
+
+def _formal_solve_rays(K, emissivity, ds, stokes_in):
+    """Propagate broadcast Stokes coefficients along their final sample axis."""
+    ds = jnp.asarray(ds)
+    sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape) or (1,)
+    depth = sample_shape[-1]
+
+    incident = (
+        jnp.zeros(4, dtype=emissivity.dtype) if stokes_in is None else jnp.asarray(stokes_in)
+    )
+    if incident.shape[-1:] != (4,):
+        raise ValueError("stokes_in must have a final Stokes axis of size 4")
+    batch_shape = jnp.broadcast_shapes(sample_shape[:-1], incident.shape[:-1])
+    batch_size = prod(batch_shape)
+    ray_shape = (*batch_shape, depth)
+    stokes_shape = (*batch_shape, 4)
+
+    K = jnp.broadcast_to(K, (*ray_shape, 4, 4)).reshape(batch_size, depth, 4, 4)
+    emissivity = jnp.broadcast_to(emissivity, (*ray_shape, 4)).reshape(batch_size, depth, 4)
+    ds = jnp.broadcast_to(ds, ray_shape).reshape(batch_size, depth)
+    incident = jnp.broadcast_to(incident, stokes_shape).reshape(batch_size, 4)
+    return vmap(formal_solve)(K, emissivity, ds, incident).reshape(stokes_shape)
