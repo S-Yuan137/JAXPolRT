@@ -4,7 +4,7 @@ JAXPolRT is a differentiable polarized radiative transfer prototype for astrophy
 
 ## Install and run
 
-Use Python 3.10 or later. JAX's 64-bit mode is useful for numerical checks and for small emissivities and gradients in SI units.
+Use Python 3.12 or later with JAX 0.12.1. JAX's 64-bit mode is useful for numerical checks and for small emissivities and gradients in SI units.
 
 ```sh
 python -m pip install -e '.[test]'
@@ -62,4 +62,29 @@ List segments in propagation order from background to observer. For a single ray
 
 For a passive reference-axis rotation by `angle` radians from $x$ toward $y$, `rotate_stokes` multiplies $Q+iU$ by $e^{-2i\,\mathrm{angle}}$ and preserves $I$ and $V$. The formal solver uses the supplied Stokes $V$ convention. Specify the handedness when comparing circular polarization coefficients with another code.
 
-Validation so far uses analytic solutions, numerical gradient checks and the synthetic example. Comparison with independent radiative transfer codes and real MHD cubes is future work.
+## CATS cross-code benchmark
+
+The included NumPy fixture contains the central `[120:136]` cells along each axis of the CATS Cho-ENO `256/b1p.1/t_900` MHD snapshot. It preserves the simulation's dimensionless density, velocity and magnetic field. The spatial array order is `(x, y, z)`, with vector components on a trailing axis. [CATS Cho-ENO catalog](https://www.mhdturbulence.com/cho) · [Source FITS files](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
+
+The dimensional example adopts a 2 pc full box, a reference H₂ number density of $10^3\,\mathrm{cm}^{-3}$ and a 10 K gas temperature. The code velocity unit uses a sound speed of $\sqrt{0.1}$ in code units, and the field unit is $v_0\sqrt{\mu_0\rho_0}$. The dust model prescribes 18 K and renders at 850 µm. The Zeeman calculation uses an illustrative Gaussian line with a 550 Hz width. These scales and emission parameters are input assumptions for the scale-free simulation.
+
+Run the benchmark with the RADMC-3D executable on `PATH` or set `--radmc3d` to its path. The command uses the included crop and retains the external model and image in the chosen work directory. [Verified RADMC-3D revision](https://github.com/dullemond/radmc3d-2.0/tree/669afb6063f8052c9d0f8a95e590a96afc3563a5)
+
+```sh
+python -m pip install -e '.[test]'
+python benchmarks/cats.py --workdir /tmp/jaxpolrt-cats
+```
+
+The 16³ crop gave a maximum scalar dust optical depth of $2.70\times10^{-4}$. Matched finite-depth dust I, Q and U agreed with RADMC-3D to $1.45\times10^{-4}$, $1.45\times10^{-4}$ and $1.42\times10^{-4}$ respectively, using the maximum absolute difference divided by each component's peak reference magnitude. Normalizing by each solver's own Planck function reduced the largest dust discrepancy to $1.23\times10^{-5}$. The RADMC-3D input uses the same grain-alignment law, an explicit angular grid and a scattering opacity $10^{-15}$ times the absorption opacity for the aligned camera mode.
+
+The independent NumPy reference uses two finite-split Gaussian components to check weak-field Zeeman emission. The peak-normalized errors were $1.61\times10^{-4}$ in I and $2.19\times10^{-4}$ in V at a maximum Zeeman shift of 0.0344 line widths. The line-of-sight field scale gradient agreed with central differences to $1.56\times10^{-12}$ in normalized units.
+
+The optional fetch script reconstructs the fixture and verifies the seven original FITS checksums. Its cache occupies about 405 MiB.
+
+```sh
+python -m pip install -e '.[benchmark]'
+python benchmarks/fetch_cats.py --output /tmp/cats-crop.npz
+python benchmarks/cats.py /tmp/cats-crop.npz --workdir /tmp/jaxpolrt-cats
+```
+
+Cite the CATS release and the references listed by the Cho-ENO suite when using these data. [Burkhart et al. (2020)](https://doi.org/10.3847/1538-4357/abc484) · [Cho & Lazarian (2003)](https://doi.org/10.1046/j.1365-8711.2003.06941.x) · [Burkhart et al. (2009)](https://doi.org/10.1088/0004-637X/693/1/250) · [Portillo et al. (2018)](https://doi.org/10.3847/1538-4357/aacb80) · [Bialy & Burkhart (2020)](https://arxiv.org/abs/2001.06023)

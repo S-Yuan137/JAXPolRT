@@ -7,11 +7,12 @@ name = "JAXPolRT"
 version = "0.1.0"
 description = "Differentiable polarized radiative transfer in JAX"
 readme = "README.md"
-requires-python = ">=3.10"
-dependencies = ["jax>=0.4.30"]
+requires-python = ">=3.12"
+dependencies = ["jax==0.12.1"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+benchmark = ["astropy>=6"]
 
 [tool.setuptools.packages.find]
 include = ["jaxpolrt"]
