@@ -1,0 +1,222 @@
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from jaxpolrt import formal_solve, propagate_cell, propagation_matrix, rotate_stokes
+
+
+@pytest.mark.parametrize("opacity", [0.0, 1e-12, 0.7, 100.0])
+def test_scalar_absorption_and_emission_slab(opacity):
+    ds = 1.4
+    stokes_in = jnp.array([1.5, 0.2, -0.1, 0.3])
+    emission = jnp.array([0.9, -0.2, 0.05, 0.1])
+    optical_depth = opacity * ds
+    source_integral = ds if opacity == 0.0 else -np.expm1(-optical_depth) / opacity
+    expected = np.exp(-optical_depth) * stokes_in + source_integral * emission
+
+    result = propagate_cell(opacity * jnp.eye(4), emission, ds, stokes_in)
+
+    np.testing.assert_allclose(result, expected, rtol=2e-12, atol=3e-13)
+
+
+def test_bright_source_in_transparent_cell_and_its_gradients():
+    matrix = jnp.zeros((4, 4))
+    emission = jnp.array([1.2e10, 2.0e9, -3.0e9, 1.0e9])
+    ds = 2.4
+    stokes_in = jnp.array([1.5, 0.2, -0.1, 0.3])
+    weights = jnp.array([0.7, -0.4, 0.09, 0.1])
+
+    def observable(local_emission, length):
+        return weights @ propagate_cell(matrix, local_emission, length, stokes_in)
+
+    result = propagate_cell(matrix, emission, ds, stokes_in)
+    grad_emission, grad_length = jax.grad(observable, argnums=(0, 1))(emission, ds)
+
+    np.testing.assert_allclose(result, stokes_in + ds * emission, rtol=2e-12)
+    np.testing.assert_allclose(grad_emission, ds * weights, rtol=2e-12)
+    np.testing.assert_allclose(grad_length, weights @ emission, rtol=2e-12)
+
+
+def test_zero_length_and_subdivision_of_a_constant_cell():
+    matrix = propagation_matrix(
+        jnp.array([0.4, 0.1, -0.05, 0.02]), jnp.array([0.2, 0.3, -0.4])
+    )
+    emission = jnp.array([0.8, 0.06, -0.12, 0.02])
+    stokes_in = jnp.array([1.3, -0.3, 0.1, 0.1])
+    ds = jnp.array([0.0, 0.6, 0.8])
+
+    np.testing.assert_array_equal(propagate_cell(matrix, emission, 0.0, stokes_in), stokes_in)
+    np.testing.assert_allclose(
+        formal_solve(jnp.tile(matrix, (3, 1, 1)), jnp.tile(emission, (3, 1)), ds, stokes_in),
+        propagate_cell(matrix, emission, ds.sum(), stokes_in),
+        rtol=2e-12,
+        atol=3e-13,
+    )
+
+
+def test_dichroic_slab_attenuates_linear_modes_independently():
+    eta_i = 0.7
+    eta_q = 0.25
+    ds = 1.3
+    stokes_in = jnp.array([1.4, 0.2, -0.15, 0.25])
+    matrix = propagation_matrix(jnp.array([eta_i, eta_q, 0.0, 0.0]), jnp.zeros(3))
+    plus_mode = (stokes_in[0] + stokes_in[1]) * np.exp(-(eta_i + eta_q) * ds)
+    minus_mode = (stokes_in[0] - stokes_in[1]) * np.exp(-(eta_i - eta_q) * ds)
+    expected = np.array(
+        [
+            (plus_mode + minus_mode) / 2,
+            (plus_mode - minus_mode) / 2,
+            stokes_in[2] * np.exp(-eta_i * ds),
+            stokes_in[3] * np.exp(-eta_i * ds),
+        ]
+    )
+
+    result = propagate_cell(matrix, jnp.zeros(4), ds, stokes_in)
+
+    np.testing.assert_allclose(result, expected, rtol=2e-12, atol=3e-13)
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_dispersion_rotates_polarization_with_right_handed_sign(axis):
+    rho = np.pi / 2 * jnp.eye(3)[axis]
+    stokes_in = jnp.array([1.0, 0.0, 0.0, 0.0]).at[1 + (axis + 1) % 3].set(0.8)
+    expected = jnp.array([1.0, 0.0, 0.0, 0.0]).at[1 + (axis + 2) % 3].set(0.8)
+
+    result = propagate_cell(propagation_matrix(jnp.zeros(4), rho), jnp.zeros(4), 1.0, stokes_in)
+
+    np.testing.assert_allclose(result, expected, rtol=2e-12, atol=3e-13)
+
+
+def test_noncommuting_segments_follow_input_order():
+    matrices = propagation_matrix(
+        jnp.zeros(4), (np.pi / 2) * jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    )
+    emission = jnp.zeros((2, 4))
+    ds = jnp.ones(2)
+    stokes_in = jnp.array([1.0, 0.8, 0.0, 0.0])
+
+    np.testing.assert_allclose(
+        formal_solve(matrices, emission, ds, stokes_in), [1.0, 0.0, 0.0, 0.8], atol=3e-13
+    )
+    np.testing.assert_allclose(
+        formal_solve(matrices[::-1], emission, ds, stokes_in), [1.0, 0.0, 0.8, 0.0], atol=3e-13
+    )
+
+
+def _example_ray():
+    eta = jnp.array([[0.6, 0.12, 0.03, -0.1], [0.9, 0.08, -0.15, 0.2]])
+    rho = jnp.array([[0.15, -0.6, 0.3], [0.21, 0.11, -0.2]])
+    emission = jnp.array([[0.5, 0.1, -0.02, -0.15], [0.9, -0.2, 0.25, 0.01]])
+    ds = jnp.array([0.25, 0.8])
+    stokes_in = jnp.array([1.2, -0.5, 0.1, 0.1])
+    return propagation_matrix(eta, rho), emission, ds, stokes_in
+
+
+def test_passive_rotation_covariance_of_the_ray():
+    matrices, emission, ds, stokes_in = _example_ray()
+    angle = 0.37
+    cosine, sine = np.cos(2 * angle), np.sin(2 * angle)
+    rotation = jnp.array(
+        [[1, 0, 0, 0], [0, cosine, sine, 0], [0, -sine, cosine, 0], [0, 0, 0, 1]]
+    )
+
+    np.testing.assert_allclose(
+        rotate_stokes(jnp.array([1.0, 1.0, 0.0, 0.0]), np.pi / 4),
+        [1.0, 0.0, -1.0, 0.0],
+        atol=3e-13,
+    )
+    rotated_result = formal_solve(
+        rotation @ matrices @ rotation.T,
+        rotate_stokes(emission, angle),
+        ds,
+        rotate_stokes(stokes_in, angle),
+    )
+    expected = rotate_stokes(formal_solve(matrices, emission, ds, stokes_in), angle)
+
+    np.testing.assert_allclose(rotated_result, expected, rtol=2e-12, atol=3e-13)
+
+
+def test_physical_stokes_cone():
+    matrices, emission, ds, _ = _example_ray()
+    fully_polarized_input = jnp.array([1.0, 0.6, 0.0, -0.8])
+    intensity, *polarization = formal_solve(matrices, emission, ds, fully_polarized_input)
+
+    assert intensity >= np.linalg.norm(polarization)
+
+
+def test_ray_differential_matches_finite_difference_and_adjoint():
+    inputs = _example_ray()
+    direction = tuple(
+        jnp.cos(jnp.arange(value.size, dtype=value.dtype)).reshape(value.shape)
+        for value in inputs
+    )
+    cotangent = jnp.array([0.7, -0.4, 0.09, 0.1])
+    epsilon = 1e-5
+    solver = jax.jit(formal_solve)
+
+    _, jvp = jax.jvp(solver, inputs, direction)
+    plus = solver(*(value + epsilon * step for value, step in zip(inputs, direction)))
+    minus = solver(*(value - epsilon * step for value, step in zip(inputs, direction)))
+    _, pullback = jax.vjp(solver, *inputs)
+    transpose_product = sum(
+        jnp.vdot(gradient, step) for gradient, step in zip(pullback(cotangent), direction)
+    )
+
+    np.testing.assert_allclose(jvp, (plus - minus) / (2 * epsilon), rtol=5e-9, atol=2e-10)
+    np.testing.assert_allclose(jnp.vdot(jvp, cotangent), transpose_product, atol=2e-12)
+
+
+def test_masked_cells_do_not_affect_forward_or_reverse_propagation():
+    matrices, emission, ds, stokes_in = _example_ray()
+
+    def insert_nan(array):
+        padded_shape = (1,) + array.shape[1:]
+        return jnp.concatenate((array[:1], jnp.full(padded_shape, jnp.nan), array[1:]))
+
+    padded_inputs = tuple(map(insert_nan, (matrices, emission, ds)))
+    valid_mask = jnp.array([True, False, True])
+    incident = jnp.stack((stokes_in, 2 * stokes_in))
+
+    def unpadded_objective(matrices, emission, ds):
+        return formal_solve(matrices, emission, ds, stokes_in).sum()
+
+    def padded_objective(matrices, emission, ds):
+        return formal_solve(matrices, emission, ds, stokes_in, valid_mask=valid_mask).sum()
+
+    np.testing.assert_allclose(
+        formal_solve(*padded_inputs, stokes_in, valid_mask=valid_mask),
+        formal_solve(matrices, emission, ds, stokes_in),
+        rtol=2e-12,
+        atol=3e-13,
+    )
+
+    def solve_with_mask(matrices, emission, ds, stokes, mask):
+        return formal_solve(matrices, emission, ds, stokes, valid_mask=mask)
+
+    permutation = jnp.array([1, 0, 2])
+    batched_inputs = tuple(jnp.stack((array, array[permutation])) for array in padded_inputs)
+    masks = jnp.stack((valid_mask, valid_mask[permutation]))
+    batched_solver = jax.jit(jax.vmap(solve_with_mask))
+    expected_batch = jax.vmap(formal_solve, in_axes=(None, None, None, 0))(
+        matrices, emission, ds, incident
+    )
+    np.testing.assert_allclose(
+        batched_solver(*batched_inputs, incident, masks), expected_batch, rtol=2e-12, atol=3e-13
+    )
+
+    argnums = (0, 1, 2)
+    padded_gradients = jax.grad(padded_objective, argnums=argnums)(*padded_inputs)
+    unpadded_gradients = jax.grad(unpadded_objective, argnums=argnums)(matrices, emission, ds)
+
+    for padded, unpadded in zip(padded_gradients, unpadded_gradients):
+        np.testing.assert_array_equal(padded[1], jnp.zeros_like(padded[1]))
+        np.testing.assert_allclose(padded[jnp.array([0, 2])], unpadded, rtol=2e-12, atol=3e-13)
+
+
+def test_empty_ray_returns_its_incident_stokes_vector():
+    stokes_in = jnp.array([1.0, 0.25, 0.3, -0.1])
+
+    result = formal_solve(jnp.empty((0, 4, 4)), jnp.empty((0, 4)), jnp.empty(0), stokes_in)
+
+    np.testing.assert_array_equal(result, stokes_in)
