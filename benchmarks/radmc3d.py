@@ -32,7 +32,7 @@ def _write_model(
     )
     np.savetxt(
         directory / "dust_temperature.dat",
-        np.full(cells, temperature),
+        temperature.ravel(order="F"),
         header=f"1\n{cells}\n1", comments="", fmt="%.17e",
     )
     np.savetxt(
@@ -52,7 +52,7 @@ def _write_model(
     inclined = np.any(scaled[:, :2] != 0, axis=-1, keepdims=True)
     directions = np.divide(scaled, magnitude, out=np.zeros_like(field), where=inclined)
     np.savetxt(
-        directory / "grainalign_dir.inp", alignment * directions,
+        directory / "grainalign_dir.inp", alignment.ravel(order="F")[:, None] * directions,
         header=f"1\n{cells}", comments="", fmt="%.17e",
     )
 
@@ -99,7 +99,7 @@ def _write_model(
             np.savetxt(stream, factors, fmt="%.17e")
 
 
-def _read_stokes_image(image, nx, ny, cell_cm):
+def _read_stokes_image(image, nx, ny, cell_cm, wavelength_um):
     with image.open() as stream:
         image_format = int(stream.readline())
         image_shape = tuple(map(int, stream.readline().split()))
@@ -109,7 +109,9 @@ def _read_stokes_image(image, nx, ny, cell_cm):
         pixel_size = tuple(map(float, stream.readline().split()))
         if len(pixel_size) != 2 or not np.allclose(pixel_size, cell_cm, rtol=1e-10, atol=0):
             raise RuntimeError(f"RADMC-3D image pixel size differs from the cell size in {image}")
-        stream.readline()  # Wavelength in micron
+        image_wavelength = float(stream.readline())
+        if not np.isclose(image_wavelength, wavelength_um, rtol=1e-12, atol=0):
+            raise RuntimeError(f"RADMC-3D image wavelength differs from the requested wavelength in {image}")
         data = np.loadtxt(stream, ndmin=2)
     if data.shape != (nx * ny, 4) or not np.isfinite(data).all():
         raise RuntimeError(f"Invalid Stokes data in {image}")
@@ -123,11 +125,11 @@ def run_radmc3d(
     magnetic_field: np.ndarray,
     *,
     cell_length_m: float,
-    temperature_k: float,
+    temperature_k: float | np.ndarray,
     wavelength_um: float,
     kappa_i: float,
     kappa_p: float,
-    alignment: float,
+    alignment: float | np.ndarray,
     workdir: Path,
 ) -> np.ndarray:
     """Render one pixel per column along +z and return SI Stokes intensities.
@@ -135,10 +137,11 @@ def run_radmc3d(
     The density is in kg m^-3, the opacities are in m^2 kg^-1, and the
     magnetic field has one trailing axis of Cartesian components in a common
     unit. The supplied density and opacities must use the same mass basis.
-    Temperature and alignment are uniform. The run retains model inputs and
-    the external log in a unique directory under workdir. The output shape
-    is (nx, ny, 4) in (I, Q, U, V) order with +Q referenced to the x axis.
-    The external calculation includes absorption and dichroism.
+    Temperature in kelvin and dimensionless alignment in [0, 1] may each be
+    uniform scalars or broadcast to the density cube. The run retains model
+    inputs and the external log in a unique directory under workdir. The
+    output shape is (nx, ny, 4) in (I, Q, U, V) order with +Q referenced to
+    the x axis. The external calculation includes absorption and dichroism.
     """
     density = np.asarray(density, dtype=np.float64)
     magnetic_field = np.asarray(magnetic_field, dtype=np.float64)
@@ -148,14 +151,22 @@ def run_radmc3d(
         )
     if not np.isfinite(density).all() or np.any(density < 0) or not np.isfinite(magnetic_field).all():
         raise ValueError("density and magnetic_field must be finite and density nonnegative")
-    physical_parameters = (cell_length_m, temperature_k, wavelength_um, kappa_i, kappa_p, alignment)
+    physical_parameters = (cell_length_m, wavelength_um, kappa_i, kappa_p)
     if (
         not np.isfinite(physical_parameters).all()
-        or min(cell_length_m, temperature_k, wavelength_um, kappa_i) <= 0
+        or min(cell_length_m, wavelength_um, kappa_i) <= 0
         or abs(kappa_p) > kappa_i
-        or not 0 <= alignment <= 1
     ):
-        raise ValueError("invalid cell length, temperature, wavelength, opacity or alignment")
+        raise ValueError("invalid cell length, wavelength or opacity")
+    try:
+        temperature_k = np.broadcast_to(np.asarray(temperature_k, dtype=np.float64), density.shape)
+        alignment = np.broadcast_to(np.asarray(alignment, dtype=np.float64), density.shape)
+    except ValueError as exc:
+        raise ValueError("temperature and alignment must broadcast to the density cube") from exc
+    if not np.isfinite(temperature_k).all() or np.any(temperature_k <= 0):
+        raise ValueError("temperature must be positive and finite")
+    if not np.isfinite(alignment).all() or np.any((alignment < 0) | (alignment > 1)):
+        raise ValueError("alignment must be finite and between 0 and 1")
 
     resolved = shutil.which(executable)
     if resolved is None:
@@ -183,4 +194,4 @@ def run_radmc3d(
     image = directory / "image.out"
     if result.returncode or not image.is_file():
         raise RuntimeError(f"RADMC-3D did not produce a Stokes image. See {log}")
-    return _read_stokes_image(image, nx, ny, cell_cm)
+    return _read_stokes_image(image, nx, ny, cell_cm, wavelength_um)

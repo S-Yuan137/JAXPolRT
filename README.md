@@ -1,6 +1,6 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides optically thin thermal dust and weak Zeeman emission models for Cartesian grids, plus a full-Stokes formal solver for rays with prescribed coefficients.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and optically thin weak Zeeman models for Cartesian grids, plus a full-Stokes formal solver for rays with prescribed coefficients.
 
 ## Install and run
 
@@ -29,6 +29,8 @@ $$
 For positive $\kappa_P f$, the electric-vector orientation is perpendicular to the projected magnetic field. A zero field gives unpolarized emission. At fixed alignment, a uniform rescaling or reversal of a nonzero field leaves the emission unchanged.
 
 `integrate_optically_thin(emissivity, ds, axis=-2)` sums emissivity times path length in metres along the chosen spatial axis. Path lengths broadcast to `emissivity.shape[:-1]`. For emissivity shaped `(nx, ny, nz, 4)`, pass `ds` shaped `(nz,)` for a shared depth grid and get a map shaped `(nx, ny, 4)`. Under JIT, keep `axis` static. This integral assumes negligible optical depth and scattering and zero incident intensity.
+
+For finite depth, `thermal_dust_coefficients(...)` returns the LTE Stokes propagation matrix and emissivity. It evaluates the opacity independently of temperature, so a cold foreground still absorbs. `render_thermal_dust(frequency_hz, temperature_k, density, kappa_i, kappa_p, magnetic_field, ds, alignment=1.0, *, stokes_in=None)` propagates those coefficients along the last sample axis. Order cells from the far boundary toward the observer and use leading axes for image positions or frequency. For example, shape frequency as `(n_freq, 1, 1, 1)` and density as `(nx, ny, nz)` to obtain `(n_freq, nx, ny, 4)` intensities. The model includes thermal emission and dichroic absorption with zero scattering and dispersion.
 
 ## Optically thin weak Zeeman emission
 
@@ -64,6 +66,8 @@ For a passive reference-axis rotation by `angle` radians from $x$ toward $y$, `r
 
 ## CATS cross-code benchmark
 
+The prototype extends the CATS comparison to non-isothermal 450 and 850 µm images and a three-parameter dust–Zeeman inversion. [Run the prototype](#run-the-finite-depth-prototype) · [Milestones and acceptance checks](docs/milestones.md) · [Diagnostic figure](docs/prototype_diagnostics.png)
+
 The included NumPy fixture contains the central `[120:136]` cells along each axis of the CATS Cho-ENO `256/b1p.1/t_900` MHD snapshot. It preserves the simulation's dimensionless density, velocity and magnetic field. The spatial array order is `(x, y, z)`, with vector components on a trailing axis. [CATS Cho-ENO catalog](https://www.mhdturbulence.com/cho) · [Source FITS files](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
 
 The dimensional example adopts a 2 pc full box, a reference H₂ number density of $10^3\,\mathrm{cm}^{-3}$ and a 10 K gas temperature. The code velocity unit uses a sound speed of $\sqrt{0.1}$ in code units, and the field unit is $v_0\sqrt{\mu_0\rho_0}$. The dust model prescribes 18 K and renders at 850 µm. The Zeeman calculation uses an illustrative Gaussian line with a 550 Hz width. These scales and emission parameters are input assumptions for the scale-free simulation.
@@ -88,3 +92,22 @@ python benchmarks/cats.py /tmp/cats-crop.npz --workdir /tmp/jaxpolrt-cats
 ```
 
 Cite the CATS release and the references listed by the Cho-ENO suite when using these data. [Burkhart et al. (2020)](https://doi.org/10.3847/1538-4357/abc484) · [Cho & Lazarian (2003)](https://doi.org/10.1046/j.1365-8711.2003.06941.x) · [Burkhart et al. (2009)](https://doi.org/10.1088/0004-637X/693/1/250) · [Portillo et al. (2018)](https://doi.org/10.3847/1538-4357/aacb80) · [Bialy & Burkhart (2020)](https://arxiv.org/abs/2001.06023)
+
+### Run the finite-depth prototype
+
+```sh
+python -m pip install -e '.[test,prototype]'
+python benchmarks/prototype.py --radmc3d /path/to/radmc3d --output-dir /tmp/jaxpolrt-prototype
+```
+
+The example writes the Stokes arrays, validation metrics, diagnostic figure and two RADMC-3D model directories. The largest peak-normalized IQU difference was 0.0187% at a maximum 450 µm optical depth of 0.996. A thin approximation changed the 450 µm intensity by up to 72.5% of the reference peak. Reversing the layers changed it by up to 18.1%. [Per-band and per-component errors](docs/prototype_report.json)
+
+The joint fit uses noiseless RADMC-3D dust maps and independent finite-split NumPy line spectra as mock data. The recovered density scale, sky-plane field rotation and field-strength scale were 1.25024, 16.00028° and 0.79981, for injected values of 1.25, 16° and 0.8. The dust-only Jacobian had rank 2, and the joint Jacobian had rank 3. These are local identifiability results for the three selected parameters and fixed cloud geometry.
+
+### Run the Kratos-polrad analytical cases
+
+```sh
+python benchmarks/kratos_reference.py
+```
+
+The script checks the exact Appendix A modes, the isothermal dichroic slab in Eq. (16), and the weak-coupling twisted-field slab in Eqs. (14)–(15). [Numerical results](docs/milestones.md#kratos-polrad-analytical-benchmarks) · [Yang and Wang (2026)](https://doi.org/10.1093/mnras/stag2002)

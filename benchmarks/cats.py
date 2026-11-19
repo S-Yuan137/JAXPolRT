@@ -9,10 +9,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from jaxpolrt import (
-    formal_solve,
     integrate_optically_thin,
     planck_nu,
-    propagation_matrix,
+    render_thermal_dust,
     thermal_dust_emissivity,
     weak_zeeman_emissivity,
 )
@@ -77,11 +76,10 @@ def dust_benchmark(density, field, executable, workdir):
     thin = np.asarray(integrate_optically_thin(emissivity, CELL_LENGTH))
 
     blackbody = planck_nu(DUST_FREQUENCY, DUST_TEMPERATURE)
-    matrices = propagation_matrix(emissivity / blackbody, jnp.zeros(3))
-    lengths = jnp.full(density.shape[-1], CELL_LENGTH)
-    solve_row = jax.vmap(formal_solve, in_axes=(0, 0, None, None))
-    solve_grid = jax.jit(jax.vmap(solve_row, in_axes=(0, 0, None, None)))
-    full = np.asarray(solve_grid(matrices, emissivity, lengths, jnp.zeros(4)))
+    full = np.asarray(jax.jit(render_thermal_dust)(
+        DUST_FREQUENCY, DUST_TEMPERATURE, density, KAPPA_I, KAPPA_P,
+        field, CELL_LENGTH, ALIGNMENT,
+    ))
 
     external = run_radmc3d(
         executable,
@@ -131,31 +129,43 @@ def dust_benchmark(density, field, executable, workdir):
     }
 
 
-def zeeman_benchmark(density, field, velocity):
+def line_frequency_grid(velocity_los):
     # Light propagates toward the observer along +z, so positive vz is approaching.
-    center = LINE_REST_FREQUENCY * (1.0 + velocity[..., 2] / LIGHT_SPEED)
+    center = LINE_REST_FREQUENCY * (1.0 + velocity_los / LIGHT_SPEED)
     channels = np.linspace(center.min() - 5 * LINE_WIDTH, center.max() + 5 * LINE_WIDTH, 97)
-    frequency = channels[:, None, None, None]
-    line_emissivity = density * LINE_PER_MASS
+    return channels, center
+
+
+def weak_zeeman_cube(channels, center, density, b_los):
+    emissivity = weak_zeeman_emissivity(
+        channels[:, None, None, None], center, LINE_WIDTH,
+        density * LINE_PER_MASS, b_los, ZEEMAN_COEFFICIENT,
+    )
+    return integrate_optically_thin(emissivity, CELL_LENGTH)
+
+
+def finite_split_zeeman_cube(channels, center, density, b_los):
+    """Independent NumPy integration of equal-strength circular modes."""
+    # The R-L convention gives +C_Z B_los dI/dnu in the small-shift limit.
+    shift = ZEEMAN_COEFFICIENT * b_los
+    offset = channels[:, None, None, None] - center
+    normalization = 0.5 * CELL_LENGTH * density * LINE_PER_MASS / (np.sqrt(2 * np.pi) * LINE_WIDTH)
+    right = (normalization * np.exp(-0.5 * ((offset + shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
+    left = (normalization * np.exp(-0.5 * ((offset - shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
+    zeros = np.zeros_like(right)
+    return np.stack((right + left, zeros, zeros, right - left), axis=-1)
+
+
+def zeeman_benchmark(density, field, velocity):
+    channels, center = line_frequency_grid(velocity[..., 2])
     b_los = field[..., 2]
 
     @jax.jit
     def spectrum(field_scale):
-        emissivity = weak_zeeman_emissivity(
-            frequency, center, LINE_WIDTH, line_emissivity, field_scale * b_los, ZEEMAN_COEFFICIENT
-        )
-        return integrate_optically_thin(emissivity, CELL_LENGTH)
+        return weak_zeeman_cube(channels, center, density, field_scale * b_los)
 
     weak = np.asarray(spectrum(1.0))
-
-    # Independent, finite splitting of equal-strength circular components.
-    # The chosen R-L sign gives +C_Z B_los dI/dnu in the small-shift limit.
-    shift = ZEEMAN_COEFFICIENT * b_los
-    velocity_offset = frequency - center
-    normalization = 0.5 * CELL_LENGTH * line_emissivity / (np.sqrt(2 * np.pi) * LINE_WIDTH)
-    right = (normalization * np.exp(-0.5 * ((velocity_offset + shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
-    left = (normalization * np.exp(-0.5 * ((velocity_offset - shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
-    exact = np.stack((right + left, np.zeros_like(right), np.zeros_like(right), right - left), axis=-1)
+    exact = finite_split_zeeman_cube(channels, center, density, b_los)
 
     peak_channel = np.unravel_index(np.argmax(np.abs(weak[..., 3])), weak[..., 3].shape)
     peak_v = weak[peak_channel + (3,)]
@@ -170,7 +180,7 @@ def zeeman_benchmark(density, field, velocity):
     difference = float((response(1.0 + step) - response(1.0 - step)) / (2 * step))
     return {
         "channels": len(channels),
-        "max_shift_over_sigma": float(np.max(np.abs(shift)) / LINE_WIDTH),
+        "max_shift_over_sigma": float(np.max(np.abs(ZEEMAN_COEFFICIENT * b_los)) / LINE_WIDTH),
         "weak_vs_finite_split_numpy": relative_errors(weak, exact, (("I", 0), ("V", 3))),
         "los_field_gradient_abs_error": abs(gradient - difference),
     }
