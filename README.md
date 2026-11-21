@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer for Cartesian grids, a Rayleigh source for prescribed illumination, and a full-Stokes formal solver for rays with prescribed coefficients.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer for Cartesian grids, self-consistent Rayleigh scattering in plane-parallel slabs, and a full-Stokes formal solver for prescribed coefficients.
 
-[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Continuum and joint inversion example](#run-the-finite-depth-prototype) · [Milestones](docs/milestones.md)
+[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Rayleigh slab](#self-consistent-rayleigh-scattering-in-a-slab) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -72,9 +72,15 @@ List segments in propagation order from background to observer. For a single ray
 
 For a passive reference-axis rotation by `angle` radians from $x$ toward $y$, `rotate_stokes` multiplies $Q+iU$ by $e^{-2i\,\mathrm{angle}}$ and preserves $I$ and $V$. The formal solver uses the supplied Stokes $V$ convention. Specify the handedness when comparing circular polarization coefficients with another code.
 
+The LTE dust and Zeeman renderers use the analytic dichroic cell solution. The two coupled modes $I\pm P_\parallel$ have optical depths $(\eta_I\pm|\boldsymbol\eta_P|)ds$, and the perpendicular polarization attenuates by $\exp(-\eta_I ds)$. This eliminates per-cell matrix exponentials for these models and keeps the ordered propagation and gradients. `formal_solve` remains the general matrix solver for arbitrary emission, absorption and dispersion. The performance benchmark compares these paths end to end on the CATS continuum and 97-channel Zeeman cubes. [Performance and gradient agreement](docs/milestones.md#transport-performance)
+
 ## Rayleigh source from prescribed illumination
 
 `rayleigh_scattering_emissivity(incident_direction, incident_intensity, solid_angle_weights, scattering_coefficient)` integrates unpolarized incident intensities over angles to obtain the local IQUV source toward $+z$. Supply unit photon propagation vectors with a trailing `(n_directions, 3)` shape, solid-angle weights in sr and a scattering coefficient in m⁻¹. Add the result to the other local emissivities and prescribe the total extinction for the outgoing ray. This is a scattering source for known illumination, with the radiation field held fixed in that forward calculation. [Analytic Rayleigh benchmark](docs/milestones.md#prescribed-rayleigh-scattering)
+
+## Self-consistent Rayleigh scattering in a slab
+
+`solve_rayleigh_slab(mu, weights, ds, absorption, scattering, thermal_intensity, ...)` solves for the incident angular field and the emergent polarized radiation in a plane-parallel slab. The absorption and scattering coefficients are in m⁻¹ and `ds` is in metres. Supply nonzero angular ordinates and weights for integration over $\mu$ on $[-1,1]$, such as an even-order Gauss–Legendre rule. The solver includes thermal emission and repeated Rayleigh scattering. It returns emergent Stokes $I,Q$ in ordinate order and the residual of the angular solve. Positive $Q$ is polarized in the ray's meridian plane. The field and boundaries have axial symmetry, which sets $U=V=0$. The linear solve supports implicit JVPs and VJPs. [Analytic and RADMC-3D slab benchmarks](docs/milestones.md#self-consistent-rayleigh-slab)
 
 ## CATS cross-code benchmark
 

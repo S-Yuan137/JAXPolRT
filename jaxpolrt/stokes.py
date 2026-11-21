@@ -125,24 +125,115 @@ def formal_solve(
     return stokes_out
 
 
-def _formal_solve_rays(K, emissivity, ds, stokes_in):
-    """Propagate broadcast Stokes coefficients along their final sample axis."""
-    ds = jnp.asarray(ds)
-    sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape) or (1,)
-    depth = sample_shape[-1]
-
+def _ray_batch(sample_shape, dtype, stokes_in):
+    sample_shape = sample_shape or (1,)
     incident = (
-        jnp.zeros(4, dtype=emissivity.dtype) if stokes_in is None else jnp.asarray(stokes_in)
+        jnp.zeros(4, dtype=dtype) if stokes_in is None else jnp.asarray(stokes_in)
     )
     if incident.shape[-1:] != (4,):
         raise ValueError("stokes_in must have a final Stokes axis of size 4")
     batch_shape = jnp.broadcast_shapes(sample_shape[:-1], incident.shape[:-1])
-    batch_size = prod(batch_shape)
-    ray_shape = (*batch_shape, depth)
-    stokes_shape = (*batch_shape, 4)
+    return (*batch_shape, sample_shape[-1]), jnp.broadcast_to(incident, (*batch_shape, 4))
+
+
+def _formal_solve_rays(K, emissivity, ds, stokes_in):
+    """Propagate broadcast Stokes coefficients along their final sample axis."""
+    ds = jnp.asarray(ds)
+    sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape)
+    ray_shape, incident = _ray_batch(sample_shape, emissivity.dtype, stokes_in)
+    depth = ray_shape[-1]
+    batch_size = prod(ray_shape[:-1])
+    stokes_shape = incident.shape
 
     K = jnp.broadcast_to(K, (*ray_shape, 4, 4)).reshape(batch_size, depth, 4, 4)
     emissivity = jnp.broadcast_to(emissivity, (*ray_shape, 4)).reshape(batch_size, depth, 4)
     ds = jnp.broadcast_to(ds, ray_shape).reshape(batch_size, depth)
-    incident = jnp.broadcast_to(incident, stokes_shape).reshape(batch_size, 4)
+    incident = incident.reshape(batch_size, 4)
     return vmap(formal_solve)(K, emissivity, ds, incident).reshape(stokes_shape)
+
+
+def _lte_dichroic_step(stokes, cell):
+    eta, source, ds = cell
+    intensity, polarization = stokes[..., 0], stokes[..., 1:]
+    eta_i, eta_pol = eta[..., 0], eta[..., 1:]
+    tau = eta_i * ds
+    transmission = jnp.exp(-tau)
+
+    max_component = jnp.max(jnp.abs(eta_pol), axis=-1)
+    small = max_component * jnp.abs(ds) < 0.01
+
+    # For small splitting, expand even functions in |dichroism|^2. There
+    # is no norm or unit-vector derivative at zero in this branch.
+    small_vector = jnp.where(small[..., None], eta_pol, 0) * ds[..., None]
+    squared = jnp.sum(small_vector**2, axis=-1)
+    sinhc = 1 + squared * (1 / 6 + squared * (1 / 120 + squared / 5040))
+    coshm1_over_squared = 0.5 + squared * (
+        1 / 24 + squared * (1 / 720 + squared / 40320)
+    )
+    coshm1 = squared * coshm1_over_squared
+    dot = jnp.sum(small_vector * polarization, axis=-1)
+
+    # expm1 preserves the emitted intensity even when exp(-tau) rounds to 1.
+    small_intensity = (
+        transmission * ((1 + coshm1) * intensity - sinhc * dot)
+        + (-jnp.expm1(-tau) - transmission * coshm1) * source
+    )
+    small_polarization = transmission[..., None] * (
+        polarization
+        + (sinhc * (source - intensity) + coshm1_over_squared * dot)[..., None]
+        * small_vector
+    )
+
+    # The damped eigenmodes avoid large hyperbolic factors. Normalize after
+    # scaling so the norm cannot overflow when squaring large coefficients.
+    large_vector = jnp.where(small[..., None], 0, eta_pol)
+    scaled = large_vector / jnp.where(small, 1, max_component)[..., None]
+    scaled_norm = jnp.sqrt(jnp.where(small, 1, jnp.sum(scaled**2, axis=-1)))
+    axis = scaled / scaled_norm[..., None]
+    split = jnp.where(small, 0, max_component) * scaled_norm
+    projection = jnp.sum(axis * polarization, axis=-1)
+    # Subtract the coefficients before scaling the near-transparent mode.
+    plus_depth, minus_depth = tau + split * ds, (eta_i - split) * ds
+    plus_transmission, minus_transmission = jnp.exp(-plus_depth), jnp.exp(-minus_depth)
+    plus = 0.5 * (intensity + projection) * plus_transmission
+    minus = 0.5 * (intensity - projection) * minus_transmission
+    absorbed = -0.5 * (jnp.expm1(-plus_depth) + jnp.expm1(-minus_depth))
+    large_intensity = plus + minus + absorbed * source
+    along_axis = plus - minus + 0.5 * (minus_transmission - plus_transmission) * source
+    large_polarization = (
+        transmission[..., None] * (polarization - projection[..., None] * axis)
+        + along_axis[..., None] * axis
+    )
+
+    intensity = jnp.where(small, small_intensity, large_intensity)
+    polarization = jnp.where(small[..., None], small_polarization, large_polarization)
+    return jnp.concatenate((intensity[..., None], polarization), axis=-1), None
+
+
+def _formal_solve_lte_dichroic(
+    eta: ArrayLike,
+    source: ArrayLike,
+    ds: ArrayLike,
+    stokes_in: ArrayLike | None,
+) -> Array:
+    """Propagate non-dispersive LTE coefficients along the last sample axis.
+
+    eta ends in (eta_I, eta_Q, eta_U, eta_V). source is the Planck intensity,
+    and the corresponding emissivity is source * eta. Path lengths and
+    sample axes broadcast. Cells run from the incident boundary to the
+    observer. The incident vector defaults to zero when supplied as None.
+    """
+    eta, source, ds = jnp.asarray(eta), jnp.asarray(source), jnp.asarray(ds)
+    if eta.shape[-1:] != (4,):
+        raise ValueError("eta must have a final axis of size 4")
+    sample_shape = jnp.broadcast_shapes(eta.shape[:-1], source.shape, ds.shape)
+    ray_shape, incident = _ray_batch(sample_shape, source.dtype, stokes_in)
+    eta, source, ds, incident = _transport_arrays(eta, source, ds, incident)
+    if ray_shape[-1] == 0:
+        return incident
+
+    eta = jnp.moveaxis(jnp.broadcast_to(eta, (*ray_shape, 4)), -2, 0)
+    source = jnp.moveaxis(jnp.broadcast_to(source, ray_shape), -1, 0)
+    ds = jnp.moveaxis(jnp.broadcast_to(ds, ray_shape), -1, 0)
+    result, _ = lax.scan(_lte_dichroic_step, incident, (eta, source, ds))
+    return result

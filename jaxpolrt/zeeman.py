@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .dust import planck_nu
-from .stokes import _formal_solve_rays, propagation_matrix
+from .stokes import _formal_solve_lte_dichroic, propagation_matrix
 
 
 def weak_zeeman_emissivity(
@@ -95,6 +95,19 @@ def zeeman_triplet_coefficients(
     Use double precision for frequency and center when frequency differences
     are small relative to their absolute values.
     """
+    eta, source = _triplet_lte_terms(
+        frequency_hz, center_hz, sigma_hz, integrated_extinction,
+        magnetic_field, zeeman_coefficient, temperature_k,
+    )
+    j = source[..., None] * eta
+    eta = jnp.broadcast_to(eta, j.shape)
+    return propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype)), j
+
+
+def _triplet_lte_terms(
+    frequency_hz, center_hz, sigma_hz, integrated_extinction,
+    magnetic_field, zeeman_coefficient, temperature_k,
+):
     arrays = tuple(
         jnp.asarray(value)
         for value in (
@@ -161,9 +174,7 @@ def zeeman_triplet_coefficients(
         axis=-1,
     )
     eta *= (extinction / sigma / jnp.sqrt(2 * jnp.pi))[..., None]
-    j = planck_nu(frequency, temperature)[..., None] * eta
-    eta = jnp.broadcast_to(eta, j.shape)
-    return propagation_matrix(eta, jnp.zeros(3, dtype=dtype)), j
+    return eta, planck_nu(frequency, temperature)
 
 
 def render_zeeman_triplet(
@@ -186,7 +197,7 @@ def render_zeeman_triplet(
     Scalar samples describe one cell. Incident Stokes vectors default to
     zero and broadcast over the leading axes.
     """
-    K, j = zeeman_triplet_coefficients(
+    eta, source = _triplet_lte_terms(
         frequency_hz,
         center_hz,
         sigma_hz,
@@ -195,4 +206,4 @@ def render_zeeman_triplet(
         zeeman_coefficient,
         temperature_k,
     )
-    return _formal_solve_rays(K, j, ds, stokes_in)
+    return _formal_solve_lte_dichroic(eta, source, ds, stokes_in)

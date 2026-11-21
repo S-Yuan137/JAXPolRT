@@ -7,6 +7,7 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
 from .stokes import formal_solve, propagate_cell, propagation_matrix, rotate_stokes
 from .zeeman import render_zeeman_triplet, weak_zeeman_emissivity, zeeman_triplet_coefficients
@@ -21,6 +22,7 @@ __all__ = [
     "render_thermal_dust",
     "render_zeeman_triplet",
     "rotate_stokes",
+    "solve_rayleigh_slab",
     "thermal_dust_coefficients",
     "thermal_dust_emissivity",
     "weak_zeeman_emissivity",

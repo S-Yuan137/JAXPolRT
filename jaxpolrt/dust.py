@@ -6,7 +6,7 @@ from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .stokes import _formal_solve_rays, propagation_matrix
+from .stokes import _formal_solve_lte_dichroic, propagation_matrix
 
 
 _PLANCK_CONSTANT = 6.62607015e-34  # J s
@@ -143,10 +143,16 @@ def render_thermal_dust(
     defaults to zero. The output has the same axes as the broadcast incident
     Stokes vectors.
     """
-    K, emissivity = thermal_dust_coefficients(
-        frequency_hz, temperature_k, density, kappa_i, kappa_p, magnetic_field, alignment
+    source = planck_nu(frequency_hz, temperature_k)
+    opacity_inputs = tuple(jnp.asarray(value) for value in (
+        density, kappa_i, kappa_p, magnetic_field, alignment,
+    ))
+    density, kappa_i, kappa_p, magnetic_field, alignment = opacity_inputs
+    eta = _aligned_dust_vector(
+        density.astype(jnp.result_type(source, *opacity_inputs)),
+        kappa_i, kappa_p, magnetic_field, alignment,
     )
-    return _formal_solve_rays(K, emissivity, ds, stokes_in)
+    return _formal_solve_lte_dichroic(eta, source, ds, stokes_in)
 
 
 def integrate_optically_thin(

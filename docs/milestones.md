@@ -11,8 +11,10 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 | M4 · Literature transport cases | Reproduce the Kratos-polrad dichroic slab through $\tau=30$, the full IQUV exact modes in Appendix A, and the weak-coupling twisted slab. | Complete. The slab polarization error was $4.29\times10^{-13}$, and the twisted slab agreed with the first-order approximation to $7.16\times10^{-5}$ at the chosen coupling. |
 | M5 · Prescribed Rayleigh source | Recover the inclination trend of Kratos-polrad Eq. (13) within 0.01 in polarization fraction. Check a uniform slab with total extinction and prescribed scattering and thermal sources. | Complete. Maximum $Q/I$ difference was $8.33\times10^{-17}$. The slab agreed to $3.33\times10^{-16}$ in the chosen intensity units. |
 | M6 · Finite-depth Zeeman | Check CATS IQUV at peak scalar optical depths 0.001, 1 and 5 against independent integration. Confirm a cold foreground dip and transport gradients. Compare a matched longitudinal LTE slab with POLARIS. | Complete. The CATS ray error is below $1.75\times10^{-12}$ and the raw POLARIS Stokes V difference is $1.17\times10^{-5}$, peak normalized. |
-| M7 · Scattered plus thermal images | Solve the incident angular field and benchmark the Gaussian dust cylinder of Kratos-polrad §3.1 at matched opacities and boundaries. | Planned. |
-| M8 · Observation-aware inversion | Include beam and channel response and test finite-depth parameter recovery under seeded noise. | Planned. |
+| Runtime · Analytic LTE transport | Run the complete CATS continuum and Zeeman workloads. Check forward observables and reverse gradients against the dense matrix solver, and report compilation and warm latency separately. | Complete. On CPU the public LTE paths accelerated forward calls by 87–93× and reverse calls by 50–70×. |
+| M7a · Self-consistent polarized scattering | Solve thermal emission and multiple Rayleigh scattering in a layered slab. Compare the emergent angular spectra and the physical directional derivative with an independent analytic discrete-ordinate solution. | Complete. Peak-normalized errors are $3.91\times10^{-5}$ in I and $1.92\times10^{-4}$ in Q at 128 cells with eight ordinates. The separate vacuum slab was cross-checked with RADMC-3D. |
+| M7b · Scattered plus thermal images | Extend the angular transport to multidimensional geometry and benchmark the Gaussian dust cylinder of Kratos-polrad §3.1 at matched opacities and boundaries. | Planned. |
+| M8 · Differentiable observation operators | Apply beam and channel response to physical Stokes outputs and verify the observables and their gradients in a complete benchmark. | Planned. |
 
 ## CATS example configuration
 
@@ -49,3 +51,38 @@ A static two-layer slab with the cold layer in front shows a 50.7% line-center d
 The official POLARIS 4.13.02 executable renders a uniform 80 K LTE octree with the shipped H I 21 cm gas and Zeeman catalogs. The Gaussian standard deviation comes from the thermal velocity. The Doppler-normalized Zeeman shift is 1.09, and the peak individual circular-mode optical depth is 3.59. A longitudinal field and zero-amplitude background leave Q and U zero, so the circular modes can also be checked independently using SciPy Voigt profiles. The Voigt damping parameter is $1.49\times10^{-13}$ in this setup. The benchmark chooses the signed coefficient to match POLARIS's Stokes V convention, and runs both field polarities.
 
 The raw peak-normalized JAXPolRT differences in I and V are $6.15\times10^{-6}$ and $1.17\times10^{-5}$. POLARIS uses a line-center source intensity and catalog energy. Matching those values for comparison gives errors of $1.93\times10^{-7}$ and $2.39\times10^{-7}$. Reversing the field preserves I and reverses V. [Raw spectra and residuals](polaris_zeeman_diagnostics.png) · [Numerical report](polaris_zeeman_report.json) · [Verified POLARIS revision](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24)
+
+## Transport performance
+
+For non-dispersive LTE dust and Zeeman, the renderers use an unpolarized Planck source and propagate the analytic dichroic eigenmodes on each segment. The segment updates remain ordered when the magnetic-field direction varies. Limiting formulas at vanishing dichroism preserve the field response. The generic augmented matrix exponential remains available for prescribed emissivities and dispersion.
+
+The FP64 CPU benchmark times the public finite-depth paths against the dense 5×5 matrix solver on the full $16^3$ CATS cube. The dust spectrum contains two bands, and the Zeeman spectrum contains 97 channels at peak optical depth 5. Reverse calls evaluate a scalar Stokes objective and return gradients for two global parameters and all 4,096 voxel opacities. Times are synchronized warmed medians of three calls, with compilation recorded separately.
+
+| CATS workload | Dense forward | Analytic forward | Dense value and gradient | Analytic value and gradient |
+| --- | ---: | ---: | ---: | ---: |
+| Dust continuum | 53.5 ms | 0.574 ms | 243 ms | 3.47 ms |
+| Zeeman IQUV | 2.38 s | 27.4 ms | 8.84 s | 177 ms |
+
+The largest peak-normalized Stokes difference was $1.67\times10^{-15}$ and the largest relative L2 gradient error was $3.25\times10^{-15}$. The compiler's temporary-buffer estimate for the Zeeman reverse call fell from 4.78 GB to 0.338 GB. These estimates describe executable buffers. The full continuum comparison with RADMC-3D and the longitudinal H I comparison with POLARIS also passed on the analytic path. [Timing, compilation and memory report](transport_performance_report.json)
+
+```sh
+python benchmarks/transport_performance.py --output /tmp/jaxpolrt-transport.json
+```
+
+## Self-consistent Rayleigh slab
+
+The axisymmetric slab solver integrates emission, extinction and repeated Rayleigh scattering for each direction cosine $\mu$. Its cell-averaged scattering source is determined by two components of the azimuth-averaged polarization coherency tensor per depth cell. A matrix-free, preconditioned linear solve updates these moments using angular sweeps. The tangent and adjoint solve the corresponding linear systems implicitly, so their memory use does not scale with the number of Krylov iterations.
+
+The reference problem has two material layers with total normal optical depth 1.477, scattering albedos 0.725 and 0.659, and asymmetric polarized illumination at both faces. The reference constructs the Rayleigh phase matrix independently via azimuth quadrature and solves the continuous depth equations analytically in each material for the same eight angular ordinates. The depth refinement from 16 to 128 cells shows approximately second-order convergence. At 128 cells the peak-normalized errors in the outgoing I and Q are $3.91\times10^{-5}$ and $1.92\times10^{-4}$. The corresponding errors in a directional derivative through absorption, scattering and thermal emission are $3.31\times10^{-5}$ and $2.09\times10^{-4}$. The VJP of a weighted outgoing flux agrees with the exact reference derivative to $1.20\times10^{-5}$ relative. Angular quadrature resolution is a separate discretization choice. [Angular spectra and convergence](rayleigh_slab_diagnostics.png) · [Numerical report](rayleigh_slab_report.json)
+
+```sh
+python benchmarks/rayleigh_slab.py --output-dir /tmp/jaxpolrt-rayleigh \
+  --plot /tmp/jaxpolrt-rayleigh/diagnostics.png
+```
+
+The external cross-check uses the native RADMC-3D plane-parallel grid and full polarized scattering. The isothermal 18 K vacuum-boundary slab has normal optical depth 1 and albedo 0.5 at 450 µm. Across four viewing inclinations, the largest difference from the RADMC-3D mean was $2.83\times10^{-4}$ in I and $4.09\times10^{-5}$ in Q in units of each code's Planck intensity. The corresponding standard deviations across the three 200,000-packet runs at that inclination were $3.03\times10^{-4}$ and $1.93\times10^{-4}$. The benchmark records the individual inclination means and standard deviations. [Cross-code report](radmc_rayleigh_slab_report.json) · [RADMC-3D slab documentation](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/gridding.html#1-d-plane-parallel-models)
+
+```sh
+python -m benchmarks.radmc_rayleigh_slab --radmc3d /path/to/radmc3d \
+  --output-dir /tmp/jaxpolrt-radmc-rayleigh
+```

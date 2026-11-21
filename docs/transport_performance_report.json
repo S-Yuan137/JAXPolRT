@@ -1,0 +1,249 @@
+{
+  "jax_version": "0.12.1",
+  "device": {
+    "platform": "cpu",
+    "kind": "cpu"
+  },
+  "dtype": "float64",
+  "repeats": 3,
+  "crop": "cats_cho_b1p.1_t900_16.npz",
+  "grid_shape_xyz": [
+    16,
+    16,
+    16
+  ],
+  "compiler_memory_note": "Executable buffer estimates, excluding allocator and process overhead.",
+  "objective": "Half mean squared Stokes residual, normalized by fixed mock peaks per component.",
+  "error_tolerance": 2e-08,
+  "dust": {
+    "output_shape": [
+      2,
+      16,
+      16,
+      4
+    ],
+    "voxel_gradient_shape": [
+      16,
+      16,
+      16
+    ],
+    "forward": {
+      "dense_5x5": {
+        "trace_and_lower_seconds": 0.13425216299992826,
+        "compile_seconds": 0.4514300840000942,
+        "first_call_seconds": 0.06327692800005025,
+        "steady_state_runs_seconds": [
+          0.05700060200001644,
+          0.05347877300005166,
+          0.05238746400004857
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 229392,
+          "output_bytes": 16384,
+          "temporary_bytes": 2579704,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.05347877300005166
+      },
+      "public_lte": {
+        "trace_and_lower_seconds": 0.04319577000001118,
+        "compile_seconds": 0.3659246309998707,
+        "first_call_seconds": 0.0019904939999833005,
+        "steady_state_runs_seconds": [
+          0.0005864099998689198,
+          0.0005243289999725675,
+          0.0005737619999308663
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 229392,
+          "output_bytes": 16384,
+          "temporary_bytes": 589920,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.0005737619999308663
+      },
+      "dense_over_lte_median_latency_ratio": 93.207240992773
+    },
+    "value_and_grad": {
+      "dense_5x5": {
+        "trace_and_lower_seconds": 0.2955835760001264,
+        "compile_seconds": 1.042139706999933,
+        "first_call_seconds": 0.27772596500017244,
+        "steady_state_runs_seconds": [
+          0.2656990750001569,
+          0.23502255600010358,
+          0.24297998199995163
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 241704,
+          "output_bytes": 32816,
+          "temporary_bytes": 97363248,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.24297998199995163
+      },
+      "public_lte": {
+        "trace_and_lower_seconds": 0.23529725699995652,
+        "compile_seconds": 1.0206990070000757,
+        "first_call_seconds": 0.013337394000018321,
+        "steady_state_runs_seconds": [
+          0.005249421000144139,
+          0.0019988970000213158,
+          0.00347158199997466
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 241704,
+          "output_bytes": 32816,
+          "temporary_bytes": 5649280,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.00347158199997466
+      },
+      "dense_over_lte_median_latency_ratio": 69.99114006286621
+    },
+    "stokes_peak_normalized_error": {
+      "I": 8.377236024638085e-16,
+      "Q": 8.759653217179487e-16,
+      "U": 1.155771432376145e-15
+    },
+    "reverse_error": {
+      "loss_relative_error": 3.2833981903337176e-16,
+      "global_parameters_relative_l2_error": 1.7149026263200575e-17,
+      "log_voxel_map_relative_l2_error": 3.2445160255761726e-15
+    },
+    "dense_global_gradient": [
+      -0.005796399389724318,
+      0.10098959197828958
+    ],
+    "lte_global_gradient": [
+      -0.0057963993897243195,
+      0.10098959197828958
+    ],
+    "valid": true,
+    "wavelengths_um": [
+      450.0,
+      850.0
+    ],
+    "peak_scalar_optical_depth": [
+      0.796975632296277,
+      0.2703299366618361
+    ],
+    "global_parameters": [
+      "log_density_scale",
+      "field_plane_rotation_rad"
+    ]
+  },
+  "zeeman": {
+    "output_shape": [
+      97,
+      16,
+      16,
+      4
+    ],
+    "voxel_gradient_shape": [
+      16,
+      16,
+      16
+    ],
+    "forward": {
+      "dense_5x5": {
+        "trace_and_lower_seconds": 0.1061487560000387,
+        "compile_seconds": 0.6364707270001873,
+        "first_call_seconds": 2.3889946330000384,
+        "steady_state_runs_seconds": [
+          2.3796286379999856,
+          2.535209605000091,
+          2.356436553000094
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 233272,
+          "output_bytes": 794624,
+          "temporary_bytes": 125255928,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 2.3796286379999856
+      },
+      "public_lte": {
+        "trace_and_lower_seconds": 0.04926981100015837,
+        "compile_seconds": 0.6213748440000018,
+        "first_call_seconds": 0.03603978199998892,
+        "steady_state_runs_seconds": [
+          0.033253070999990086,
+          0.02560145500001454,
+          0.027390609000121913
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 233272,
+          "output_bytes": 794624,
+          "temporary_bytes": 28606560,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.027390609000121913
+      },
+      "dense_over_lte_median_latency_ratio": 86.87753667650814
+    },
+    "value_and_grad": {
+      "dense_5x5": {
+        "trace_and_lower_seconds": 0.31388654499983204,
+        "compile_seconds": 1.772543713999994,
+        "first_call_seconds": 9.348492213999862,
+        "steady_state_runs_seconds": [
+          8.841005985000038,
+          8.811054536000029,
+          9.000541138000017
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 1027928,
+          "output_bytes": 32816,
+          "temporary_bytes": 4779431280,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 8.841005985000038
+      },
+      "public_lte": {
+        "trace_and_lower_seconds": 0.21286836700005551,
+        "compile_seconds": 1.3346850649998032,
+        "first_call_seconds": 0.12026263699999618,
+        "steady_state_runs_seconds": [
+          0.1773059419999754,
+          0.10976019899999301,
+          0.19050421899987668
+        ],
+        "compiler_memory_estimate": {
+          "argument_bytes": 1027928,
+          "output_bytes": 32816,
+          "temporary_bytes": 337681344,
+          "aliased_bytes": 0
+        },
+        "steady_state_median_seconds": 0.1773059419999754
+      },
+      "dense_over_lte_median_latency_ratio": 49.86299886667794
+    },
+    "stokes_peak_normalized_error": {
+      "I": 1.4196773313309625e-15,
+      "Q": 1.286956469594922e-15,
+      "U": 1.0514415568385876e-15,
+      "V": 1.6704797964805238e-15
+    },
+    "reverse_error": {
+      "loss_relative_error": 0.0,
+      "global_parameters_relative_l2_error": 1.2873864966670392e-16,
+      "log_voxel_map_relative_l2_error": 2.2471063019671097e-15
+    },
+    "dense_global_gradient": [
+      -0.0003249929710260264,
+      -0.0033529786565098234
+    ],
+    "lte_global_gradient": [
+      -0.000324992971026026,
+      -0.0033529786565098234
+    ],
+    "valid": true,
+    "channel_count": 97,
+    "peak_scalar_optical_depth": 5.0,
+    "global_parameters": [
+      "log_line_strength_scale",
+      "log_field_strength_scale"
+    ]
+  }
+}
