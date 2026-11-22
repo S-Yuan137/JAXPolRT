@@ -1,0 +1,71 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "grid_shape_xyz": [
+    16,
+    16,
+    16
+  ],
+  "native_channels": 97,
+  "receiver_channels": 25,
+  "baselines": 129,
+  "peak_scalar_optical_depth": 5.0,
+  "pixel_size_arcseconds": 11.510312848610287,
+  "synthesized_beam_sigma_pixels": [
+    1.5,
+    0.95
+  ],
+  "native_peak_normalized_error": {
+    "I": 3.5747475202925944e-13,
+    "Q": 2.85810050531499e-12,
+    "U": 3.643573569932211e-12,
+    "V": 4.520645162279959e-13
+  },
+  "m8_image_peak_normalized_error": {
+    "I": 1.3063746975772777e-13,
+    "Q": 1.6928615222289193e-12,
+    "U": 2.4898659897865274e-12,
+    "V": 2.0593706786031232e-13
+  },
+  "m9_complex_visibility_peak_normalized_error": {
+    "I": 3.407368622572787e-14,
+    "Q": 3.923750629161812e-13,
+    "U": 1.1353988074525919e-12,
+    "V": 9.135142149930738e-14
+  },
+  "zero_spacing_flux_error": 1.6784394625817692e-16,
+  "gradient": {
+    "parameters": [
+      "log_opacity",
+      "log_field",
+      "log_temperature",
+      "log_imaging_beam_width",
+      "channel_offset_in_native_bins",
+      "log_baseline_scale",
+      "log_primary_beam_width"
+    ],
+    "values": [
+      0.02111462439674885,
+      0.001141108692070488,
+      0.07748940696144357,
+      -0.012452312211777037,
+      1.7108336981528709e-06,
+      -0.001585543945333814,
+      0.002245879251238792
+    ],
+    "directional_relative_error_against_finite_difference": 6.303933429592689e-11
+  },
+  "timing_seconds": {
+    "forward_first_including_compile": 0.9670003579994955,
+    "forward_warm_median": 0.08617842800231301,
+    "value_and_gradient_first_including_compile": 2.5947829100005038,
+    "value_and_gradient_warm_median": 0.2133042919995205
+  },
+  "checks": {
+    "native_iquv_matches_scipy": true,
+    "m8_beam_and_channel_images_match_independent_reference": true,
+    "m9_complex_visibilities_match_independent_reference": true,
+    "zero_spacing_equals_primary_beam_weighted_flux": true,
+    "combined_physical_and_instrument_ad_matches_fd": true
+  }
+}

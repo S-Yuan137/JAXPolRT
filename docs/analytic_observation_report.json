@@ -1,0 +1,82 @@
+{
+  "jax": "0.12.1",
+  "device": "cpu",
+  "stokes_order": [
+    "I",
+    "Q",
+    "U",
+    "V"
+  ],
+  "image": {
+    "image_shape": [
+      71,
+      61
+    ],
+    "native_frequency_bins": 15,
+    "receiver_frequency_bins": 5,
+    "peak_normalized_errors": [
+      5.039635998621355e-15,
+      5.051029477683528e-15,
+      5.060534573399999e-15,
+      5.060506726358005e-15
+    ],
+    "peak_normalized_directional_derivative_errors": [
+      6.07003662290377e-11,
+      6.282889814764455e-11,
+      6.100307324129619e-11,
+      6.360835564732716e-11
+    ],
+    "checks": {
+      "full_iquv_matches_spatial_and_spectral_gaussians": true,
+      "beam_and_line_center_directional_ad_matches_analytic_difference": true
+    }
+  },
+  "visibility": {
+    "baselines": 7,
+    "native_frequency_nodes": 10,
+    "receiver_frequency_bins": 3,
+    "units": "W m^-2 Hz^-1",
+    "peak_normalized_errors": [
+      2.7081306751958053e-14,
+      2.4318790066504853e-14,
+      2.3836440689944557e-14,
+      2.278806155915861e-14
+    ],
+    "peak_normalized_directional_derivative_errors": [
+      6.013843397513752e-10,
+      4.721301729876335e-10,
+      4.752423288136874e-10,
+      4.99625108296046e-10
+    ],
+    "peak_normalized_chunk_size_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "peak_normalized_baseline_reversal_errors": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "peak_normalized_error_without_w": [
+      1.2143490001425328,
+      1.4986733094829656,
+      1.5099049968378155,
+      1.5356205706655817
+    ],
+    "peak_normalized_error_with_receiver_center_phases": [
+      1.1215071984596143,
+      0.9324915578815505,
+      0.9325249591206398,
+      0.9339527416813611
+    ],
+    "checks": {
+      "complex_receiver_iquv_matches_two_source_formula": true,
+      "baseline_beam_and_flux_directional_ad_matches_analytic_difference": true,
+      "baseline_chunking_and_conjugate_baseline_preserve_visibilities": true,
+      "w_term_and_native_phase_sampling_are_resolved": true
+    }
+  }
+}

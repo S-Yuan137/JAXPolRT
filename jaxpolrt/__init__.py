@@ -8,6 +8,13 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .instrument import (
+    apply_spectral_channels,
+    convolve_stokes_beam,
+    gaussian_beam_kernel,
+    spectral_channel_weights,
+)
+from .interferometry import baselines_in_wavelengths, sample_stokes_visibilities
 from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
@@ -16,8 +23,12 @@ from .zeeman import render_zeeman_triplet, weak_zeeman_emissivity, zeeman_triple
 
 __all__ = [
     "RayPaths",
+    "apply_spectral_channels",
+    "baselines_in_wavelengths",
     "cell_center_ray_paths",
+    "convolve_stokes_beam",
     "formal_solve",
+    "gaussian_beam_kernel",
     "integrate_optically_thin",
     "planck_nu",
     "propagate_cell",
@@ -27,8 +38,10 @@ __all__ = [
     "render_thermal_dust",
     "render_zeeman_triplet",
     "rotate_stokes",
+    "sample_stokes_visibilities",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",
+    "spectral_channel_weights",
     "thermal_dust_coefficients",
     "thermal_dust_emissivity",
     "trace_cartesian_rays",

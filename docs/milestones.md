@@ -14,7 +14,8 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 | Runtime · Analytic LTE transport | Run the complete CATS continuum and Zeeman workloads. Check forward observables and reverse gradients against the dense matrix solver, and report compilation and warm latency separately. | Complete. On CPU the public LTE paths accelerated forward calls by 87–93× and reverse calls by 50–70×. |
 | M7a · Self-consistent polarized scattering | Solve thermal emission and multiple Rayleigh scattering in a layered slab. Compare the emergent angular spectra and the physical directional derivative with an independent analytic discrete-ordinate solution. | Complete. Peak-normalized errors are $3.91\times10^{-5}$ in I and $1.92\times10^{-4}$ in Q at 128 cells with eight ordinates. The separate vacuum slab was cross-checked with RADMC-3D. |
 | M7b · Scattered plus thermal images | Solve the three-dimensional angular field and compare a finite Gaussian dust cylinder at matched opacity, grid and boundaries with RADMC-3D. Verify the plane-parallel limit and gradients independently. | Complete for the finite vacuum cylinder. The peak-normalized I difference is 0.465%, and the bright-pixel Q/I and U/I differences are below 0.13 percentage points. |
-| M8 · Differentiable observation operators | Apply beam and channel response to physical Stokes outputs and verify the observables and their gradients in a complete benchmark. | Planned. |
+| M8 · Beam and spectral channel response | Compare the full convolved IQUV cube with an independent CATS reference and a resolved Gaussian with exact spatial convolution and finite-channel integration. | Complete. The largest peak-normalized CATS difference is $2.49\times10^{-12}$. |
+| M9 · Interferometric Stokes visibilities | Compare receiver-averaged complex IQUV and zero-spacing flux for CATS, and check the noncoplanar phase and bandwidth smearing on two analytic point sources. | Complete. The complex differences are $1.14\times10^{-12}$ for CATS and $2.71\times10^{-14}$ for the analytic sources, peak normalized. |
 
 ## CATS example configuration
 
@@ -104,3 +105,23 @@ python benchmarks/cartesian_rayleigh_slab.py --output-dir /tmp/jaxpolrt-cartesia
 python -m benchmarks.gaussian_cylinder --radmc3d /path/to/radmc3d \
   --output-dir /tmp/jaxpolrt-cylinder
 ```
+
+## Finite-depth CATS observation
+
+The native Stokes cube traces the $16^3$ CATS crop with the finite-depth LTE Zeeman model. It uses 97 native frequency samples, a peak scalar optical depth of 5, the nonisothermal temperature field, and a 2.725 K boundary. The example subtracts the unattenuated boundary from the emergent brightness. A distance of 140 pc sets a pixel spacing of 11.51 arcsec. The illustrative instrument uses 25 receiver channels whose edges are offset from the native edges, a Gaussian imaging beam with standard deviations of 1.5 and 0.95 pixels, and 129 noncoplanar baselines with a chromatic Gaussian primary power beam.
+
+The image branch averages the native intensities over the receiver bands by interval overlap, then convolves each channel and Stokes component with the normalized sampled beam. The reference integrates the polarized transport independently with SciPy DOP853 and uses direct spatial convolution. A resolved Gaussian with a rotated elliptical beam and an analytic spectral integral separately checks the combined image response and its directional derivative. [CATS report](observation_report.json) · [Analytic report](analytic_observation_report.json)
+
+For Stokes component $s$, the visibility at each native frequency is
+
+$$
+V_s(\nu,u,v,w)=\sum_p I_s(\nu,p)\,A(\nu,p)\,\Delta\Omega_p\,
+  \exp[-2\pi i(ul_p+vm_p+w(n_p-1))],
+\qquad n_p=\sqrt{1-l_p^2-m_p^2}.
+$$
+
+Here $A$ is a common scalar primary power beam in a fixed Stokes basis. The caller supplies the projected pixel solid angles $\Delta\Omega_p$. The example uses $\Delta l\Delta m/n_p$ and evaluates the native phase and primary beam before averaging the complex visibility over each receiver band. This gives bandwidth smearing at the chosen native frequency resolution. Accuracy on longer baselines or wider channels requires resolving the fringe and the sky spectrum on that native grid. The direct sum evaluates one channel and baseline block at a time, with phase recomputation in the reverse pass. [Measurement equation reference](https://doi.org/10.1051/0004-6361/201016082)
+
+For the full CATS output, the largest peak-normalized IQUV errors against independent calculations are $2.49\times10^{-12}$ for the receiver images and $1.14\times10^{-12}$ for complex visibilities. Zero spacing recovers the primary-beam-weighted flux to $1.68\times10^{-16}$ of peak. The wide-field analytic two-source case tests the noncoplanar phase, the channel-average of complex fringes and their directional derivatives. The CATS reverse pass differentiates a joint image and visibility observable with respect to opacity, field, temperature, imaging beam width, channel offset, baseline scale and primary beam width. Its directional derivative differs from a centered finite difference by $6.30\times10^{-11}$ relative. [Reference spectra and visibility amplitudes](observation_diagnostics.png) · [Numerical report](observation_report.json)
+
+On JAX 0.12.1 in FP64 on CPU, the warmed medians were 86.2 ms for native IQUV plus both observables and 213 ms for the joint value and gradient. First calls including compilation took 0.97 s and 2.59 s, respectively. The JAX observation kernels use the placement of the surrounding computation.

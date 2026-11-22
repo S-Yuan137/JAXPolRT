@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. It can turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -95,6 +95,20 @@ python -m pip install -e '.[prototype]'
 python -m benchmarks.gaussian_cylinder --radmc3d /path/to/radmc3d \
   --output-dir /tmp/jaxpolrt-cylinder
 ```
+
+## Stokes images and interferometric visibilities
+
+For a Stokes cube of shape `(n_freq, nx, ny, 4)`, `gaussian_beam_kernel(...)` samples a unit-sum elliptical beam on the image grid, with its angle measured from +x toward +y. `convolve_stokes_beam(stokes, kernel)` convolves each Stokes map with zero intensity outside the supplied image. `spectral_channel_weights(model_edges_hz, channel_edges_hz)` integrates a piecewise-constant native spectrum over the full width of each receiver channel. `apply_spectral_channels(spectra, weights)` averages along the leading frequency axis and accepts both real intensities and complex visibilities.
+
+`baselines_in_wavelengths(baselines_m, frequency_hz)` returns frequency-dependent `(u, v, w)` coordinates. `sample_stokes_visibilities(stokes, l, m, uvw_wavelengths, solid_angle_sr, primary_beam=...)` integrates the sky with the scalar primary power beam, pixel solid angles and the full noncoplanar phase. It returns `(n_freq, n_baselines, 4)` complex Stokes flux densities in W m⁻² Hz⁻¹ for SI input intensities. Apply the spectral response to the complex native visibilities to retain bandwidth smearing. The image-domain Gaussian convolution is a separate observable.
+
+```sh
+python -m pip install -e '.[prototype]'
+python benchmarks/observe_cats.py --output-dir /tmp/jaxpolrt-observation
+python benchmarks/analytic_observation.py --output /tmp/jaxpolrt-analytic-observation.json
+```
+
+The CATS example renders an LTE Zeeman line through the original $16^3$ MHD crop at peak scalar optical depth 5. It verifies 25 beam-convolved receiver channels and 129 complex baselines against an independent SciPy and NumPy calculation. The exported NPZ contains IQUV cubes, complex visibilities in Jy, and their observed references. [Diagnostic figure](docs/observation_diagnostics.png) · [Accuracy and runtime](docs/milestones.md#finite-depth-cats-observation)
 
 ## CATS cross-code benchmark
 
