@@ -1,10 +1,13 @@
 """LTE line strengths and Doppler profiles from molecular spectroscopy."""
 
-from jax import Array
+from operator import index
+
+from jax import Array, checkpoint, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
+from .stokes import _mean_transmission
 
 
 def lte_line_integrated_extinction(
@@ -76,3 +79,117 @@ def gaussian_doppler_parameters(
         _BOLTZMANN_CONSTANT * temperature / mass + micro_sigma**2
     )
     return center, sigma
+
+
+def population_line_coefficients(
+    lower_density_m3: ArrayLike,
+    upper_density_m3: ArrayLike,
+    weight_ratio: ArrayLike,
+    rest_frequency_hz: ArrayLike,
+    einstein_a_s: ArrayLike,
+) -> tuple[Array, Array]:
+    """Return integrated line extinction and emissivity from prescribed populations.
+
+    Per-level number densities are in m^-3 and weight_ratio is g_upper/g_lower.
+    The results are in Hz/m and W m^-3 sr^-1. Extinction includes stimulated
+    emission. It may be negative for externally specified inverted populations.
+    """
+    lower, upper, ratio, frequency, einstein_a = (
+        jnp.asarray(value)
+        for value in (
+            lower_density_m3, upper_density_m3, weight_ratio, rest_frequency_hz, einstein_a_s,
+        )
+    )
+    wavelength = _LIGHT_SPEED / frequency
+    extinction = einstein_a * wavelength**2 / (8 * jnp.pi) * (ratio * lower - upper)
+    emission = (_PLANCK_CONSTANT / (4 * jnp.pi)) * frequency * einstein_a * upper
+    return extinction, emission
+
+
+def render_gaussian_line(
+    frequency_hz: ArrayLike,
+    center_hz: ArrayLike,
+    sigma_hz: ArrayLike,
+    integrated_extinction: ArrayLike,
+    integrated_emissivity: ArrayLike,
+    ds: ArrayLike,
+    *,
+    intensity_in: ArrayLike = 0.0,
+) -> Array:
+    """Propagate scalar specific intensity through a finite-depth Gaussian line.
+
+    The last sample axis runs from the incident boundary to the observer.
+    Leading axes batch rays and frequencies. Gaussian profiles integrate to
+    one over frequency; ds is in metres and output is in W m^-2 Hz^-1 sr^-1.
+    The incident intensity broadcasts over the leading axes. Scalar samples
+    describe one cell. The coefficients may come from LTE or independently
+    supplied level populations. This formal solution has no maser saturation.
+    """
+    frequency, center, sigma, opacity, emission, lengths, boundary = (
+        jnp.asarray(value)
+        for value in (
+            frequency_hz, center_hz, sigma_hz, integrated_extinction,
+            integrated_emissivity, ds, intensity_in,
+        )
+    )
+    dtype = jnp.promote_types(
+        jnp.result_type(frequency, center, sigma, opacity, emission, lengths, boundary, 0.0),
+        jnp.float32,
+    )
+    profile_ds = jnp.exp(-0.5 * ((frequency - center) / sigma)**2) * (
+        lengths / (jnp.sqrt(2 * jnp.pi) * sigma)
+    )
+    tau, emitted = jnp.broadcast_arrays(opacity * profile_ds, emission * profile_ds)
+    depth = tau.shape[-1] if tau.ndim else 1
+    ray_shape = jnp.broadcast_shapes(tau.shape[:-1], boundary.shape)
+    sample_shape = (*ray_shape, depth)
+    tau, emitted = (jnp.moveaxis(jnp.broadcast_to(value, sample_shape).astype(dtype), -1, 0)
+                    for value in (tau, emitted))
+    boundary = jnp.broadcast_to(boundary, ray_shape).astype(dtype)
+
+    def step(incoming, cell):
+        optical_depth, source = cell
+        return incoming * jnp.exp(-optical_depth) + source * _mean_transmission(optical_depth), None
+
+    outgoing, _ = lax.scan(step, boundary, (tau, emitted))
+    return outgoing
+
+
+def render_gaussian_spectrum(
+    frequencies_hz: ArrayLike,
+    center_hz: ArrayLike,
+    sigma_hz: ArrayLike,
+    integrated_extinction: ArrayLike,
+    integrated_emissivity: ArrayLike,
+    ds: ArrayLike,
+    *,
+    intensity_in: ArrayLike = 0.0,
+    channel_batch_size: int = 16,
+) -> Array:
+    """Render a frequency vector in blocks with checkpointed line propagation.
+
+    Per-cell inputs broadcast over ray and depth axes and are shared across
+    all frequencies. Incident intensity is scalar or has a leading channel
+    axis followed by broadcastable ray axes. The result starts with channel.
+    Keep the positive channel_batch_size static under JIT. Backpropagation
+    recomputes one block of profile and transport coefficients at a time.
+    """
+    frequency, incident = jnp.asarray(frequencies_hz), jnp.asarray(intensity_in)
+    if frequency.ndim != 1 or frequency.size == 0:
+        raise ValueError("frequencies_hz must be a nonempty vector")
+    if incident.ndim == 0:
+        incident = jnp.broadcast_to(incident, frequency.shape)
+    elif incident.shape[0] != frequency.size:
+        raise ValueError("intensity_in must be scalar or have a leading frequency axis")
+    batch_size = index(channel_batch_size)
+    if batch_size < 1:
+        raise ValueError("channel_batch_size must be positive")
+
+    def render_channel(inputs):
+        nu, boundary = inputs
+        return render_gaussian_line(
+            nu, center_hz, sigma_hz, integrated_extinction, integrated_emissivity,
+            ds, intensity_in=boundary,
+        )
+
+    return lax.map(checkpoint(render_channel), (frequency, incident), batch_size=min(batch_size, frequency.size))

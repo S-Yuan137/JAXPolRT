@@ -8,6 +8,7 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .excitation import downward_collision_rates, solve_escape_probability
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -15,7 +16,13 @@ from .instrument import (
     spectral_channel_weights,
 )
 from .interferometry import baselines_in_wavelengths, sample_stokes_visibilities
-from .molecular import gaussian_doppler_parameters, lte_line_integrated_extinction
+from .molecular import (
+    gaussian_doppler_parameters,
+    lte_line_integrated_extinction,
+    population_line_coefficients,
+    render_gaussian_line,
+    render_gaussian_spectrum,
+)
 from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
@@ -28,20 +35,25 @@ __all__ = [
     "baselines_in_wavelengths",
     "cell_center_ray_paths",
     "convolve_stokes_beam",
+    "downward_collision_rates",
     "formal_solve",
     "gaussian_beam_kernel",
     "gaussian_doppler_parameters",
     "integrate_optically_thin",
     "lte_line_integrated_extinction",
     "planck_nu",
+    "population_line_coefficients",
     "propagate_cell",
     "propagation_matrix",
     "rayleigh_scattering_emissivity",
+    "render_gaussian_line",
+    "render_gaussian_spectrum",
     "render_rayleigh_cartesian",
     "render_thermal_dust",
     "render_zeeman_triplet",
     "rotate_stokes",
     "sample_stokes_visibilities",
+    "solve_escape_probability",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",
     "spectral_channel_weights",

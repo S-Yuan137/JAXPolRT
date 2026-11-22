@@ -1,0 +1,156 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "grid_shape_xyz": [
+    16,
+    16,
+    16
+  ],
+  "lines": [
+    "CO(1\u20130)",
+    "CO(2\u20131)"
+  ],
+  "rest_frequencies_hz": [
+    115271201800.0,
+    230538000000.0
+  ],
+  "channels_per_line": 141,
+  "retained_levels": 8,
+  "refined_levels": 12,
+  "background_temperature_k": 2.725,
+  "n_h2_per_cm3_min_median_max": [
+    402.43673324584967,
+    752.1080374717714,
+    1809.3054294586184
+  ],
+  "gas_temperature_range_k": [
+    9.34375,
+    19.65625
+  ],
+  "co_abundance_per_h2": 0.0001,
+  "ortho_h2_fraction": 0.05,
+  "microturbulent_sigma_m_s": 85.0,
+  "escape_length_m": 964274244216052.2,
+  "independent_reference": {
+    "max_absolute_population_fraction_error": 5.629264415718538e-13,
+    "peak_normalized_spectral_error": [
+      5.032001446649461e-13,
+      3.568607524135394e-13
+    ]
+  },
+  "maximum_statistical_balance_error": 2.988395620719518e-12,
+  "maximum_iterations": 31,
+  "science": {
+    "peak_camera_optical_depth": [
+      21.936433674614904,
+      44.53010487060163
+    ],
+    "median_local_excitation_temperature_k": [
+      10.19082957777324,
+      8.877081958590455
+    ],
+    "median_integrated_2_1_over_1_0": 0.6914599544554905,
+    "lte_median_integrated_2_1_over_1_0": 0.9416388833312199,
+    "lte_peak_normalized_spectral_difference": [
+      0.45758426398842694,
+      0.8673185889733763
+    ],
+    "refined_level_peak_normalized_spectral_error": [
+      2.175824653303446e-07,
+      2.6656515575804566e-07
+    ],
+    "escape_length_sensitivity": [
+      {
+        "escape_length_in_cells": 2.0,
+        "median_integrated_line_ratio": 0.5898879476456083,
+        "peak_normalized_spectral_change": [
+          0.1559514423243706,
+          0.23192780698452478
+        ],
+        "all_cells_converged": true
+      },
+      {
+        "escape_length_in_cells": 8.0,
+        "median_integrated_line_ratio": 0.7800168446037407,
+        "peak_normalized_spectral_change": [
+          0.14962775102039405,
+          0.2285468221766215
+        ],
+        "all_cells_converged": true
+      }
+    ]
+  },
+  "gradient": {
+    "parameters": [
+      "log_h2_density",
+      "log_CO_abundance",
+      "log_gas_temperature",
+      "log_escape_length",
+      "log_microturbulent_sigma",
+      "bulk_velocity_in_100_m_s"
+    ],
+    "values": [
+      0.272108336439142,
+      0.13082215356913982,
+      0.24836340127826406,
+      0.15251173579870736,
+      -0.10011620361974716,
+      -0.00023140764271775802
+    ],
+    "directional_ad": 0.03426694528429831,
+    "directional_fd_independent": 0.034266949942574065,
+    "relative_error": 1.3594077576181446e-07
+  },
+  "runtime": {
+    "channel_batch_size": 16,
+    "forward_first_seconds": 1.4175755310061504,
+    "forward_warm_median_seconds": 0.13765775800129632,
+    "value_and_gradient_first_seconds": 3.3433532559938612,
+    "value_and_gradient_warm_median_seconds": 0.2185239120008191,
+    "independent_scipy_forward_seconds": 2.1679996110033244,
+    "forward_compiler_temporary_bytes": 8449480,
+    "value_and_gradient_compiler_temporary_bytes": 91151880,
+    "all_channel_forward_warm_median_seconds": 0.11249562200100627,
+    "all_channel_value_and_gradient_warm_median_seconds": 0.21711782399506774,
+    "all_channel_forward_compiler_temporary_bytes": 31415112,
+    "all_channel_value_and_gradient_compiler_temporary_bytes": 236613448,
+    "blocked_vs_all_channel_spectral_peak_error": [
+      8.496635538281187e-11,
+      1.089034378870394e-10
+    ],
+    "blocked_vs_all_channel_gradient_relative_l2_error": 8.2966339539089e-13
+  },
+  "checks": {
+    "all_cells_converged_and_in_population_balance": true,
+    "full_co_cube_and_populations_match_independent_reference": true,
+    "co_lines_are_opaque_and_lte_changes_both": true,
+    "levels_are_converged_for_both_co_observables": true,
+    "joint_implicit_directional_derivative_matches_independent_reference": true,
+    "channel_blocking_preserves_spectra_and_gradient": true,
+    "native_radmc_transfer_matches_with_catalog_width": true,
+    "radmc_transfer_after_width_matching": true,
+    "radmc_static_finite_column_excitation_matches": true
+  },
+  "radmc3d": {
+    "native_radmc_pinned_population_transfer_peak_error": [
+      0.0022225768254799465,
+      0.0031688725340082353
+    ],
+    "matched_width_radmc_pinned_population_transfer_peak_error": [
+      2.1104390457978504e-05,
+      2.0022541533691925e-05
+    ],
+    "radmc_static_escape_probability_absolute_fraction_error_by_level": [
+      5.767483461299866e-06,
+      2.494268116911482e-06,
+      4.6625007613713515e-06,
+      2.664237761336691e-06,
+      9.465479551588571e-07,
+      4.462506720186923e-08,
+      2.0209203485117513e-09,
+      9.662360472074738e-11
+    ],
+    "radmc_revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5"
+  }
+}

@@ -5,7 +5,7 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .dust import planck_nu
-from .stokes import _formal_solve_lte_dichroic, propagation_matrix
+from .stokes import _formal_solve_lte_dichroic, _mean_transmission, propagation_matrix
 
 
 def weak_zeeman_emissivity(
@@ -51,17 +51,6 @@ def weak_zeeman_emissivity(
     intensity, circular = jnp.broadcast_arrays(intensity, circular)
     zero = jnp.zeros_like(intensity)
     return jnp.stack((intensity, zero, zero, circular), axis=-1)
-
-
-def _mean_exponential(x):
-    """Evaluate (1 - exp(-x)) / x and its derivative near nonnegative zero."""
-    small = x < 1e-3
-    regular_x = jnp.where(small, 1, x)
-    series_x = jnp.where(small, x, 0)
-    series = 1 + series_x * (
-        -0.5 + series_x * (1 / 6 + series_x * (-1 / 24 + series_x / 120))
-    )
-    return jnp.where(small, series, -jnp.expm1(-regular_x) / regular_x)
 
 
 def zeeman_triplet_coefficients(
@@ -142,7 +131,7 @@ def _triplet_lte_terms(
     sigma_average = near * (0.5 + 0.5 * jnp.exp(-2 * distance))
     # Dividing the odd profile difference by the field norm analytically
     # leaves a factor of Bz and gives its correct derivative at B = 0.
-    circular = -near * offset * _mean_exponential(2 * distance) * bz
+    circular = -near * offset * _mean_transmission(2 * distance) * bz
 
     pi_profile = jnp.exp(-0.5 * offset**2)
     small = (split_sq <= 0.25) & (distance <= 0.5)
@@ -153,9 +142,9 @@ def _triplet_lte_terms(
     # limit. cosh(t) - 1 = t^2 exp(t) mean_exponential(t)^2 / 2 for t >= 0.
     weighted_offset = small_offset * jnp.exp(-0.25 * small_offset**2)
     small_difference = 0.5 * (
-        pi_profile * _mean_exponential(0.5 * small_split_sq)
+        pi_profile * _mean_transmission(0.5 * small_split_sq)
         - jnp.exp(small_distance - 0.5 * small_split_sq)
-        * (weighted_offset * _mean_exponential(small_distance)) ** 2
+        * (weighted_offset * _mean_transmission(small_distance)) ** 2
     )
     difference_per_split_sq = jnp.where(
         small, small_difference, (pi_profile - sigma_average) / jnp.where(small, 1, split_sq)

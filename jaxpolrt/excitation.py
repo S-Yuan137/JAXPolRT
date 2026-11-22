@@ -1,0 +1,213 @@
+"""Local multilevel statistical equilibrium with photon trapping."""
+
+from math import prod
+from typing import NamedTuple
+
+from jax import Array, lax, vmap
+import jax.numpy as jnp
+from jax.typing import ArrayLike
+
+from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
+from .stokes import _mean_transmission
+
+
+class EscapeProbabilitySolution(NamedTuple):
+    """Local level fractions, line-center optical depths and solver diagnostics."""
+
+    fractions: Array
+    optical_depth: Array
+    iterations: Array
+    relative_balance_error: Array
+    converged: Array
+
+
+def downward_collision_rates(
+    temperature_k: ArrayLike,
+    collider_density_m3: ArrayLike,
+    temperature_grid_k: ArrayLike,
+    upper_level: ArrayLike,
+    lower_level: ArrayLike,
+    downward_m3_s: ArrayLike,
+    *,
+    n_levels: int,
+) -> Array:
+    """Interpolate one collision partner and scatter its downward rates.
+
+    Temperature knots are increasing. The table is (n_transitions, n_knots)
+    in m^3/s, indexed by zero-based upper and lower levels. Interpolation is
+    linear in kinetic temperature and holds the endpoint rates outside the
+    grid. For applications, check that the model temperatures are within the
+    catalog range. The matrix ends in (from_level, to_level) and is in s^-1.
+    Add matrices for different partners before solving statistical equilibrium.
+    Keep n_levels static under JIT.
+    """
+    temperature, density, grid, upper, lower, table = (
+        jnp.asarray(value)
+        for value in (
+            temperature_k, collider_density_m3, temperature_grid_k,
+            upper_level, lower_level, downward_m3_s,
+        )
+    )
+    if grid.ndim != 1 or grid.size < 2 or upper.ndim != 1 or lower.shape != upper.shape:
+        raise ValueError("expected a temperature grid and matching transition index vectors")
+    if table.shape != (upper.size, grid.size):
+        raise ValueError("downward_m3_s must be (n_transitions, n_temperatures)")
+    temperature, density = jnp.broadcast_arrays(temperature, density)
+    interpolated = vmap(lambda row: jnp.interp(temperature, grid, row))(table)
+    rates = density[..., None] * jnp.moveaxis(interpolated, 0, -1)
+    return jnp.zeros((*temperature.shape, n_levels, n_levels), rates.dtype).at[..., upper, lower].add(rates)
+
+
+def solve_escape_probability(
+    level_energies_k: ArrayLike,
+    level_weights: ArrayLike,
+    upper_level: ArrayLike,
+    lower_level: ArrayLike,
+    frequency_hz: ArrayLike,
+    einstein_a_s: ArrayLike,
+    collision_down_s: ArrayLike,
+    molecule_density_m3: ArrayLike,
+    escape_length_m: ArrayLike,
+    sigma_velocity_m_s: ArrayLike,
+    temperature_k: ArrayLike,
+    background_temperature_k: ArrayLike = 2.725,
+    *,
+    tolerance: float = 2e-6,
+    max_iterations: int = 100,
+) -> EscapeProbabilitySolution:
+    """Solve multilevel statistical equilibrium for a finite local column.
+
+    Energies are divided by Boltzmann's constant. Radiative data are matching
+    vectors over transitions with zero-based level indices. The input
+    collision matrix has downward rates in s^-1 with shape (..., n, n)
+    in (from, to) order. Upward rates follow detailed balance at temperature_k.
+    The other cell quantities broadcast over the leading axes.
+
+    Uses beta = (1 - exp(-tau)) / tau at line-center optical depth through
+    the supplied escape length, and an isotropic Planck background. The
+    length represents a local velocity-coherent column. It is independent
+    of the observer's ray path. The approximation omits intercell radiative
+    coupling, overlap and maser feedback. Inspect converged before using the
+    result or its derivatives. Inverted cells are marked as unsupported.
+
+    Tolerance controls the relative fractional population change. The
+    returned relative_balance_error compares the rate imbalance to the
+    total inflow and outflow at each level. The derivative is implicit at
+    the converged statistical equilibrium.
+    """
+    energies, weights, upper, lower, frequency, einstein_a, down = (
+        jnp.asarray(value)
+        for value in (
+            level_energies_k, level_weights, upper_level, lower_level,
+            frequency_hz, einstein_a_s, collision_down_s,
+        )
+    )
+    if energies.ndim != 1 or energies.size < 2 or weights.shape != energies.shape:
+        raise ValueError("level energies and weights must be matching vectors of at least two entries")
+    if upper.ndim != 1 or not upper.size or any(value.shape != upper.shape for value in (lower, frequency, einstein_a)):
+        raise ValueError("the radiative transition tables must be matching nonempty vectors")
+    n_levels = energies.size
+    if down.shape[-2:] != (n_levels, n_levels):
+        raise ValueError("collision_down_s must end in (n_levels, n_levels)")
+    cells = tuple(
+        jnp.asarray(value)
+        for value in (
+            molecule_density_m3, escape_length_m, sigma_velocity_m_s,
+            temperature_k, background_temperature_k,
+        )
+    )
+    dtype = jnp.promote_types(jnp.result_type(energies, weights, frequency, einstein_a, down, *cells, 0.0), jnp.float32)
+    shape = jnp.broadcast_shapes(down.shape[:-2], *(value.shape for value in cells))
+    count = prod(shape)
+    down = jnp.broadcast_to(down.astype(dtype), (*shape, n_levels, n_levels)).reshape(count, n_levels, n_levels)
+    density, length, sigma, temperature, background = (
+        jnp.broadcast_to(value.astype(dtype), shape).reshape(count) for value in cells
+    )
+    energies, weights, frequency, einstein_a = (
+        value.astype(dtype) for value in (energies, weights, frequency, einstein_a)
+    )
+    energies = energies - jnp.min(energies)
+    energy_step = jnp.maximum(energies[None, :] - energies[:, None], 0)
+    ratio_matrix = weights[None, :] / weights[:, None]
+    ratio = weights[upper] / weights[lower]
+    line_temperature = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * frequency
+    opacity_per_column = einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi * jnp.sqrt(2 * jnp.pi))
+
+    def solve_cell(collision, n_molecule, escape_length, width, kinetic, bath):
+        collision = collision + collision.T * ratio_matrix * jnp.exp(-energy_step / kinetic)
+        valid_bath = bath > 0
+        photon = jnp.where(valid_bath, 1 / jnp.expm1(line_temperature / jnp.where(valid_bath, bath, 1)), 0)
+        spontaneous = einstein_a * (1 + photon)
+        stimulated = einstein_a * ratio * photon
+        depth_factor = opacity_per_column * (n_molecule * escape_length / width)
+        scale = jnp.max(collision) + jnp.max(spontaneous)
+        collision, spontaneous, stimulated = collision / scale, spontaneous / scale, stimulated / scale
+
+        def optical_depth(fractions):
+            return depth_factor * (ratio * fractions[lower] - fractions[upper])
+
+        def rates(fractions):
+            depth = optical_depth(fractions)
+            beta = _mean_transmission(jnp.where(depth >= 0, depth, 0))
+            transitions = collision.at[upper, lower].add(beta * spontaneous)
+            return transitions.at[lower, upper].add(beta * stimulated)
+
+        def system(transitions):
+            generator = transitions.T - jnp.diag(transitions.sum(axis=-1))
+            return generator.at[0, :].set(1)
+
+        target = jnp.zeros_like(energies).at[0].set(1)
+
+        def residual(fractions):
+            return system(rates(fractions)) @ fractions - target
+
+        def solve(_residual, initial):
+            def continue_loop(state):
+                iteration, _, error = state
+                return (iteration < max_iterations) & (error > tolerance)
+
+            def update(state):
+                iteration, fractions, _ = state
+                updated = jnp.linalg.solve(system(rates(fractions)), target)
+                change = updated - fractions
+                floor = jnp.finfo(dtype).eps * jnp.max(jnp.abs(updated))
+                relative_change = jnp.abs(change) / jnp.maximum(jnp.abs(updated), floor)
+                return iteration + 1, fractions + 0.7 * change, jnp.max(relative_change)
+
+            iteration, fractions, error = lax.while_loop(
+                continue_loop, update, (0, initial, jnp.asarray(jnp.inf, dtype)),
+            )
+            return fractions, (iteration.astype(dtype), error)
+
+        def tangent_solve(linear, rhs):
+            jacobian = vmap(linear)(jnp.eye(n_levels, dtype=dtype)).T
+            return jnp.linalg.solve(jacobian, rhs)
+
+        initial = weights * jnp.exp(-energies / kinetic)
+        fractions, (iterations, update_error) = lax.custom_root(
+            residual, initial / initial.sum(), solve, tangent_solve, has_aux=True,
+        )
+        depth = optical_depth(fractions)
+        transitions = rates(fractions)
+        incoming = transitions.T @ fractions
+        outgoing = fractions * transitions.sum(axis=-1)
+        turnover = incoming + outgoing
+        floor = jnp.finfo(dtype).eps * jnp.max(turnover) + jnp.finfo(dtype).tiny
+        balance = jnp.max(jnp.abs(incoming - outgoing) / jnp.maximum(turnover, floor))
+        balance_tolerance = jnp.maximum(5 * tolerance, 50 * jnp.finfo(dtype).eps)
+        converged = (
+            (update_error <= tolerance) & (balance <= balance_tolerance)
+            & jnp.all(depth >= 0) & jnp.all(fractions >= 0)
+        )
+        return fractions, depth, iterations.astype(jnp.int32), balance, converged
+
+    fractions, depth, iterations, balance, converged = vmap(solve_cell)(
+        down, density, length, sigma, temperature, background,
+    )
+    return EscapeProbabilitySolution(
+        fractions.reshape(*shape, n_levels),
+        depth.reshape(*shape, upper.size),
+        iterations.reshape(shape),
+        balance.reshape(shape),
+        converged.reshape(shape),
+    )

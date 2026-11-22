@@ -152,6 +152,15 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in):
     return vmap(formal_solve)(K, emissivity, ds, incident).reshape(stokes_shape)
 
 
+def _mean_transmission(tau):
+    """Return (1 - exp(-tau)) / tau with its finite limit at zero."""
+    small = jnp.abs(tau) < 1e-3
+    regular_tau = jnp.where(small, 1, tau)
+    x = jnp.where(small, tau, 0)
+    series = 1 + x * (-0.5 + x * (1 / 6 + x * (-1 / 24 + x / 120)))
+    return jnp.where(small, series, -jnp.expm1(-regular_tau) / regular_tau)
+
+
 def _lte_dichroic_step(stokes, cell):
     eta, source, ds = cell
     intensity, polarization = stokes[..., 0], stokes[..., 1:]

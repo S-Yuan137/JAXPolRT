@@ -17,11 +17,11 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 | M8 · Beam and spectral channel response | Compare the full convolved IQUV cube with an independent CATS reference and a resolved Gaussian with exact spatial convolution and finite-channel integration. | Complete. The largest peak-normalized CATS difference is $2.49\times10^{-12}$. |
 | M9 · Interferometric Stokes visibilities | Compare receiver-averaged complex IQUV and zero-spacing flux for CATS, and check the noncoplanar phase and bandwidth smearing on two analytic point sources. | Complete. The complex differences are $1.14\times10^{-12}$ for CATS and $2.71\times10^{-14}$ for the analytic sources, peak normalized. |
 | M10 · Catalog-driven molecular Zeeman transfer | Use actual OH 1665 and 1667 MHz data. Match absolute CATS emission and absorption IQUV, doublet ratio and directional derivatives against an independent calculation at finite depth. Record the assumptions of the matched POLARIS comparison. | Complete within prescribed LTE excitation. |
-| M11 · Molecular excitation | Accept externally supplied level populations and validate a finite-depth molecular line against a multi-level non-LTE reference with matched collisions and radiation. Measure where LTE biases a molecular-cloud line observable. | Planned. |
+| M11 · Molecular excitation | Accept externally supplied level populations and validate a finite-depth molecular line against a multi-level non-LTE reference with matched collisions and radiation. Measure where LTE biases a molecular-cloud line observable. | Complete for scalar transfer with local escape-probability excitation. |
 | M12 · Molecular cloud grids and viewing geometry | Render at least three views of a reproducible $64^3$ CATS crop with the same physical coefficients. Measure resolution convergence, peak memory and synchronized forward and gradient times. | Planned. |
 | M13 · Overlapping and dispersive molecular Zeeman components | Use a real molecular tracer with unequal sublevel shifts or blended components. Test full-Stokes propagation for oblique fields with a matched external or independently integrated model. | Planned. |
 
-Before the molecular extension, all 12 listed prototype checks through M9, including the runtime check, had passed. Including M10–M13 gives 16 release acceptance rows of equal count. These counts track verified deliverables. In particular, the original $16^3$ camera examples use a single +z view with a prescribed temperature and a chosen conversion from scale-free MHD units.
+Including the runtime check, 14 of 16 release acceptance rows have passed through M11. The original $16^3$ camera examples use a single +z view with a prescribed temperature and a chosen conversion from scale-free MHD units.
 
 The analytic LTE transport and the scattering implicit differentiation solve two distinct memory problems. Analytic LTE retains the original ordered transport at the same optical depth and reduces the compiler estimate for the original Zeeman reverse pass from 4.78 GB to 0.338 GB. Implicit differentiation through the scattering solve avoids storing Krylov iterations. The Cartesian scattering camera still constructs 147 MB of static ray paths for the $12\times18\times12$ reference cylinder at 128 angles. That geometry storage remains a scaling limit for molecular cloud volumes. [LTE performance report](transport_performance_report.json) · [Cartesian scattering report](gaussian_cylinder_report.json)
 
@@ -154,3 +154,31 @@ python benchmarks/polaris_oh_reference.py --polaris /path/to/polaris \
   --gas /path/to/POLARIS/input/gas/oh@hfs.dat \
   --zeeman /path/to/POLARIS/input/gas/oh@hfs_zeeman.dat --workdir /tmp/jaxpolrt-polaris-oh
 ```
+
+## Non-LTE CO at finite optical depth
+
+The $16^3$ CATS crop supplies the original density and resolved velocity, with $n(\mathrm{H}_2)$ from 402 to 1,809 cm$^{-3}$. The model assigns a gas temperature of 9.34–19.66 K, CO abundance $10^{-4}$ per H₂, ortho-H₂ fraction 0.05, 85 m/s Gaussian microturbulent standard deviation and a 2.725 K boundary and excitation bath. Eight rotational levels use the catalog Einstein A coefficients and both para- and ortho-H₂ collision tables. The observer sees the full velocity and depth structure over 0.125 pc. The local excitation treats the velocity-coherent column as a prescribed length of 0.03125 pc. [Pinned LAMDA catalog in RADMC-3D](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp)
+
+The upward collisional rates follow detailed balance. For an upper and lower pair with fractions $f_u,f_l$ and statistical weights $g_u,g_l$,
+
+$$
+\tau_{0,ul}=\frac{A_{ul}c^3 n_{\rm CO} L_{\rm esc}}{8\pi\nu_{ul}^3\sqrt{2\pi}\sigma_v}
+  \left[\frac{g_u}{g_l} f_l-f_u\right],
+\qquad
+\beta_{ul}=\frac{1-\exp(-\tau_{0,ul})}{\tau_{0,ul}} .
+$$
+
+The effective radiative rates are $A_{ul}\beta_{ul}(1+n_\gamma)$ downward and $A_{ul}\beta_{ul} (g_u/g_l)n_\gamma$ upward, where $n_\gamma$ is the Planck photon occupation. The formal camera uses the actual level populations and ordered velocity-shifted opacities and emissivities. Its path length and optical depth are distinct from those used for local excitation. The excitation model omits intercell radiative coupling, overlapping transitions and maser feedback. The current CO results are scalar Stokes I.
+
+The CO(1–0) and CO(2–1) camera peak optical depths are 21.94 and 44.53. The median integrated 2–1/1–0 Rayleigh–Jeans brightness ratio is 0.691 with local non-LTE excitation and 0.942 in LTE. Halving or doubling the assumed escape length moves that ratio to 0.590 or 0.780. Increasing the population solve from eight to twelve levels changes the full cubes by at most $2.67\times10^{-7}$ of peak. In this model the assumed coherence length changes the observable much more than the retained level count. [CO diagnostics](co_nonlte_diagnostics.png) · [Numerical report](co_nonlte_report.json)
+
+An independent SciPy nonlinear balance solve and NumPy ordered transfer match the absolute population fractions to $5.63\times10^{-13}$ and each full cube to $5.04\times10^{-13}$ of peak. The external RADMC-3D local mode is checked on the same density and temperature fields with zero velocity gradients to isolate finite-column escape. After matching Gaussian widths, absolute fractions differ by at most $5.77\times10^{-6}$. The RADMC-3D camera then renders the moving CATS cube using supplied populations. The raw peak-normalized cube differences are 0.222% and 0.317%. Matching the Gaussian widths by accounting for RADMC-3D's legacy molecular-mass convention gives about $2.11\times10^{-5}$. The primary CATS result uses the physical mass and microturbulence above. [Numerical report](co_nonlte_report.json)
+
+The implicit derivative of a spectrally weighted CO observable includes H₂ density, CO abundance, gas temperature, escape length, microturbulence and velocity. Its full directional error relative to an independent centered difference is $1.36\times10^{-7}$.
+
+| Spectrum strategy | Warm forward | Warm value and gradient | Forward temporary memory | Value and gradient temporary memory |
+| --- | ---: | ---: | ---: | ---: |
+| All 141 channels together | 112 ms | 217 ms | 31.4 MB | 237 MB |
+| 16 channels per block with recomputation | 138 ms | 219 ms | 8.45 MB | 91.2 MB |
+
+These are synchronized FP64 CPU medians on JAX 0.12.1 for the full population solve and both lines. Temporary memory is the compiler's estimate for each executable. Blocked spectra agree with all-channel spectra to $1.09\times10^{-10}$ of peak, and gradients agree to $8.30\times10^{-13}$ in relative L2 norm. [Performance measurements](co_nonlte_report.json)

@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The molecular Zeeman example renders the OH 1665 and 1667 MHz lines on a CATS molecular cloud. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The CATS examples include both OH Zeeman main lines and the low-J CO lines. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -65,6 +65,21 @@ python benchmarks/oh_zeeman.py --gas /path/to/POLARIS/input/gas/oh@hfs.dat \
 ```
 
 The finite-depth example keeps OH abundance fixed and renders both emission and absorption on the original CATS geometry with assigned gas temperatures. It agrees with a separate dense Stokes calculation and reports line ratios, full-cube differences and physical derivatives. The public OH benchmark uses LTE excitation with scalar Doppler widths and zero magneto-optical dispersion. [OH figure](docs/oh_diagnostics.png) · [Scientific scope and POLARIS comparison](docs/milestones.md#molecular-oh-zeeman-transfer)
+
+## Non-LTE CO excitation and imaging
+
+`downward_collision_rates(...)` interpolates tabulated de-excitation rates for one collision partner. `solve_escape_probability(...)` solves local multilevel statistical equilibrium with collisions, an isotropic blackbody bath and trapping over a supplied velocity-coherent length. It returns level fractions and a convergence flag for each cell. The solver differentiates the converged equations implicitly. Its radiation closure is local.
+
+`population_line_coefficients(...)` computes the frequency-integrated scalar absorption and spontaneous emissivity from either solved or externally supplied level populations in m⁻³. `render_gaussian_spectrum(...)` propagates these coefficients with Doppler shifts and a boundary intensity. It batches the frequency axis and recomputes each block in the reverse pass.
+
+```sh
+python -m pip install -e '.[prototype]'
+python benchmarks/co_nonlte.py \
+  --catalog /path/to/radmc3d-2.0/examples/run_lines_lte_3d_1/molecule_co.inp \
+  --radmc3d /path/to/radmc3d --output-dir /tmp/jaxpolrt-co
+```
+
+The `--radmc3d` option adds external checks for the local populations and the spectral cubes. The CATS example tests the CO(1–0) and CO(2–1) observables against an independent SciPy solution and records their sensitivity to the assumed escape length. [Diagnostic figure](docs/co_nonlte_diagnostics.png) · [Comparison and scope](docs/milestones.md#non-lte-co-at-finite-optical-depth)
 
 ## Full-Stokes propagation
 
