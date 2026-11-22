@@ -13,7 +13,7 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 | M6 · Finite-depth Zeeman | Check CATS IQUV at peak scalar optical depths 0.001, 1 and 5 against independent integration. Confirm a cold foreground dip and transport gradients. Compare a matched longitudinal LTE slab with POLARIS. | Complete. The CATS ray error is below $1.75\times10^{-12}$ and the raw POLARIS Stokes V difference is $1.17\times10^{-5}$, peak normalized. |
 | Runtime · Analytic LTE transport | Run the complete CATS continuum and Zeeman workloads. Check forward observables and reverse gradients against the dense matrix solver, and report compilation and warm latency separately. | Complete. On CPU the public LTE paths accelerated forward calls by 87–93× and reverse calls by 50–70×. |
 | M7a · Self-consistent polarized scattering | Solve thermal emission and multiple Rayleigh scattering in a layered slab. Compare the emergent angular spectra and the physical directional derivative with an independent analytic discrete-ordinate solution. | Complete. Peak-normalized errors are $3.91\times10^{-5}$ in I and $1.92\times10^{-4}$ in Q at 128 cells with eight ordinates. The separate vacuum slab was cross-checked with RADMC-3D. |
-| M7b · Scattered plus thermal images | Extend the angular transport to multidimensional geometry and benchmark the Gaussian dust cylinder of Kratos-polrad §3.1 at matched opacities and boundaries. | Planned. |
+| M7b · Scattered plus thermal images | Solve the three-dimensional angular field and compare a finite Gaussian dust cylinder at matched opacity, grid and boundaries with RADMC-3D. Verify the plane-parallel limit and gradients independently. | Complete for the finite vacuum cylinder. The peak-normalized I difference is 0.465%, and the bright-pixel Q/I and U/I differences are below 0.13 percentage points. |
 | M8 · Differentiable observation operators | Apply beam and channel response to physical Stokes outputs and verify the observables and their gradients in a complete benchmark. | Planned. |
 
 ## CATS example configuration
@@ -85,4 +85,22 @@ The external cross-check uses the native RADMC-3D plane-parallel grid and full p
 ```sh
 python -m benchmarks.radmc_rayleigh_slab --radmc3d /path/to/radmc3d \
   --output-dir /tmp/jaxpolrt-radmc-rayleigh
+```
+
+## Three-dimensional Gaussian dust cylinder
+
+The Cartesian solver traces exact geometric segments between voxel centres and boundaries. It integrates each homogeneous segment with scalar extinction and solves for the angular mean of the global coherency matrix. For a unit propagation vector $\hat{n}$, let $P_{\hat{n}}=1-\hat{n}\hat{n}^{\mathsf T}$ project onto its transverse plane and let $M$ denote the mean coherency. The directional source is $\tfrac12\chi_{\rm abs}B_\nu P_{\hat{n}}+\tfrac32\chi_{\rm sca}P_{\hat{n}}MP_{\hat{n}}$. The matrix-free implicit solve stores six components of $M$ per voxel, with path attenuation reused across angular sweeps. Prepared paths are device inputs and the material solve and camera render use JAX operations.
+
+The cylinder adopts the Gaussian radial profile and the 30 K, 870 µm example of Kratos-polrad §3.1. The benchmark fixes a y-aligned cylinder in a finite $4r_0\times6r_0\times4r_0$ box with $r_0=100$ au, matched vacuum boundaries, an ideal spherical Rayleigh matrix and albedo 0.5. Its peak optical depth along the +z camera is 1. Each RADMC-3D image uses fully polarized scattering with $10^6$ packets, and the reference is the mean of three seeds. The paper uses periodic boundaries and specifies astronomical silicate opacities. [Kratos-polrad paper](https://doi.org/10.1093/mnras/stag2002) · [RADMC-3D revision](https://github.com/dullemond/radmc3d-2.0/tree/669afb6063f8052c9d0f8a95e590a96afc3563a5)
+
+On the $12\times18\times12$ grid with 128 angular ordinates, the largest Stokes I difference is 0.465% of the reference peak. For pixels above 10% of that peak, the maximum absolute differences in $Q/I$ and $U/I$ are 0.125 and 0.072 percentage points. Refining from 72 to 128 ordinates changes I by 0.097% of peak and $Q/I$ by up to 0.089 percentage points. The numerical report also records the scatter across RADMC-3D seeds. [Images and reference cuts](gaussian_cylinder_diagnostics.png) · [RADMC-3D comparison report](gaussian_cylinder_report.json)
+
+The combined material adjoint checks global absorption, scattering and temperature factors and all 2,592 local log densities against a centered difference of a camera Stokes observable. Its relative directional difference is $1.61\times10^{-10}$. After JIT warm-up on this FP64 CPU run, the median forward rendering time was 1.23 s and the median value-and-gradient time was 2.17 s. The static index and length buffers are 147 MB at 128 ordinates. [Gradient and timing report](gaussian_cylinder_report.json)
+
+The analytic check uses the same 3D solver on a two-material slab with periodic x/y axes and vacuum z faces. At normal optical depth 1.454 and 64 cells along z, independently integrated discrete-ordinate I and Q match with peak-normalized errors $3.19\times10^{-4}$ and $1.50\times10^{-3}$. The last depth doubling gives convergence orders 1.99 and 1.99. The material JVP agrees with finite differences of the exact reference to $1.01\times10^{-3}$ or better across both components. [Analytic report](cartesian_rayleigh_slab_report.json)
+
+```sh
+python benchmarks/cartesian_rayleigh_slab.py --output-dir /tmp/jaxpolrt-cartesian-slab
+python -m benchmarks.gaussian_cylinder --radmc3d /path/to/radmc3d \
+  --output-dir /tmp/jaxpolrt-cylinder
 ```

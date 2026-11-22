@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer for Cartesian grids, self-consistent Rayleigh scattering in plane-parallel slabs, and a full-Stokes formal solver for prescribed coefficients.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients.
 
-[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Rayleigh slab](#self-consistent-rayleigh-scattering-in-a-slab) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -81,6 +81,20 @@ The LTE dust and Zeeman renderers use the analytic dichroic cell solution. The t
 ## Self-consistent Rayleigh scattering in a slab
 
 `solve_rayleigh_slab(mu, weights, ds, absorption, scattering, thermal_intensity, ...)` solves for the incident angular field and the emergent polarized radiation in a plane-parallel slab. The absorption and scattering coefficients are in m⁻¹ and `ds` is in metres. Supply nonzero angular ordinates and weights for integration over $\mu$ on $[-1,1]$, such as an even-order Gauss–Legendre rule. The solver includes thermal emission and repeated Rayleigh scattering. It returns emergent Stokes $I,Q$ in ordinate order and the residual of the angular solve. Positive $Q$ is polarized in the ray's meridian plane. The field and boundaries have axial symmetry, which sets $U=V=0$. The linear solve supports implicit JVPs and VJPs. [Analytic and RADMC-3D slab benchmarks](docs/milestones.md#self-consistent-rayleigh-slab)
+
+## Rayleigh scattering on a Cartesian grid
+
+Use `cell_center_ray_paths(shape, cell_size, directions)` to prepare the paths for angular transport. `trace_cartesian_rays(shape, cell_size, origins, directions)` prepares observer rays in the same grid. The paths use flat C-order XYZ indices and metre lengths from near to far. Both routines support selected periodic axes and otherwise trace to open boundaries. Build the static geometry once and pass its arrays into the JAX solve.
+
+`solve_rayleigh_cartesian(absorption, scattering, thermal_intensity, directions, weights, paths)` solves for six global coherency moments per voxel. Material fields are broadcastable XYZ arrays, and the angular ordinates are unit vectors with solid-angle weights in sr. The model uses coherent Rayleigh scattering, isotropic thermal emission and scalar extinction with vacuum incoming radiation. `render_rayleigh_cartesian(absorption, scattering, thermal_intensity, moments, direction, paths)` returns IQUV for observer rays through the computed field, with +Q along projected +x. The solve and render support JVPs and VJPs with respect to the material fields at fixed geometry.
+
+The finite Gaussian cylinder has the same density grid, vacuum faces and scattering matrix in JAXPolRT and RADMC-3D. It uses 30 K, 870 µm and a peak optical depth of 1. The benchmark saves the Stokes images, RADMC seed samples and a gradient with one entry per density voxel. [Cylinder figure](docs/gaussian_cylinder_diagnostics.png) · [Validation and performance](docs/milestones.md#three-dimensional-gaussian-dust-cylinder)
+
+```sh
+python -m pip install -e '.[prototype]'
+python -m benchmarks.gaussian_cylinder --radmc3d /path/to/radmc3d \
+  --output-dir /tmp/jaxpolrt-cylinder
+```
 
 ## CATS cross-code benchmark
 
