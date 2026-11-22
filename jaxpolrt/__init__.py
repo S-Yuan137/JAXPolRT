@@ -15,6 +15,7 @@ from .instrument import (
     spectral_channel_weights,
 )
 from .interferometry import baselines_in_wavelengths, sample_stokes_visibilities
+from .molecular import gaussian_doppler_parameters, lte_line_integrated_extinction
 from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
@@ -29,7 +30,9 @@ __all__ = [
     "convolve_stokes_beam",
     "formal_solve",
     "gaussian_beam_kernel",
+    "gaussian_doppler_parameters",
     "integrate_optically_thin",
+    "lte_line_integrated_extinction",
     "planck_nu",
     "propagate_cell",
     "propagation_matrix",

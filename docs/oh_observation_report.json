@@ -1,0 +1,169 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "CATS_shape_xyz": [
+    16,
+    16,
+    16
+  ],
+  "n_h2_per_cm3_min_median_max": [
+    1609.7469329833987,
+    3008.4321498870854,
+    7237.221717834474
+  ],
+  "frequency_channels_per_line": 177,
+  "gas_catalog_sha256": "39791e80be6c061cf888c9920710193cfa582519f3df77657f4218f7a5346b23",
+  "zeeman_catalog_sha256": "1be5c2c84feee9ee539d24a685561434c386832aa2735597df1453dcdf1d8d8e",
+  "transition_frequencies_hz": [
+    1665402000.0,
+    1667359000.0
+  ],
+  "einstein_a_s": [
+    7.07e-11,
+    7.663e-11
+  ],
+  "zeeman_coefficient_hz_per_microgauss": [
+    -1.635166272105924,
+    -0.981099763260755
+  ],
+  "OH_abundance_per_H2": 3e-07,
+  "background_temperatures_k": [
+    2.725,
+    18.0
+  ],
+  "gas_temperature_range_k": [
+    6.052338659163411,
+    17.918570153635457
+  ],
+  "microturbulent_sigma_m_s": 70.0,
+  "los_field_microgauss_range": [
+    -14.607524401297413,
+    18.91562275580145
+  ],
+  "science": {
+    "peak_scalar_depth": [
+      0.6089642856637228,
+      1.0981219325120208
+    ],
+    "median_ray_peak_scalar_depth": [
+      0.28142876607772305,
+      0.5073202394260576
+    ],
+    "integrated_1667_over_1665_median_by_background": [
+      1.6693935799683046,
+      1.6880907554619442
+    ],
+    "integrated_1667_over_1665_max_abs_ratio_error": 3.5272673670760923e-11,
+    "thin_integrated_1667_over_1665_median_by_background": [
+      1.8017635002507997,
+      1.8015378193050082
+    ],
+    "thin_peak_normalized_i_error_by_line_background": [
+      [
+        0.44585611296197286,
+        0.2880193933813475
+      ],
+      [
+        0.7700811894923899,
+        0.5507866771467341
+      ]
+    ],
+    "integrated_intensity_k_kms_range_by_line_background": [
+      [
+        [
+          0.3252266965240787,
+          0.9964623443477643
+        ],
+        [
+          -1.270265530604059,
+          -0.4113640497830993
+        ]
+      ],
+      [
+        [
+          0.5482708202547965,
+          1.682668811051307
+        ],
+        [
+          -2.0105168737405608,
+          -0.7092835866308858
+        ]
+      ]
+    ],
+    "peak_abs_stokes_v_over_peak_abs_i_by_line_background": [
+      [
+        0.01751604223527398,
+        0.01233171945086086
+      ],
+      [
+        0.010794513409743299,
+        0.007880735736603785
+      ]
+    ]
+  },
+  "per_line_background_peak_normalized_error": [
+    [
+      {
+        "I": 5.087705949064334e-11,
+        "Q": 2.3254550551684677e-10,
+        "U": 1.5367384108140503e-10,
+        "V": 9.019231959419474e-11
+      },
+      {
+        "I": 7.067985349408052e-11,
+        "Q": 2.0603586113825373e-10,
+        "U": 1.4119517849304802e-10,
+        "V": 1.7004677884603292e-10
+      }
+    ],
+    [
+      {
+        "I": 4.207023230010835e-11,
+        "Q": 1.906598558140982e-10,
+        "U": 1.2177374826777217e-10,
+        "V": 8.408417484362981e-11
+      },
+      {
+        "I": 5.828964646615923e-11,
+        "Q": 2.413754994469931e-10,
+        "U": 2.1064150337892514e-10,
+        "V": 1.8263823022535019e-10
+      }
+    ]
+  ],
+  "gradient": {
+    "parameters": [
+      "log_OH_abundance",
+      "log_temperature",
+      "log_magnetic_field_strength",
+      "bulk_velocity_in_100_m_s",
+      "log_microturbulent_sigma",
+      "log_background_temperature"
+    ],
+    "values": [
+      0.4903058654654975,
+      -0.6967518236242047,
+      0.5909987882260164,
+      0.008362916607056223,
+      -0.32520916336711325,
+      0.6792010894151892
+    ],
+    "directional_ad": 0.5401470052847671,
+    "directional_fd_independent": 0.5401470373274838,
+    "relative_error": 5.9322211338503414e-08
+  },
+  "timing_seconds": {
+    "forward_first_including_compile": 1.0772309169988148,
+    "forward_warm_median": 0.21468706599989673,
+    "value_and_gradient_first_including_compile": 3.2243756559983012,
+    "value_and_gradient_warm_median": 0.7060882090008818
+  },
+  "checks": {
+    "both_transitions_full_iquv_emission_and_absorption_match": true,
+    "both_backgrounds_integrated_doublet_ratios_match": true,
+    "the_cloud_reaches_finite_optical_depth": true,
+    "faint_background_emission_and_bright_background_absorption": true,
+    "optically_thin_approximation_materially_changes_the_spectra": true,
+    "joint_directional_ad_matches_independent_reference": true
+  }
+}

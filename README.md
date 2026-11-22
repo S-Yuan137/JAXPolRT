@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. It can turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The molecular Zeeman example renders the OH 1665 and 1667 MHz lines on a CATS molecular cloud. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Finite-depth Zeeman example](#run-the-finite-depth-zeeman-benchmark) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -53,6 +53,18 @@ $$
 Here $j_Q=j_U=0$ and positive $B_\mathrm{LOS}$ points toward the observer along $+z$. Supply the signed coefficient $C_Z$ in Hz per unit of magnetic field to match your line and circular-polarization convention. The example uses synthetic line parameters and computes $\nu_c=\nu_0(1-v_\mathrm{receding}/c)$ for nonrelativistic velocities.
 
 Use the weak-splitting model when $|C_Z B_\mathrm{LOS}|\ll \sigma_\nu$. The first-order $j_V/j_I$ grows in the far wings despite the Gaussian suppression, so the approximation is most meaningful across the part of the line with appreciable signal. Apply the same optically thin integration along depth to map emissivity shaped `(n_freq, nx, ny, nz, 4)` to intensity shaped `(n_freq, nx, ny, 4)`.
+
+## Molecular OH Zeeman transfer
+
+`lte_line_integrated_extinction(...)` uses molecule number density, LTE level weights and energies, rest frequency and Einstein A to compute integrated extinction in Hz/m. `gaussian_doppler_parameters(...)` combines resolved line-of-sight velocity, thermal broadening and a microturbulent velocity dispersion. The OH example supplies these coefficients to `render_zeeman_triplet(...)` with an incident background. The two OH main lines have equal upper and lower Landé factors within each transition, so each line's magnetic components group into three distinct frequency profiles for isotropic sublevel populations.
+
+```sh
+python -m pip install -e '.[prototype]'
+python benchmarks/oh_zeeman.py --gas /path/to/POLARIS/input/gas/oh@hfs.dat \
+  --zeeman /path/to/POLARIS/input/gas/oh@hfs_zeeman.dat --output-dir /tmp/jaxpolrt-oh
+```
+
+The finite-depth example keeps OH abundance fixed and renders both emission and absorption on the original CATS geometry with assigned gas temperatures. It agrees with a separate dense Stokes calculation and reports line ratios, full-cube differences and physical derivatives. The public OH benchmark uses LTE excitation with scalar Doppler widths and zero magneto-optical dispersion. [OH figure](docs/oh_diagnostics.png) · [Scientific scope and POLARIS comparison](docs/milestones.md#molecular-oh-zeeman-transfer)
 
 ## Full-Stokes propagation
 
