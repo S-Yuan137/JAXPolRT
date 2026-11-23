@@ -1,5 +1,6 @@
 """Differentiable polarized radiative transfer in JAX."""
 
+from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
 from .dust import (
     integrate_optically_thin,
@@ -27,6 +28,7 @@ from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartes
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
 from .stokes import formal_solve, propagate_cell, propagation_matrix, rotate_stokes
+from .voigt import voigt_line_profile
 from .zeeman import render_zeeman_triplet, weak_zeeman_emissivity, zeeman_triplet_coefficients
 
 __all__ = [
@@ -50,6 +52,7 @@ __all__ = [
     "render_gaussian_spectrum",
     "render_rayleigh_cartesian",
     "render_thermal_dust",
+    "render_zeeman_pattern",
     "render_zeeman_triplet",
     "rotate_stokes",
     "sample_stokes_visibilities",
@@ -60,6 +63,8 @@ __all__ = [
     "thermal_dust_coefficients",
     "thermal_dust_emissivity",
     "trace_cartesian_rays",
+    "voigt_line_profile",
     "weak_zeeman_emissivity",
+    "zeeman_pattern_coefficients",
     "zeeman_triplet_coefficients",
 ]

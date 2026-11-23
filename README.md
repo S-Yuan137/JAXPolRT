@@ -1,8 +1,8 @@
 # JAXPolRT
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The CATS examples include both OH Zeeman main lines and the low-J CO lines. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, including overlapping anomalous Zeeman components and magneto-optical dispersion. It also provides scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Three-view CATS example](#three-views-of-a-molecular-cloud) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Three-view CATS example](#three-views-of-a-molecular-cloud) · [Anomalous CN Zeeman example](#overlapping-cn-zeeman-lines-and-dispersion) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -65,6 +65,18 @@ python benchmarks/oh_zeeman.py --gas /path/to/POLARIS/input/gas/oh@hfs.dat \
 ```
 
 The finite-depth example keeps OH abundance fixed and renders both emission and absorption on the original CATS geometry with assigned gas temperatures. It agrees with a separate dense Stokes calculation and reports line ratios, full-cube differences and physical derivatives. The public OH benchmark uses LTE excitation with scalar Doppler widths and zero magneto-optical dispersion. [OH figure](docs/oh_diagnostics.png) · [Scientific scope and POLARIS comparison](docs/milestones.md#molecular-oh-zeeman-transfer)
+
+## Overlapping CN Zeeman lines and dispersion
+
+`zeeman_pattern_coefficients(...)` returns LTE propagation matrices and emissivities for any linear-Zeeman pattern with an even π group and mirrored σ groups. Supply signed frequency shifts in Hz/T and unit-sum component weights for each of the three groups. Centers, Gaussian widths, extinctions and Lorentz half widths share a final line axis. `render_zeeman_pattern(...)` adds the overlapping coefficients within each cell and propagates the resulting full Stokes spectrum. `voigt_line_profile(...)` returns normalized absorption in its real part and dispersion in its imaginary part.
+
+```sh
+python -m pip install -e '.[prototype]'
+python benchmarks/anomalous_cn.py --gas /path/to/POLARIS/input/gas/cn.dat \
+  --zeeman /path/to/POLARIS/input/gas/cn_zeeman.dat --output-dir /tmp/jaxpolrt-cn
+```
+
+The CN example uses the catalog's 113.488142 and 113.490985 GHz transitions. It checks a finite-depth two-component velocity blend in oblique fields and independently integrates 16 rays drawn from the CATS fixture. The model assumes isotropic magnetic sublevel populations and LTE. [Spectrum and comparison plots](docs/anomalous_cn_diagnostics.png) · [Numerical report and scope](docs/milestones.md#anomalous-cn-zeeman-transfer)
 
 ## Non-LTE CO excitation and imaging
 
