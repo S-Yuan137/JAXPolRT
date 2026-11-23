@@ -1,4 +1,4 @@
-"""Prepare the central 16^3 crop of the public CATS Cho-ENO b1p.1 t_900 snapshot."""
+"""Prepare a centered crop of the public CATS Cho-ENO b1p.1 t_900 snapshot."""
 
 import argparse
 import hashlib
@@ -23,8 +23,6 @@ _SOURCE_SHA256 = {
     "velz": "ac7466c16d77fc3ba47c5cc7abf0a4f1a8a4ccbaa88787447b4e6c850d6bfd24",
 }
 _SOURCE_SHAPE = (256, 256, 256)
-_CROP = (slice(120, 136),) * 3
-_CROP_SHAPE = (16, 16, 16)
 
 
 def _sha256(path):
@@ -65,7 +63,10 @@ def _cached_source(field, cache_dir):
     return source
 
 
-def _read_crop(source):
+def _read_crop(source, size):
+    # For odd sizes, pick the crop one half-cell below the box midpoint.
+    starts = tuple((length - size) // 2 for length in _SOURCE_SHAPE)
+    slices = tuple(slice(start, start + size) for start in starts)
     with fits.open(source, memmap=False) as hdus:
         hdu = hdus[0]
         if hdu.shape != _SOURCE_SHAPE:
@@ -73,8 +74,8 @@ def _read_crop(source):
         # Read each gzip image sequentially. Copy the crop so the full image
         # can be released before opening the next component.
         # FITS axes here are (z, y, x). The benchmark uses (x, y, z).
-        crop = np.array(hdu.data[_CROP].transpose(2, 1, 0), dtype=np.float32, copy=True)
-    if crop.shape != _CROP_SHAPE or not np.all(np.isfinite(crop)):
+        crop = np.array(hdu.data[slices].transpose(2, 1, 0), dtype=np.float32, copy=True)
+    if crop.shape != (size,) * 3 or not np.all(np.isfinite(crop)):
         raise ValueError(f"Invalid crop in {source}")
     return crop
 
@@ -82,17 +83,20 @@ def _read_crop(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="destination NPZ")
+    parser.add_argument("--size", type=int, default=16, help="number of cells per side (default: 16)")
     parser.add_argument(
         "--cache-dir",
         type=Path,
         help="directory for verified FITS downloads (default: cats-source beside the output)",
     )
     args = parser.parse_args()
+    if not 1 <= args.size <= min(_SOURCE_SHAPE):
+        parser.error(f"--size must be between 1 and {min(_SOURCE_SHAPE)}")
     cache_dir = args.cache_dir or args.output.parent / "cats-source"
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     fields = {
-        field: _read_crop(_cached_source(field, cache_dir)) for field in _SOURCE_SHA256
+        field: _read_crop(_cached_source(field, cache_dir), args.size) for field in _SOURCE_SHA256
     }
     velocity = np.stack([fields[name] for name in ("velx", "vely", "velz")], axis=-1)
     magnetic_field = np.stack([fields[name] for name in ("magx", "magy", "magz")], axis=-1)

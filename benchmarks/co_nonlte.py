@@ -77,7 +77,10 @@ def _excitation(catalog, hydrogen, co_density, temperature, escape_length, micro
     )
 
 
-def _camera(catalog, frequencies, populations, temperature, velocity, micro, batch_size=CHANNEL_BATCH_SIZE):
+def _camera(
+    catalog, frequencies, populations, temperature, velocity, micro, batch_size=CHANNEL_BATCH_SIZE,
+    *, cell_length_m=CELL_LENGTH,
+):
     cubes = []
     for index, channels in enumerate(frequencies):
         rest, einstein_a = catalog.frequency_hz[index], catalog.einstein_a_s[index]
@@ -91,12 +94,12 @@ def _camera(catalog, frequencies, populations, temperature, velocity, micro, bat
         if batch_size is None:
             intensity = render_gaussian_line(
                 channels[:, None, None, None], center, sigma, strength, emissivity,
-                CELL_LENGTH, intensity_in=background,
+                cell_length_m, intensity_in=background,
             )
         else:
             intensity = render_gaussian_spectrum(
                 channels, center, sigma, strength, emissivity,
-                CELL_LENGTH, intensity_in=background, channel_batch_size=batch_size,
+                cell_length_m, intensity_in=background, channel_batch_size=batch_size,
             )
         cubes.append(intensity - background)
     return jnp.stack(cubes)

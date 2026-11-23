@@ -2,7 +2,7 @@
 
 JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The CATS examples include both OH Zeeman main lines and the low-J CO lines. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Three-view CATS example](#three-views-of-a-molecular-cloud) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -80,6 +80,22 @@ python benchmarks/co_nonlte.py \
 ```
 
 The `--radmc3d` option adds external checks for the local populations and the spectral cubes. The CATS example tests the CO(1–0) and CO(2–1) observables against an independent SciPy solution and records their sensitivity to the assumed escape length. [Diagnostic figure](docs/co_nonlte_diagnostics.png) · [Comparison and scope](docs/milestones.md#non-lte-co-at-finite-optical-depth)
+
+## Three views of a molecular cloud
+
+The same native $64^3$ CATS region is observed along +x, +y and +z. Each camera renders two non-LTE CO lines, dust IQU at 450 and 850 μm, and the signed OH 1667 MHz Stokes spectrum. The benchmark reports whole-map radiative transfer agreement, the response of a combined objective to physical perturbations, and the error introduced by coarsening the gas while preserving its mass and velocity moments.
+
+```sh
+python -m pip install -e '.[benchmark,prototype]'
+python benchmarks/fetch_cats.py --size 64 --cache-dir /path/to/cats-source --output /tmp/cats64.npz
+python benchmarks/cats_multiview.py --crop /tmp/cats64.npz \
+  --co-catalog /path/to/radmc3d-2.0/examples/run_lines_lte_3d_1/molecule_co.inp \
+  --oh-gas /path/to/POLARIS/input/gas/oh@hfs.dat \
+  --oh-zeeman /path/to/POLARIS/input/gas/oh@hfs_zeeman.dat \
+  --radmc3d /path/to/radmc3d --output-dir /tmp/jaxpolrt-cats64
+```
+
+The optional RADMC-3D run checks all six CO spectral cubes with the same supplied populations. The dust and OH comparisons use independent matrix propagation. [Three-view figure](docs/cats_multiview_diagnostics.png) · [Numerical report and scope](docs/milestones.md#multiview-molecular-cloud)
 
 ## Full-Stokes propagation
 

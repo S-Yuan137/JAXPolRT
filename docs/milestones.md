@@ -18,10 +18,10 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 | M9 · Interferometric Stokes visibilities | Compare receiver-averaged complex IQUV and zero-spacing flux for CATS, and check the noncoplanar phase and bandwidth smearing on two analytic point sources. | Complete. The complex differences are $1.14\times10^{-12}$ for CATS and $2.71\times10^{-14}$ for the analytic sources, peak normalized. |
 | M10 · Catalog-driven molecular Zeeman transfer | Use actual OH 1665 and 1667 MHz data. Match absolute CATS emission and absorption IQUV, doublet ratio and directional derivatives against an independent calculation at finite depth. Record the assumptions of the matched POLARIS comparison. | Complete within prescribed LTE excitation. |
 | M11 · Molecular excitation | Accept externally supplied level populations and validate a finite-depth molecular line against a multi-level non-LTE reference with matched collisions and radiation. Measure where LTE biases a molecular-cloud line observable. | Complete for scalar transfer with local escape-probability excitation. |
-| M12 · Molecular cloud grids and viewing geometry | Render at least three views of a reproducible $64^3$ CATS crop with the same physical coefficients. Measure resolution convergence, peak memory and synchronized forward and gradient times. | Planned. |
+| M12 · Molecular cloud grids and viewing geometry | Render at least three views of a reproducible $64^3$ CATS crop with the same physical coefficients. Measure resolution convergence, peak memory and synchronized forward and gradient times. | Complete for axis-aligned CO, dust and OH cameras. |
 | M13 · Overlapping and dispersive molecular Zeeman components | Use a real molecular tracer with unequal sublevel shifts or blended components. Test full-Stokes propagation for oblique fields with a matched external or independently integrated model. | Planned. |
 
-Including the runtime check, 14 of 16 release acceptance rows have passed through M11. The original $16^3$ camera examples use a single +z view with a prescribed temperature and a chosen conversion from scale-free MHD units.
+Including the runtime check, 15 of 16 release acceptance rows have passed through M12. The original $16^3$ examples and the new multiview case use prescribed temperatures and a chosen conversion from scale-free MHD units.
 
 The analytic LTE transport and the scattering implicit differentiation solve two distinct memory problems. Analytic LTE retains the original ordered transport at the same optical depth and reduces the compiler estimate for the original Zeeman reverse pass from 4.78 GB to 0.338 GB. Implicit differentiation through the scattering solve avoids storing Krylov iterations. The Cartesian scattering camera still constructs 147 MB of static ray paths for the $12\times18\times12$ reference cylinder at 128 angles. That geometry storage remains a scaling limit for molecular cloud volumes. [LTE performance report](transport_performance_report.json) · [Cartesian scattering report](gaussian_cylinder_report.json)
 
@@ -182,3 +182,30 @@ The implicit derivative of a spectrally weighted CO observable includes H₂ den
 | 16 channels per block with recomputation | 138 ms | 219 ms | 8.45 MB | 91.2 MB |
 
 These are synchronized FP64 CPU medians on JAX 0.12.1 for the full population solve and both lines. Temporary memory is the compiler's estimate for each executable. Blocked spectra agree with all-channel spectra to $1.09\times10^{-10}$ of peak, and gradients agree to $8.30\times10^{-13}$ in relative L2 norm. [Performance measurements](co_nonlte_report.json)
+
+## Multiview molecular cloud
+
+The centered CATS Cho-ENO snapshot crop uses original grid indices `[96:160)` on each axis, with the same physical units as the 16³ examples. Its side length is 0.5 pc, and each native cell spans 0.0078125 pc. The existing 16³ fixture is the `[24:40)` center of the larger crop with identical density, velocity and magnetic-field arrays. The larger crop can be rebuilt from checksum-verified source files. Its SHA-256 over the density, velocity and magnetic-field arrays in C-order little-endian float32 is `7e072e22bbb618dd691c70702c4ff34ab997839708e7dfe1fd6ab7a43b5f7f86`. [CATS dataset](https://www.mhdturbulence.com/cho)
+
+Camera axes are $(y,z,x)$, $(z,x,y)$ and $(x,y,z)$ respectively in the simulation frame. These right-handed permutations fix the +Q reference and the sign of line-of-sight velocity and magnetic field. The same CO populations feed all three cameras. The CO calculation retains the eight-level local escape model, the 0.03125 pc escape length and both H₂ collision partners of M11. The OH calculation retains the catalog-driven LTE 1667 MHz line, with a 2.725 K boundary and fixed OH/H₂ abundance. The dust calculation uses prescribed temperature, opacity and alignment and the finite-depth polarized thermal kernel.
+
+With matched widths and supplied populations, the six full CO cubes agree with RADMC-3D to $2.09\times10^{-5}$ of peak. The independent ordered transfer agrees to $2.53\times10^{-15}$ on all CO channels and pixels, $5.31\times10^{-15}$ on all dust IQU pixels and $5.02\times10^{-13}$ on the OH IQUV channels along 64 sampled rays in each view. The largest CO peak optical depths per view run from 109 to 217 across the two lines. The 850 μm median linear polarization fraction ranges from 1.43% to 4.98% across the views. The peak absolute signed OH circular brightness ranges from 16.5 to 68.6 mK. [Three-view diagnostic with reference profiles](cats_multiview_diagnostics.png) · [Numerical report](cats_multiview_report.json)
+
+The 32³ and 16³ experiments span the full 0.5 pc. Coarsening preserves mass, mass-weighted temperature and per-component velocity first and second moments. The lost subcell velocity variance enters each camera's profile width and its three-axis mean enters the local escape calculation. The coarse field is a signed volume average. The reference images average the signed Stokes components over the fine pixels covered by each coarse pixel. The uniform native mesh sets the finest physical result in this comparison.
+
+| Observable | Largest relative L2 error at 16³ | Largest relative L2 error at 32³ |
+| --- | ---: | ---: |
+| CO integrated brightness maps | 6.93% | 2.48% |
+| CO full spectral cubes | 14.9% | 4.96% |
+| Dust Q or U map, normalized by that component | 9.28% | 2.48% |
+| Signed OH Stokes V spectral cubes | 10.6% | 2.79% |
+
+On the native mesh, refining the CO velocity grid from 113 to 225 samples changes the integrated maps by at most $3.75\times10^{-7}$ of peak. This holds the excitation and material grid fixed.
+
+The FP64 CPU JAX 0.12.1 warmed median for the full three-view calculation is 14.5 s. The joint value and gradient takes 52.8 s and differs from its centered finite difference by $1.17\times10^{-9}$ relative across ten simultaneous physical perturbations. The compiler estimates 244 MB temporary memory for the forward and 2.99 GB for the reverse executable. The calculation solves the CO excitation once in planar batches and recomputes camera intermediates by view and frequency block during the backward pass. [Runtime and gradient measurements](cats_multiview_report.json)
+
+### Evidence still needed for the original science objective
+
+The original mock-observation milestone specified several views of the same 64³ cloud in dust IQU and a Zeeman-sensitive IV line. The engineering acceptance table follows that forward calculation and its derivatives. The science objective asks which aspects of a three-dimensional magnetic field remain measurable after projection and radiative transfer. It needs a cloud-scale response analysis, with density- and depth-binned perturbations, signed cancellation in OH V, dust depolarization and comparison with the simulated $B$–$n$–$N$ relation. Apply the same beam and spectral response and quantify weakly constrained field modes using JVPs or VJPs.
+
+The molecular spectroscopy acceptance still needs an oblique-field comparison with blended or anomalous hyperfine components and magneto-optical dispersion. Excitation and chemistry also set the scope of the present cloud interpretation. CO uses local escape probability, OH uses LTE and the dust temperature and alignment are prescribed. For real observations, polarized beam response, intensity leakage into Stokes V, noise and tracer abundance uncertainties enter the error budget. The three simulated views are available for controlled experiments on projection.
