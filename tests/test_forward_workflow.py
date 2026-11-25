@@ -5,7 +5,10 @@ import json
 import jax
 import numpy as np
 
-from jaxpolrt import config_from_mapping, config_to_mapping, observer_projection, render_forward
+from jaxpolrt import (
+    config_from_mapping, config_to_mapping, linear_polarization,
+    observer_projection, render_forward, weak_zeeman_fit,
+)
 from jaxpolrt.workflow import main
 
 
@@ -94,3 +97,43 @@ output = "image.npz"
         assert metadata["products"]["dust_iquv"]["axes"] == ["frequency", "x", "y", "stokes"]
         assert product["dust_iquv"].shape == (1, 4, 2, 4)
         np.testing.assert_array_equal(product["pixel_size_m"], [3e14, 1e14])
+
+
+def test_sky_basis_and_linear_dust_polarization_for_opposite_views():
+    frequency, gas_density, ds = 350e9, 2e-16, 2e16
+    for los_axis, sign in (("+z", 1), ("-z", -1)):
+        config = config_from_mapping({
+            "input": {"cell_size_m": ds},
+            "dust": {"temperature_k": 15.0, "kappa_i_m2_kg": 0.1, "kappa_p_m2_kg": 0.03},
+            "observation": {"los_axis": los_axis, "dust_frequencies_hz": [frequency]},
+        })
+        product = render_forward(config, {
+            "density": np.full((1, 1, 1), gas_density),
+            "magnetic_field": np.array([1e-9, 1e-9, 0.0]),
+        })
+        stokes = np.asarray(product["dust_iquv"])[0, 0, 0]
+        source = 2 * _H * frequency**3 / (_C**2 * np.expm1(_H * frequency / (_K * 15)))
+        modes = -source * np.expm1(-gas_density * ds * np.array([0.1 + 0.03, 0.1 - 0.03]))
+        expected = [modes.mean(), 0, sign * (modes[0] - modes[1]) / 2, 0]
+        np.testing.assert_allclose(stokes / source, np.array(expected) / source, atol=2e-15)
+        fraction, angle = linear_polarization(stokes)
+        np.testing.assert_allclose([fraction, angle], [abs(stokes[2]) / stokes[0], sign * np.pi / 4])
+
+
+def test_weak_zeeman_fit_recovers_signed_field_on_descending_si_spectra():
+    frequency = 1.667359e9 + np.array([640.0, 240.0, 0.0, -360.0, -750.0])
+    x = frequency - frequency[2]
+    coefficient = 9.81e9
+    field = np.array([2.2e-9, -1.6e-9])
+    leakage = np.array([0.002, -0.001])
+    intensity = 2e-22 * (1 + (x / 640)**2)
+    slope = 4e-22 * x / 640**2
+    stokes = np.zeros((frequency.size, field.size, 4))
+    stokes[..., 0] = intensity[:, None]
+    stokes[..., 3] = coefficient * slope[:, None] * field + intensity[:, None] * leakage
+    result = jax.jit(weak_zeeman_fit)(
+        frequency, stokes, coefficient, weights=np.array([0, 1, 1, 1, 0]),
+    )
+    assert np.all(result.valid)
+    np.testing.assert_allclose(result.b_los_t, field, rtol=2e-14)
+    np.testing.assert_allclose(result.leakage, leakage, rtol=2e-14)

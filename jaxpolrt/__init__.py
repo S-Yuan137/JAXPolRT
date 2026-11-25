@@ -4,6 +4,7 @@ from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
+from .diagnostics import linear_polarization, weak_zeeman_fit
 from .dust import (
     integrate_optically_thin,
     planck_nu,
@@ -49,6 +50,7 @@ __all__ = [
     "gaussian_beam_kernel",
     "gaussian_doppler_parameters",
     "integrate_optically_thin",
+    "linear_polarization",
     "load_config",
     "load_corefinder",
     "load_forward_fields",
@@ -79,6 +81,7 @@ __all__ = [
     "trace_cartesian_rays",
     "voigt_line_profile",
     "weak_zeeman_emissivity",
+    "weak_zeeman_fit",
     "zeeman_pattern_coefficients",
     "zeeman_triplet_coefficients",
 ]

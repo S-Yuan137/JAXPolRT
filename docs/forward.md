@@ -122,3 +122,26 @@ The metadata records the schema version, array axes and units, the resolved conf
 ## CoreFinder validation
 
 The full fixture yields dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with shape `(49, 135, 189, 4)`. Independent transfer on 16 sampled rays through all 90 depth cells gives maximum differences of $4.20\times10^{-13}$ in dust and $7.02\times10^{-14}$ in OH, normalized by the peak of each nonzero Stokes component. A separate two-layer analytic test uses both opposite views to check propagation order, the velocity sign and the signed circular components.
+
+## Dust polarization and Zeeman maps
+
+Use finer sampling for the derivative fit than for an overview spectrum. The following reproduces the 385-channel maps for the full stored cuboid at the native 0.005 pc pixel scale. The example uses the calibrated CoreFinder TOML above and writes the figures, numerical map arrays and summary. It uses the source pickle from the forward metadata, or accepts `--core` to locate the same file after it is moved.
+
+```sh
+python -m pip install -e '.[prototype]'
+jaxpolrt forward --config examples/corefinder_forward.toml \
+  --set 'input.path="/tmp/core_snap042id001.pickle"' \
+  --set 'observation.line_channels=385' \
+  --set 'run.output="/tmp/core_forward_fine.npz"'
+python examples/corefinder_maps.py /tmp/core_forward_fine.npz --output-dir /tmp/core_maps
+```
+
+The dust maps use continuum contrast relative to the unpolarized incident background. The linear polarization fraction is $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$ wherever this denominator is positive. The sticks show electric vectors at angle $\tfrac12\operatorname{atan2}(U,Q)$ in the camera sky basis. They have a $180^\circ$ ambiguity. The sky plane is $(-x,+y)$ for this view. [Dust polarization figure](corefinder_dust_polarization.png)
+
+The OH map fits $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$ using the background-subtracted line, with $a$ a fitted nuisance coefficient. The fit uses frequency even though the channel array is ordered by increasing receding velocity. The comparison map shows the simulated field weighted by mass along the same rays. The plots include both fields, their signed difference and the relative residual in Stokes V. This noiseless calculation has a median absolute difference of 0.64 μG between the two fields and a median relative V residual of 10.3%. The fit is an effective one-field summary of each finite-depth spectrum. Over the same field of view, keeping 193 of the 385 channels changes the median fitted field by 0.12 μG in absolute value, and keeping 49 changes it by 2.33 μG. [Zeeman figure](corefinder_zeeman.png) · [Map statistics](corefinder_maps_report.json)
+
+### Unit conversion and precision
+
+The snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc}^{-3}$ and length and time in pc and Myr. CoreFinder's velocity convention for this snapshot is pc/Myr. JAXPolRT converts these astronomical units to SI at load time and uses the supplied magnetic normalization. Independently integrating the dust transfer in g–cm–s CGS along 16 sampled rays gave a maximum agreement error of $2.35\times10^{-13}$ of peak after conversion of the emergent intensity to SI.
+
+Numerical precision matters when subtracting nearby frequencies at a GHz carrier. Around the OH rest frequency a FP32 frequency increment is 128 Hz, or 23 m/s, while the one-sided Zeeman shift at 14.4 μG is about 14.1 Hz. The same 49-channel SI calculation run with FP32 changed the OH Stokes V cube by 19.4% of its FP64 peak and changed the dust IQU images by at most $6.32\times10^{-7}$ of peak. Frequency in Hz is the same under both mechanical unit systems. Use FP64 for the line calculation and derivative fit in this example.
