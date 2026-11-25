@@ -1,0 +1,56 @@
+# Two-band thermal dust and LTE OH 1667 MHz on the CoreFinder cloud core.
+schema_version = 1
+
+[input]
+format = "corefinder"
+path = "core_snap042id001.pickle"
+core_mask_only = false
+# Demonstration assumption: one stored magnetic-field unit is one microgauss.
+# Set this factor to the conversion for your simulation before interpreting V.
+magnetic_field_unit_t = 1.0e-10
+
+[dust]
+temperature_k = 15.0
+kappa_i_m2_kg = [0.030, 0.010]
+kappa_p_m2_kg = [0.0045, 0.0015]
+alignment = 0.8
+background_temperature_k = 2.725
+
+[zeeman]
+temperature_k = 12.0
+rest_frequency_hz = 1667359000.0
+# Signed coefficient for a positive, receding B_los in this camera convention.
+coefficient_hz_per_t = 9810997632.60755
+micro_sigma_m_s = 70.0
+molecular_mass_kg = 2.822916417164e-26
+abundance_per_h2 = 3.0e-7
+background_temperature_k = 2.725
+
+# Transition 3 from POLARIS oh@hfs.dat and oh@hfs_zeeman.dat at revision
+# 03280f5a555952bd5c6c3dcd7c881454ed637c24. Level indices are zero based.
+einstein_a_s = 7.663e-11
+upper_level = 3
+lower_level = 1
+level_energies_k = [
+  0.0, 0.0025897983795071, 0.079995994389219, 0.082585792768726,
+  120.46044304751, 120.46116243595, 120.74992495527, 120.7507882214,
+  181.7074481906, 181.70816757904, 181.93189738349, 181.93621371413,
+  269.76160023766, 269.76217574841, 270.13409957125, 270.13755263575,
+  290.53566793888, 290.53609957194, 291.18081549075, 291.18081549075,
+  415.47962749207, 415.48049075819, 415.87011153662, 415.87356460113,
+]
+level_weights = [3, 5, 3, 5, 5, 7, 5, 7, 1, 3, 1, 3, 3, 5, 3, 5, 9, 7, 9, 7, 5, 7, 5, 7]
+
+[observation]
+view = "+z"
+# 450 and 850 micrometres, respectively.
+dust_frequencies_hz = [666205462222.2223, 352697009411.7647]
+line_velocity_min_m_s = -2400.0
+line_velocity_max_m_s = 2400.0
+line_channels = 49
+
+[run]
+precision = "float64"
+channel_batch_size = 2
+output = "core_forward.npz"
+overwrite = false

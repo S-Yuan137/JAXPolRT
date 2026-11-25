@@ -2,6 +2,8 @@
 
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
+from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
+from .corefinder import load_corefinder
 from .dust import (
     integrate_optically_thin,
     planck_nu,
@@ -10,6 +12,7 @@ from .dust import (
     thermal_dust_emissivity,
 )
 from .excitation import downward_collision_rates, solve_escape_probability
+from .forward import observer_axes, observer_projection, render_forward
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -29,25 +32,35 @@ from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
 from .stokes import formal_solve, propagate_cell, propagation_matrix, rotate_stokes
 from .voigt import voigt_line_profile
+from .workflow import load_forward_fields, run_forward
 from .zeeman import render_zeeman_triplet, weak_zeeman_emissivity, zeeman_triplet_coefficients
 
 __all__ = [
     "RayPaths",
+    "ForwardConfig",
     "apply_spectral_channels",
     "baselines_in_wavelengths",
     "cell_center_ray_paths",
     "convolve_stokes_beam",
+    "config_from_mapping",
+    "config_to_mapping",
     "downward_collision_rates",
     "formal_solve",
     "gaussian_beam_kernel",
     "gaussian_doppler_parameters",
     "integrate_optically_thin",
+    "load_config",
+    "load_corefinder",
+    "load_forward_fields",
     "lte_line_integrated_extinction",
+    "observer_axes",
+    "observer_projection",
     "planck_nu",
     "population_line_coefficients",
     "propagate_cell",
     "propagation_matrix",
     "rayleigh_scattering_emissivity",
+    "render_forward",
     "render_gaussian_line",
     "render_gaussian_spectrum",
     "render_rayleigh_cartesian",
@@ -55,6 +68,7 @@ __all__ = [
     "render_zeeman_pattern",
     "render_zeeman_triplet",
     "rotate_stokes",
+    "run_forward",
     "sample_stokes_visibilities",
     "solve_escape_probability",
     "solve_rayleigh_cartesian",

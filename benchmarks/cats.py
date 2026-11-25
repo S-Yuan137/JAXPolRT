@@ -136,10 +136,10 @@ def line_frequency_grid(velocity_los):
     return channels, center
 
 
-def weak_zeeman_cube(channels, center, density, b_los):
+def weak_zeeman_cube(channels, center, density, field_toward):
     emissivity = weak_zeeman_emissivity(
         channels[:, None, None, None], center, LINE_WIDTH,
-        density * LINE_PER_MASS, b_los, ZEEMAN_COEFFICIENT,
+        density * LINE_PER_MASS, -field_toward, -ZEEMAN_COEFFICIENT,
     )
     return integrate_optically_thin(emissivity, CELL_LENGTH)
 

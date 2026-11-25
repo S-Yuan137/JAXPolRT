@@ -49,8 +49,8 @@ def main():
             center_hz=center_hz,
             sigma_hz=550.0,
             line_emissivity=line_emissivity,
-            b_los=field_scale * magnetic_field[..., 2],
-            zeeman_coefficient=2.0e10,  # Synthetic signed coefficient, Hz/T.
+            b_los=-field_scale * magnetic_field[..., 2],
+            zeeman_coefficient=-2.0e10,  # Synthetic signed coefficient for receding B_los, Hz/T.
         )
         stokes_cube = integrate_optically_thin(emissivity, ds)
         return stokes_cube[center_channel, ..., 3].mean(), stokes_cube

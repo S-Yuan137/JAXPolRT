@@ -2,7 +2,7 @@
 
 JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, including overlapping anomalous Zeeman components and magneto-optical dispersion. It also provides scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Three-view CATS example](#three-views-of-a-molecular-cloud) · [Anomalous CN Zeeman example](#overlapping-cn-zeeman-lines-and-dispersion) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Forward workflow](docs/forward.md) · [Three-view CATS example](#three-views-of-a-molecular-cloud) · [Anomalous CN Zeeman example](#overlapping-cn-zeeman-lines-and-dispersion) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
 
 ## Install and run
 
@@ -15,6 +15,8 @@ JAX_ENABLE_X64=1 python -m pytest
 ```
 
 The introductory optically thin example synthesizes a continuum Stokes map and a Zeeman spectral cube from the same grid. It differentiates the continuum Stokes $I$ with respect to a density scale and the line Stokes $V$ with respect to a line-of-sight field scale.
+
+For user-supplied data, the forward workflow accepts SI NumPy or JAX arrays, SI NPZ files and CoreFinder CoreCube pickles. It applies the same configuration to finite-depth thermal dust and Gaussian Zeeman transfer from Python or the installed CLI. The JAX arrays are the primary products. The CLI writes them to NPZ with named axes, units and the effective configuration. Positive line-of-sight velocity and magnetic field point away from the observer. [Data, configuration and CoreFinder example](docs/forward.md)
 
 ## Optically thin thermal dust
 
@@ -50,7 +52,7 @@ j_I = j_\mathrm{line}\,\phi(\nu), \qquad
 j_V = C_Z B_\mathrm{LOS}\,\frac{\partial j_I}{\partial \nu}.
 $$
 
-Here $j_Q=j_U=0$ and positive $B_\mathrm{LOS}$ points toward the observer along $+z$. Supply the signed coefficient $C_Z$ in Hz per unit of magnetic field to match your line and circular-polarization convention. The example uses synthetic line parameters and computes $\nu_c=\nu_0(1-v_\mathrm{receding}/c)$ for nonrelativistic velocities.
+Here $j_Q=j_U=0$ and positive $B_\mathrm{LOS}$ points away from the observer, as does positive $v_\mathrm{receding}$. For a camera on the world $+z$ side, $B_\mathrm{LOS}=-B_z$ and $v_\mathrm{receding}=-v_z$. Supply the signed coefficient $C_Z$ for that convention and compute $\nu_c=\nu_0(1-v_\mathrm{receding}/c)$ for nonrelativistic velocities.
 
 Use the weak-splitting model when $|C_Z B_\mathrm{LOS}|\ll \sigma_\nu$. The first-order $j_V/j_I$ grows in the far wings despite the Gaussian suppression, so the approximation is most meaningful across the part of the line with appreciable signal. Apply the same optically thin integration along depth to map emissivity shaped `(n_freq, nx, ny, nz, 4)` to intensity shaped `(n_freq, nx, ny, 4)`.
 
@@ -127,7 +129,7 @@ List segments in propagation order from background to observer. For a single ray
 
 For a passive reference-axis rotation by `angle` radians from $x$ toward $y$, `rotate_stokes` multiplies $Q+iU$ by $e^{-2i\,\mathrm{angle}}$ and preserves $I$ and $V$. The formal solver uses the supplied Stokes $V$ convention. Specify the handedness when comparing circular polarization coefficients with another code.
 
-The LTE dust and Zeeman renderers use the analytic dichroic cell solution. The two coupled modes $I\pm P_\parallel$ have optical depths $(\eta_I\pm|\boldsymbol\eta_P|)ds$, and the perpendicular polarization attenuates by $\exp(-\eta_I ds)$. This eliminates per-cell matrix exponentials for these models and keeps the ordered propagation and gradients. `formal_solve` remains the general matrix solver for arbitrary emission, absorption and dispersion. The performance benchmark compares these paths end to end on the CATS continuum and 97-channel Zeeman cubes. [Performance and gradient agreement](docs/milestones.md#transport-performance)
+LTE dust and Zeeman transfer with zero dispersion use the analytic dichroic cell solution. The two coupled modes $I\pm P_\parallel$ have optical depths $(\eta_I\pm|\boldsymbol\eta_P|)ds$, and perpendicular polarization attenuates by $\exp(-\eta_I ds)$. The dispersive LTE Zeeman path uses the homogeneous-cell Jones operator. `formal_solve` handles independently prescribed emission, absorption and dispersion. [Performance and gradient agreement](docs/milestones.md#transport-performance) · [Dispersive CN case](docs/milestones.md#anomalous-cn-zeeman-transfer)
 
 ## Rayleigh source from prescribed illumination
 

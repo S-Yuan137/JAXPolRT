@@ -21,7 +21,7 @@ def weak_zeeman_emissivity(
     Frequencies, including the supplied Doppler-shifted center and the
     positive Gaussian standard deviation sigma, are in Hz. The local
     frequency-integrated line emissivity is in W m^-3 sr^-1. The longitudinal
-    field b_los is positive along light propagation (+z). The signed Zeeman
+    field b_los is positive away from the observer. The signed Zeeman
     coefficient is in Hz per unit of b_los and defines the Stokes V convention
     through V = zeeman_coefficient * b_los * dI/d(frequency_hz).
 
@@ -78,7 +78,9 @@ def zeeman_triplet_coefficients(
     with V proportional to the + profile minus the - profile times the
     signed line-of-sight field projection. This sign convention yields
     V = coefficient * Bz * dI/d(frequency_hz) in the optically thin weak limit
-    for the local profile at fixed LTE source intensity.
+    for the local profile at fixed LTE source intensity. Cartesian Bz points
+    toward the observer, so negate a coefficient defined with a positive
+    receding B_los before using it here.
 
     Sample dimensions broadcast. K and j end in (4, 4) and (4,), respectively.
     Use double precision for frequency and center when frequency differences
