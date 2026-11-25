@@ -2,11 +2,13 @@
 
 JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth LTE thermal dust and Zeeman line transfer, including overlapping anomalous Zeeman components and magneto-optical dispersion. It also provides scalar molecular line transfer with supplied or locally solved non-LTE populations, self-consistent Rayleigh scattering in slabs and three-dimensional Cartesian grids, and a full-Stokes formal solver for prescribed coefficients. The observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
-[Forward workflow](docs/forward.md) · [Three-view CATS example](#three-views-of-a-molecular-cloud) · [Anomalous CN Zeeman example](#overlapping-cn-zeeman-lines-and-dispersion) · [Molecular OH Zeeman example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance) · [Milestones](docs/milestones.md)
+[Forward workflow](docs/forward.md) · [Numerical design](docs/milestones.md#numerical-design) · [Forward roadmap](docs/milestones.md#forward-roadmap) · [Milestones](docs/milestones.md)
+
+[Three-view CATS example](#three-views-of-a-molecular-cloud) · [Anomalous CN example](#overlapping-cn-zeeman-lines-and-dispersion) · [Molecular OH example](#molecular-oh-zeeman-transfer) · [Non-LTE CO example](#non-lte-co-excitation-and-imaging) · [Gaussian dust cylinder](#rayleigh-scattering-on-a-cartesian-grid) · [Observation example](#stokes-images-and-interferometric-visibilities) · [Transport performance](docs/milestones.md#transport-performance)
 
 ## Install and run
 
-Use Python 3.12 or later with JAX 0.12.1. JAX's 64-bit mode is useful for numerical checks and for small emissivities and gradients in SI units.
+Use Python 3.12 or later with JAX 0.12.1. The forward workflow defaults to FP64 and keeps SI at its array and file interfaces.
 
 ```sh
 python -m pip install -e '.[test]'

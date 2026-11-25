@@ -135,8 +135,13 @@ def solve_escape_probability(
 
     def solve_cell(collision, n_molecule, escape_length, width, kinetic, bath):
         collision = collision + collision.T * ratio_matrix * jnp.exp(-energy_step / kinetic)
-        valid_bath = bath > 0
-        photon = jnp.where(valid_bath, 1 / jnp.expm1(line_temperature / jnp.where(valid_bath, bath, 1)), 0)
+        # At hν/kT > 1000 the occupation is below the FP64 range. Mask those
+        # temperatures before dividing, including an exactly zero background.
+        populated_bath = (bath > 0) & (bath >= line_temperature / 1000)
+        safe_bath = jnp.where(populated_bath, bath, 1)
+        x = jnp.where(populated_bath, line_temperature / safe_bath, 1)
+        # Negative exponents preserve the occupation derivative in the Wien tail.
+        photon = jnp.where(populated_bath, jnp.exp(-x) / -jnp.expm1(-x), 0)
         spontaneous = einstein_a * (1 + photon)
         stimulated = einstein_a * ratio * photon
         depth_factor = opacity_per_column * (n_molecule * escape_length / width)

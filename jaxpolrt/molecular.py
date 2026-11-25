@@ -173,6 +173,9 @@ def render_gaussian_line(
         jnp.result_type(frequency, center, sigma, opacity, emission, lengths, boundary, 0.0),
         jnp.float32,
     )
+    frequency, center, sigma, opacity, emission, lengths, boundary = (
+        value.astype(dtype) for value in (frequency, center, sigma, opacity, emission, lengths, boundary)
+    )
     profile_ds = jnp.exp(-0.5 * ((frequency - center) / sigma)**2) * (
         lengths / (jnp.sqrt(2 * jnp.pi) * sigma)
     )
@@ -180,9 +183,8 @@ def render_gaussian_line(
     depth = tau.shape[-1] if tau.ndim else 1
     ray_shape = jnp.broadcast_shapes(tau.shape[:-1], boundary.shape)
     sample_shape = (*ray_shape, depth)
-    tau, emitted = (jnp.moveaxis(jnp.broadcast_to(value, sample_shape).astype(dtype), -1, 0)
-                    for value in (tau, emitted))
-    boundary = jnp.broadcast_to(boundary, ray_shape).astype(dtype)
+    tau, emitted = (jnp.moveaxis(jnp.broadcast_to(value, sample_shape), -1, 0) for value in (tau, emitted))
+    boundary = jnp.broadcast_to(boundary, ray_shape)
 
     def step(incoming, cell):
         optical_depth, source = cell
