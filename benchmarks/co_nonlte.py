@@ -16,7 +16,7 @@ from co_catalog import load_co_catalog
 from co_reference import render_co_reference, solve_escape_reference
 from jaxpolrt import (
     downward_collision_rates,
-    gaussian_doppler_parameters,
+    gaussian_doppler_offsets,
     planck_nu,
     population_line_coefficients,
     render_gaussian_line,
@@ -79,8 +79,9 @@ def _excitation(catalog, hydrogen, co_density, temperature, escape_length, micro
 
 def _camera(
     catalog, frequencies, populations, temperature, velocity, micro, batch_size=CHANNEL_BATCH_SIZE,
-    *, cell_length_m=CELL_LENGTH,
+    *, cell_length_m=CELL_LENGTH, frequency_offsets_hz=None,
 ):
+    """Use per-transition offsets for the profile and absolute frequencies for the boundary."""
     cubes = []
     for index, channels in enumerate(frequencies):
         rest, einstein_a = catalog.frequency_hz[index], catalog.einstein_a_s[index]
@@ -89,16 +90,18 @@ def _camera(
         strength, emissivity = population_line_coefficients(
             populations[..., lower], populations[..., upper], ratio, rest, einstein_a,
         )
-        center, sigma = gaussian_doppler_parameters(rest, velocity, temperature, catalog.mass_kg, micro)
+        center_offset, sigma = gaussian_doppler_offsets(rest, velocity, temperature, catalog.mass_kg, micro)
+        # With NumPy channels the fallback subtracts before JAX conversion.
+        channel_offsets = channels - rest if frequency_offsets_hz is None else frequency_offsets_hz[index]
         background = planck_nu(channels, BACKGROUND_K)[:, None, None]
         if batch_size is None:
             intensity = render_gaussian_line(
-                channels[:, None, None, None], center, sigma, strength, emissivity,
+                channel_offsets[:, None, None, None], center_offset, sigma, strength, emissivity,
                 cell_length_m, intensity_in=background,
             )
         else:
             intensity = render_gaussian_spectrum(
-                channels, center, sigma, strength, emissivity,
+                channel_offsets, center_offset, sigma, strength, emissivity,
                 cell_length_m, intensity_in=background, channel_batch_size=batch_size,
             )
         cubes.append(intensity - background)
@@ -201,7 +204,8 @@ def benchmark(crop, catalog_path, output_dir, executable, plot):
     velocity = velocity_xyz[..., 2]
     gas_fields = (hydrogen, temperature, velocity)
     rest = catalog.frequency_hz[:len(REST_LINES)]
-    frequencies = rest[:, None] * (1 + VELOCITY_M_S[None, :] / LIGHT_SPEED)
+    frequency_offsets = rest[:, None] * (VELOCITY_M_S[None, :] / LIGHT_SPEED)
+    frequencies = rest[:, None] + frequency_offsets
     zero = np.zeros(6)
 
     def camera_observable(spectra):
@@ -213,7 +217,10 @@ def benchmark(crop, catalog_path, output_dir, executable, plot):
     def predict(parameters, batch_size):
         n_h2, n_co, kinetic, escape_length, micro, speed = _conditions(parameters, *gas_fields)
         solution = _excitation(catalog, n_h2, n_co, kinetic, escape_length, micro)
-        intensity = _camera(catalog, frequencies, n_co[..., None] * solution.fractions, kinetic, speed, micro, batch_size)
+        intensity = _camera(
+            catalog, frequencies, n_co[..., None] * solution.fractions, kinetic, speed, micro, batch_size,
+            frequency_offsets_hz=frequency_offsets,
+        )
         return intensity, solution
 
     forward = jax.jit(lambda p: predict(p, CHANNEL_BATCH_SIZE))
@@ -227,8 +234,14 @@ def benchmark(crop, catalog_path, output_dir, executable, plot):
         refined_solution = _excitation(refined, hydrogen, n_co, temperature, ESCAPE_LENGTH_M, MICRO_SIGMA_M_S)
         more_levels = n_co[..., None] * refined_solution.fractions
         return (
-            _camera(catalog, frequencies, lte, temperature, velocity, MICRO_SIGMA_M_S),
-            _camera(refined, frequencies, more_levels, temperature, velocity, MICRO_SIGMA_M_S),
+            _camera(
+                catalog, frequencies, lte, temperature, velocity, MICRO_SIGMA_M_S,
+                frequency_offsets_hz=frequency_offsets,
+            ),
+            _camera(
+                refined, frequencies, more_levels, temperature, velocity, MICRO_SIGMA_M_S,
+                frequency_offsets_hz=frequency_offsets,
+            ),
             refined_solution.converged,
         )
 

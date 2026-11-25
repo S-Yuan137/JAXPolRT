@@ -99,13 +99,14 @@ def _run_polaris(executable, gas, zeeman, directory, field):
 
     pixels = np.arange(CHANNELS) + 1
     velocity = header["CRVAL1"] + (pixels - header["CRPIX1"]) * header["CDELT1"]
-    frequency = REST_FREQUENCY * (1 - velocity / C)
     solid_angle = (CUBE_SIZE / header["DISTANCE"]) ** 2
     stokes = data[:4, 0, :].T * (1e-26 / solid_angle)  # Whole-cube Jy → SI intensity.
-    return frequency, stokes, data[4, 0, :]
+    return velocity, stokes, data[4, 0, :]
 
 
-def _compare(frequency, observed, observed_tau, field):
+def _compare(velocity, observed, observed_tau, field):
+    frequency = REST_FREQUENCY * (1 - velocity / C)
+    detuning = -REST_FREQUENCY * (velocity / C)
     sigma_velocity = np.sqrt(KB * TEMPERATURE / MASS)
     sigma = REST_FREQUENCY * sigma_velocity / C
     boltzmann = np.exp(-UPPER_ENERGY / (KB * TEMPERATURE))
@@ -128,8 +129,8 @@ def _compare(frequency, observed, observed_tau, field):
     modes = -source * np.expm1(-optical_depth)
     reference = np.column_stack((modes.mean(axis=-1), 0.5 * (modes[:, 0] - modes[:, 1])))
     actual = np.asarray(render_zeeman_triplet(
-        frequency[:, None], REST_FREQUENCY, sigma, opacity, [0.0, 0.0, field],
-        -ZEEMAN, TEMPERATURE, CUBE_SIZE,
+        frequency[:, None], None, sigma, opacity, [0.0, 0.0, field],
+        -ZEEMAN, TEMPERATURE, CUBE_SIZE, detuning_hz=detuning[:, None],
     ))
     # POLARIS's Einstein source uses the line center and catalog energy.
     matched = actual * (source / np.asarray(planck_nu(frequency, TEMPERATURE)))[:, None]
@@ -166,13 +167,13 @@ def _compare(frequency, observed, observed_tau, field):
     return report, actual_iv
 
 
-def _plot_comparison(path, frequency, observed, model):
+def _plot_comparison(path, velocity, observed, model):
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    velocity_km_s = (1 - frequency / REST_FREQUENCY) * C / 1e3
+    velocity_km_s = velocity / 1e3
     residual_ppm = (model - observed) / np.max(np.abs(observed), axis=0) * 1e6
     residual_limit = 1.18 * np.max(np.abs(residual_ppm))
     fig, axes = plt.subplots(

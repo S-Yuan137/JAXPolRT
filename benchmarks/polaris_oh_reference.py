@@ -15,7 +15,7 @@ from scipy.special import wofz
 
 from cats import BOLTZMANN_CONSTANT, LIGHT_SPEED, PARSEC, PLANCK_CONSTANT
 from jaxpolrt import (
-    gaussian_doppler_parameters, lte_line_integrated_extinction, planck_nu, render_zeeman_triplet,
+    gaussian_doppler_offsets, lte_line_integrated_extinction, planck_nu, render_zeeman_triplet,
 )
 from oh_zeeman import ATOMIC_MASS_UNIT, BOHR_MAGNETON, load_oh_catalog
 
@@ -30,6 +30,12 @@ POLARIS_MU_B = 9.274009994e-24
 POLARIS_AVOGADRO = 6.02214129e23
 POLARIS_BOHR_RADIUS_M = 5.2917721067e-11
 OH_COLLISION_RADIUS_M = 9.7e-11
+
+
+def _channel_velocities(channels, velocity_max_m_s):
+    # POLARIS samples normalized velocities in float32 before scaling.
+    fractions = (2 * np.arange(channels, dtype=np.float32) / np.float32(channels - 1)).astype(np.float64)
+    return (fractions - 1) * velocity_max_m_s
 
 
 def _write_octree(path, number_density, temperature, magnetic_field, velocity, abundance, cell_length_m):
@@ -157,10 +163,8 @@ def run_polaris_oh(
                     raise RuntimeError(f"Unexpected OH data in {image}")
                 cube[line, channel] = values.transpose(2, 1, 0)
 
-    # The code samples normalized velocities in float32 and converts to Hz
-    # with nu = nu0 (1 + v/c) for velocity projected along light propagation.
-    fractions = (2 * np.arange(channels, dtype=np.float32) / np.float32(channels - 1)).astype(np.float64)
-    channel_velocity = (fractions - 1) * velocity_max_m_s
+    # Positive velocity is projected along light propagation toward the observer.
+    channel_velocity = _channel_velocities(channels, velocity_max_m_s)
     frequency = np.asarray(OH_REST_HZ)[:, None] * (1 + channel_velocity / LIGHT_SPEED)
     solid_angle = (cell_length_m / DISTANCE_M) ** 2
     return frequency, cube[..., :4] * (1e-26 / solid_angle), cube[..., 4]
@@ -232,6 +236,7 @@ def benchmark(executable, gas, zeeman, workdir):
         "channels": 65,
         "background_k": background_k,
     }
+    channel_velocity = _channel_velocities(grid_parameters["channels"], grid_parameters["velocity_max_m_s"])
 
     for sign in (1, -1):
         signed_field = sign * field
@@ -249,12 +254,14 @@ def benchmark(executable, gas, zeeman, workdir):
                 density * abundance, temperature, energies, weights, line.upper, line.lower,
                 rest, line.einstein_a_s,
             )
-            center, sigma = gaussian_doppler_parameters(rest, velocity, temperature, mass, microturbulence)
+            center_offset, sigma = gaussian_doppler_offsets(rest, velocity, temperature, mass, microturbulence)
+            channel_offset = rest * (channel_velocity / LIGHT_SPEED)
+            detuning = channel_offset[:, None] - center_offset
             boundary = np.zeros((freq.size, 4))
             boundary[:, 0] = planck_nu(freq, background_k)
             raw = np.array(render_zeeman_triplet(
-                freq[:, None], center, sigma, strength, field_xyz, line.lande * BOHR_MAGNETON / PLANCK_CONSTANT,
-                temperature, layer_length, stokes_in=boundary,
+                freq[:, None], None, sigma, strength, field_xyz, line.lande * BOHR_MAGNETON / PLANCK_CONSTANT,
+                temperature, layer_length, stokes_in=boundary, detuning_hz=detuning,
             ))
             raw[:, 0] -= boundary[:, 0]
 
@@ -268,7 +275,7 @@ def benchmark(executable, gas, zeeman, workdir):
             )
             gap_ratio = np.expm1(-catalog_gap_k / temperature) / np.expm1(-h_over_k * rest / temperature)
             matched_strength = 2 * reference_strength * gap_ratio
-            matched_center, matched_sigma = gaussian_doppler_parameters(
+            _, matched_sigma = gaussian_doppler_offsets(
                 rest, velocity, temperature * POLARIS_K / BOLTZMANN_CONSTANT, reference_mass, microturbulence,
             )
             matched_boundary = (2 * POLARIS_H * rest**3 / LIGHT_SPEED**2) / np.expm1(
@@ -278,8 +285,9 @@ def benchmark(executable, gas, zeeman, workdir):
             boundary[:, 0] = matched_boundary / source_scale
             source_temperature = temperature * h_over_k * freq[:, None] / catalog_gap_k
             matched = np.asarray(render_zeeman_triplet(
-                freq[:, None], matched_center, matched_sigma, matched_strength, field_xyz,
+                freq[:, None], None, matched_sigma, matched_strength, field_xyz,
                 line.lande * POLARIS_MU_B / POLARIS_H, source_temperature, layer_length, stokes_in=boundary,
+                detuning_hz=detuning,
             )) * source_scale[:, None]
             matched[:, 0] -= matched_boundary
 
@@ -293,7 +301,7 @@ def benchmark(executable, gas, zeeman, workdir):
             observed_iv = observed[:, [0, 3]]
             norm = np.max(np.abs(observed_iv), axis=0)
             observed_tau = depths[index, :, 0, 0]
-            tau_peak_velocity = (freq[np.argmax(observed_tau)] / rest - 1) * LIGHT_SPEED
+            tau_peak_velocity = channel_velocity[np.argmax(observed_tau)]
             line_reports.append({
                 "rest_frequency_hz": rest,
                 "raw_same_column_iv_peak_normalized_error": (

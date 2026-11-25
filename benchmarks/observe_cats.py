@@ -18,7 +18,7 @@ from cats import (
     LINE_WIDTH,
     PARSEC,
     ZEEMAN_COEFFICIENT,
-    line_frequency_grid,
+    line_offset_grid,
     load_crop,
     relative_errors,
 )
@@ -67,20 +67,25 @@ def _instrument_geometry(shape, frequencies):
     return x, y, area, primary_radius, baselines
 
 
-def _frequency_bins(frequencies):
-    # Subtract the same origin from both sets of edges before fitting a shift.
-    # Small shifts then retain precision at GHz carrier frequencies.
-    detuning = frequencies - LINE_REST_FREQUENCY
-    spacing = detuning[1] - detuning[0]
-    edges = np.concatenate(([detuning[0] - spacing / 2], (detuning[:-1] + detuning[1:]) / 2,
-                            [detuning[-1] + spacing / 2]))
+def _frequency_bins(channel_offsets):
+    # Keep both sets of edges relative to the rest frequency so fitting
+    # retains small shifts when the carrier frequency is many GHz.
+    spacing = channel_offsets[1] - channel_offsets[0]
+    edges = np.concatenate((
+        [channel_offsets[0] - spacing / 2],
+        (channel_offsets[:-1] + channel_offsets[1:]) / 2,
+        [channel_offsets[-1] + spacing / 2],
+    ))
     receiver_edges = np.linspace(edges[0] + 0.22 * spacing, edges[-1] - 0.38 * spacing, RECEIVER_CHANNELS + 1)
     return edges, receiver_edges, spacing
 
 
 def benchmark(crop, output_dir, plot):
     density, field, velocity = load_crop(crop)
-    frequencies, center = line_frequency_grid(velocity[..., 2])
+    channel_offsets, center_offsets = line_offset_grid(velocity[..., 2])
+    frequencies = LINE_REST_FREQUENCY + channel_offsets
+    center = LINE_REST_FREQUENCY + center_offsets
+    detuning = channel_offsets[:, None, None, None] - center_offsets
     depth = (np.arange(density.shape[-1]) + 0.5) / density.shape[-1]
     temperature = np.broadcast_to(7.0 + 25.0 / (1.0 + np.exp((depth - 0.48) / 0.075)), density.shape)
     strength = (np.sqrt(2 * np.pi) * LINE_WIDTH / CELL_LENGTH) * density / density.mean()
@@ -89,16 +94,16 @@ def benchmark(crop, output_dir, plot):
     incident = _incident(frequencies)
 
     l, m, area, primary_radius, baselines = _instrument_geometry(density.shape, frequencies)
-    native_edges, receiver_edges, spacing = _frequency_bins(frequencies)
+    native_edges, receiver_edges, spacing = _frequency_bins(channel_offsets)
     background = incident[:, None, None, :]
 
     @jax.jit
     def observe(parameters):
         factors = jnp.exp(parameters)
         native = render_zeeman_triplet(
-            frequencies[:, None, None, None], center, LINE_WIDTH,
+            frequencies[:, None, None, None], None, LINE_WIDTH,
             factors[0] * strength, factors[1] * field, ZEEMAN_COEFFICIENT,
-            factors[2] * temperature, CELL_LENGTH, stokes_in=background,
+            factors[2] * temperature, CELL_LENGTH, stokes_in=background, detuning_hz=detuning,
         ) - background
         spectral = spectral_channel_weights(native_edges, receiver_edges + parameters[4] * spacing)
         kernel = gaussian_beam_kernel(
@@ -196,7 +201,7 @@ def benchmark(crop, output_dir, plot):
     if plot:
         from plot_observation import save_observation_figure
 
-        native_middle = np.argmin(np.abs(frequencies - LINE_REST_FREQUENCY - receiver_centers[len(receiver_centers) // 2]))
+        native_middle = np.argmin(np.abs(channel_offsets - receiver_centers[len(receiver_centers) // 2]))
         save_observation_figure(
             output_dir / "observation_diagnostics.png", velocity_kms, native[native_middle, ..., 0],
             images, reference_image, uv_distance, vis * 1e26, reference_vis * 1e26,

@@ -8,6 +8,7 @@ from .dispersive import _formal_solve_lte_dispersive
 from .dust import planck_nu
 from .stokes import _formal_solve_lte_dichroic, propagation_matrix
 from .voigt import complex_voigt, complex_voigt_derivatives
+from .zeeman import _line_frequency_input
 
 
 def _project_profile(z, field, shifts, weights, width):
@@ -57,14 +58,15 @@ def _project_profile(z, field, shifts, weights, width):
 
 def _lte_pattern_terms(
     frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field,
-    component_shifts_hz_t, component_weights, temperature_k, damping_hz,
+    component_shifts_hz_t, component_weights, temperature_k, damping_hz, detuning_hz,
 ):
+    line_frequency = _line_frequency_input(center_hz, detuning_hz)
     values = tuple(jnp.asarray(value) for value in (
-        frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field,
+        frequency_hz, line_frequency, sigma_hz, integrated_extinction, magnetic_field,
         component_shifts_hz_t, component_weights, temperature_k, damping_hz,
     ))
     dtype = jnp.promote_types(jnp.result_type(*values, 0.0), jnp.float32)
-    frequency, center, sigma, extinction, field, shifts, weights, temperature, damping = (
+    frequency, line_frequency, sigma, extinction, field, shifts, weights, temperature, damping = (
         value.astype(dtype) for value in values
     )
     if field.shape[-1:] != (3,):
@@ -72,11 +74,13 @@ def _lte_pattern_terms(
     if shifts.ndim != 3 or shifts.shape[1] != 3 or min(shifts.shape) == 0 or shifts.shape != weights.shape:
         raise ValueError("component shifts and weights must have shape (n_lines, 3, n_components)")
     n_lines = shifts.shape[0]
-    if any(value.ndim and value.shape[-1] not in (1, n_lines) for value in (center, sigma, extinction, damping)):
+    if any(value.ndim and value.shape[-1] not in (1, n_lines)
+           for value in (line_frequency, sigma, extinction, damping)):
         raise ValueError("line-dependent inputs must be scalar or end in the line axis")
 
     width = jnp.sqrt(jnp.asarray(2, dtype=dtype)) * sigma
-    z = ((frequency[..., None] - center) + 1j * damping) / width
+    detuning = frequency[..., None] - line_frequency if detuning_hz is None else line_frequency
+    z = (detuning + 1j * damping) / width
     frequency_profile = _project_profile(z, field, shifts, weights, width)
     gain = extinction / (jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=dtype)) * sigma)
     coefficients = jnp.sum(frequency_profile * gain[..., None], axis=-2)
@@ -87,7 +91,7 @@ def _lte_pattern_terms(
 
 def zeeman_pattern_coefficients(
     frequency_hz: ArrayLike,
-    center_hz: ArrayLike,
+    center_hz: ArrayLike | None,
     sigma_hz: ArrayLike,
     integrated_extinction: ArrayLike,
     magnetic_field: ArrayLike,
@@ -97,6 +101,7 @@ def zeeman_pattern_coefficients(
     *,
     damping_hz: ArrayLike = 0.0,
     dispersion: bool = True,
+    detuning_hz: ArrayLike | None = None,
 ) -> tuple[Array, Array]:
     """Return propagation matrices and LTE emissivities for overlapping lines.
 
@@ -116,11 +121,14 @@ def zeeman_pattern_coefficients(
 
     Line coefficients are added at each frequency before transfer. The LTE
     source is Planck intensity in the same cell. Keep dispersion static
-    under JIT. Use FP64 to resolve small frequency splittings at radio carriers.
+    under JIT. To retain small offsets at a radio carrier, pass detuning_hz
+    (channel minus Doppler-shifted center) directly with center_hz=None.
+    Detuning is scalar or has a final line axis, and the absolute channel
+    frequency still determines the Planck source.
     """
     eta, rho, source = _lte_pattern_terms(
         frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field,
-        component_shifts_hz_t, component_weights, temperature_k, damping_hz,
+        component_shifts_hz_t, component_weights, temperature_k, damping_hz, detuning_hz,
     )
     if not dispersion:
         rho = jnp.zeros_like(rho)
@@ -131,7 +139,7 @@ def zeeman_pattern_coefficients(
 
 def render_zeeman_pattern(
     frequency_hz: ArrayLike,
-    center_hz: ArrayLike,
+    center_hz: ArrayLike | None,
     sigma_hz: ArrayLike,
     integrated_extinction: ArrayLike,
     magnetic_field: ArrayLike,
@@ -143,6 +151,7 @@ def render_zeeman_pattern(
     damping_hz: ArrayLike = 0.0,
     stokes_in: ArrayLike | None = None,
     dispersion: bool = True,
+    detuning_hz: ArrayLike | None = None,
 ) -> Array:
     """Propagate overlapping LTE Zeeman lines using the component pattern.
 
@@ -153,7 +162,7 @@ def render_zeeman_pattern(
     """
     eta, rho, source = _lte_pattern_terms(
         frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field,
-        component_shifts_hz_t, component_weights, temperature_k, damping_hz,
+        component_shifts_hz_t, component_weights, temperature_k, damping_hz, detuning_hz,
     )
     if dispersion:
         return _formal_solve_lte_dispersive(eta, rho, source, ds, stokes_in)

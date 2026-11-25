@@ -54,6 +54,48 @@ def lte_line_integrated_extinction(
     )
 
 
+def radio_frequency_offset(
+    rest_frequency_hz: ArrayLike,
+    velocity_toward_observer_m_s: ArrayLike,
+) -> Array:
+    """Return the nonrelativistic radio Doppler shift from rest in Hz.
+
+    Positive velocity points toward the observer and gives a positive
+    frequency offset. A receding-positive LOS velocity enters with a minus
+    sign.
+    """
+    frequency = jnp.asarray(rest_frequency_hz)
+    velocity = jnp.asarray(velocity_toward_observer_m_s)
+    return frequency * (velocity / _LIGHT_SPEED)
+
+
+def gaussian_doppler_offsets(
+    rest_frequency_hz: ArrayLike,
+    velocity_toward_observer_m_s: ArrayLike,
+    temperature_k: ArrayLike,
+    molecular_mass_kg: ArrayLike,
+    microturbulent_sigma_m_s: ArrayLike = 0.0,
+) -> tuple[Array, Array]:
+    """Return the Gaussian center offset from rest and standard deviation in Hz.
+
+    Positive velocity toward the observer gives a blueshift. The
+    one-dimensional thermal and microturbulent velocity variances add, with
+    the latter supplied as a standard deviation. Evaluate profiles using
+    channel offsets relative to the same rest frequency.
+    """
+    frequency, temperature, mass, micro_sigma = (
+        jnp.asarray(value)
+        for value in (
+            rest_frequency_hz, temperature_k, molecular_mass_kg, microturbulent_sigma_m_s,
+        )
+    )
+    offset = radio_frequency_offset(frequency, velocity_toward_observer_m_s)
+    sigma = (frequency / _LIGHT_SPEED) * jnp.sqrt(
+        _BOLTZMANN_CONSTANT * temperature / mass + micro_sigma**2
+    )
+    return offset, sigma
+
+
 def gaussian_doppler_parameters(
     rest_frequency_hz: ArrayLike,
     velocity_toward_observer_m_s: ArrayLike,
@@ -61,24 +103,17 @@ def gaussian_doppler_parameters(
     molecular_mass_kg: ArrayLike,
     microturbulent_sigma_m_s: ArrayLike = 0.0,
 ) -> tuple[Array, Array]:
-    """Return the center and Gaussian standard deviation in Hz.
+    """Return the absolute Gaussian center and standard deviation in Hz.
 
-    Positive velocity gives a blueshift using the nonrelativistic radio
-    convention. The one-dimensional thermal and microturbulent velocity
-    variances add, with the latter supplied as a standard deviation.
+    Positive velocity toward the observer gives a blueshift. Use
+    :func:`gaussian_doppler_offsets` to retain small shifts during profile
+    calculations.
     """
-    frequency, velocity, temperature, mass, micro_sigma = (
-        jnp.asarray(value)
-        for value in (
-            rest_frequency_hz, velocity_toward_observer_m_s, temperature_k,
-            molecular_mass_kg, microturbulent_sigma_m_s,
-        )
+    offset, sigma = gaussian_doppler_offsets(
+        rest_frequency_hz, velocity_toward_observer_m_s, temperature_k,
+        molecular_mass_kg, microturbulent_sigma_m_s,
     )
-    center = frequency * (1 + velocity / _LIGHT_SPEED)
-    sigma = (frequency / _LIGHT_SPEED) * jnp.sqrt(
-        _BOLTZMANN_CONSTANT * temperature / mass + micro_sigma**2
-    )
-    return center, sigma
+    return jnp.asarray(rest_frequency_hz) + offset, sigma
 
 
 def population_line_coefficients(
@@ -124,6 +159,8 @@ def render_gaussian_line(
     The incident intensity broadcasts over the leading axes. Scalar samples
     describe one cell. The coefficients may come from LTE or independently
     supplied level populations. This formal solution has no maser saturation.
+    Channel and center coordinates can both be offsets in Hz from the same
+    reference frequency, which preserves small frequency differences.
     """
     frequency, center, sigma, opacity, emission, lengths, boundary = (
         jnp.asarray(value)
@@ -173,6 +210,8 @@ def render_gaussian_spectrum(
     axis followed by broadcastable ray axes. The result starts with channel.
     Keep the positive channel_batch_size static under JIT. Backpropagation
     recomputes one block of profile and transport coefficients at a time.
+    Channel and center coordinates can both be offsets in Hz from the same
+    reference frequency.
     """
     frequency, incident = jnp.asarray(frequencies_hz), jnp.asarray(intensity_in)
     if frequency.ndim != 1 or frequency.size == 0:

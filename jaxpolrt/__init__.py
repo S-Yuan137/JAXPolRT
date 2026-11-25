@@ -22,9 +22,11 @@ from .instrument import (
 )
 from .interferometry import baselines_in_wavelengths, sample_stokes_visibilities
 from .molecular import (
+    gaussian_doppler_offsets,
     gaussian_doppler_parameters,
     lte_line_integrated_extinction,
     population_line_coefficients,
+    radio_frequency_offset,
     render_gaussian_line,
     render_gaussian_spectrum,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "downward_collision_rates",
     "formal_solve",
     "gaussian_beam_kernel",
+    "gaussian_doppler_offsets",
     "gaussian_doppler_parameters",
     "integrate_optically_thin",
     "linear_polarization",
@@ -61,6 +64,7 @@ __all__ = [
     "population_line_coefficients",
     "propagate_cell",
     "propagation_matrix",
+    "radio_frequency_offset",
     "rayleigh_scattering_emissivity",
     "render_forward",
     "render_gaussian_line",

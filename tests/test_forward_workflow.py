@@ -3,6 +3,7 @@
 import json
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from jaxpolrt import (
@@ -48,6 +49,7 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
         })
         frequency = np.asarray(products["line_frequency_hz"])
         np.testing.assert_allclose(frequency, rest * (1 - np.linspace(-650, 650, 65) / _C), rtol=2e-16)
+        np.testing.assert_allclose(products["line_frequency_offset_hz"], -np.linspace(-650, 650, 65) * rest / _C)
         np.testing.assert_array_equal(observer_projection(velocity, los_axis=los_axis), sign * velocity[..., 2])
         np.testing.assert_array_equal(observer_projection(field, los_axis=los_axis), sign * field[..., 2])
 
@@ -70,8 +72,56 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
         np.testing.assert_allclose(actual / peak, expected / peak, rtol=0, atol=1e-9)
 
 
+def test_narrow_channels_preserve_finite_depth_zeeman_spectrum_and_velocity_derivative():
+    rest, coefficient, sigma_v, length = 1.667359e9, 9.81e9, 2.5, 1e14
+    temperature, b_los = 12.0, 1.44e-9
+    config = config_from_mapping({
+        "input": {"cell_size_m": length},
+        "zeeman": {
+            "temperature_k": temperature, "rest_frequency_hz": rest, "coefficient_hz_per_t": coefficient,
+            "sigma_velocity_m_s": sigma_v, "integrated_extinction_hz_m2_kg": 1250.0,
+            "background_temperature_k": 0.0,
+        },
+        "observation": {
+            "los_axis": "+z", "line_velocity_min_m_s": -16.0, "line_velocity_max_m_s": 16.0, "line_channels": 65,
+        },
+        "run": {"precision": "float32"},
+    })
+
+    @jax.jit
+    def render(speed):
+        cube = render_forward(config, {
+            "density": jnp.full((1, 1, 1), 1e-15),
+            "velocity": jnp.stack((0.0, 0.0, speed)),
+            "magnetic_field": jnp.array([0.0, 0.0, b_los]),
+        })
+        return cube["line_frequency_offset_hz"], cube["zeeman_iquv"][:, 0, 0, 3]
+
+    speed = jnp.float32(1.5)
+    (offset, actual), (_, derivative) = jax.jvp(render, (speed,), (jnp.float32(1.0),))
+    channel_offset = -np.linspace(-16.0, 16.0, 65) * (rest / _C)
+    assert np.spacing(np.float32(rest)) > np.max(np.abs(np.diff(channel_offset)))
+    np.testing.assert_allclose(offset, channel_offset, rtol=3e-7)
+    nu = rest + channel_offset
+    source = 2 * _H * nu**3 / (_C**2 * np.expm1(_H * nu / (_K * temperature)))
+    sigma = rest * sigma_v / _C
+    z = (channel_offset + (rest / _C) * float(speed) + np.array([[1], [-1]]) * coefficient * b_los) / sigma
+    tau = 1250.0 * 1e-15 * length * np.exp(-0.5 * z**2) / (np.sqrt(2 * np.pi) * sigma)
+    modes = -source * np.expm1(-tau)
+    mode_derivative = -source * np.exp(-tau) * tau * z / sigma_v
+    for found, exact in (
+        (actual, (modes[0] - modes[1]) / 2),
+        (derivative, (mode_derivative[0] - mode_derivative[1]) / 2),
+    ):
+        peak = np.max(np.abs(exact))
+        np.testing.assert_allclose(found / peak, exact / peak, atol=3e-6, rtol=0)
+
+
 def test_toml_and_cli_override_write_native_array_archive(tmp_path):
-    np.savez(tmp_path / "model.npz", density=np.full((2, 3, 4), 2e-16))
+    np.savez(
+        tmp_path / "model.npz", density=np.full((2, 3, 4), 2e-16),
+        velocity=np.zeros(3), magnetic_field=np.zeros(3),
+    )
     config = tmp_path / "model.toml"
     config.write_text("""
 [input]
@@ -81,8 +131,17 @@ cell_size_m = [1e14, 2e14, 3e14]
 [dust]
 temperature_k = 15.0
 kappa_i_m2_kg = 0.01
+[zeeman]
+temperature_k = 10.0
+rest_frequency_hz = 1.667359e9
+coefficient_hz_per_t = 9.81e9
+sigma_velocity_m_s = 100.0
+integrated_extinction_hz_m2_kg = 1e5
 [observation]
 dust_frequencies_hz = [350e9]
+line_velocity_min_m_s = -10
+line_velocity_max_m_s = 10
+line_channels = 3
 [run]
 output = "image.npz"
 """, encoding="utf-8")
@@ -95,6 +154,8 @@ output = "image.npz"
         assert metadata["camera_axes_in_world"] == ["-z", "+x", "-y"]
         assert metadata["config"]["input"]["path"] == str(tmp_path / "model.npz")
         assert metadata["products"]["dust_iquv"]["axes"] == ["frequency", "x", "y", "stokes"]
+        assert metadata["products"]["line_frequency_offset_hz"] == {"axes": ["channel"], "unit": "Hz"}
+        np.testing.assert_allclose(product["line_frequency_offset_hz"], -np.array([-10, 0, 10]) * 1.667359e9 / _C)
         assert product["dust_iquv"].shape == (1, 4, 2, 4)
         np.testing.assert_array_equal(product["pixel_size_m"], [3e14, 1e14])
 

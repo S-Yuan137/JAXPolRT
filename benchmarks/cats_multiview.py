@@ -47,7 +47,10 @@ def _field_rotation(field, angle):
     return jnp.stack((cosine * bx + sine * bz, by, -sine * bx + cosine * bz), axis=-1)
 
 
-def _make_forward(catalog, oh_line, energies, weights, mass, co_frequencies, oh_frequencies):
+def _make_forward(catalog, oh_line, energies, weights, mass, co_channels, oh_channels):
+    co_frequencies, co_offsets = co_channels
+    oh_frequencies, oh_offsets = oh_channels
+
     @jax.jit
     def predict(parameters, density, temperature, velocity, field, unresolved_variance, cell_length):
         density_scale, abundance, heating, escape, co_micro_scale = jnp.exp(parameters[:5])
@@ -83,6 +86,7 @@ def _make_forward(catalog, oh_line, energies, weights, mass, co_frequencies, oh_
             co = _camera(
                 catalog, co_frequencies, level_populations, gas_kinetic, shifted[..., 2],
                 jnp.sqrt(co_micro**2 + variance), CAMERA_BATCH_SIZE, cell_length_m=cell_length,
+                frequency_offsets_hz=co_offsets,
             )
             # The polarized renderer applies the same fractional change to
             # the microturbulent component only, leaving subgrid variance fixed.
@@ -90,6 +94,7 @@ def _make_forward(catalog, oh_line, energies, weights, mass, co_frequencies, oh_
             dust, oh = render_polarized_view(
                 rho, gas_temp, speed, magnetic, cell_length, oh_line, energies, weights,
                 mass, oh_frequencies, parameters[:9], micro_sigma_m_s=oh_micro,
+                oh_frequency_offsets_hz=oh_offsets,
             )
             return co, dust, oh
 
@@ -195,10 +200,16 @@ def benchmark(args):
     temp = 20.0 - 11.0 * (np.arange(NATIVE_SIZE) + 0.5) / NATIVE_SIZE
     temp = np.broadcast_to(temp, density.shape)
     native = coarsen_cloud(density, temp, velocity, field, 1)
-    frequencies_fraction = 1 + VELOCITY_M_S / LIGHT_SPEED
-    co_frequencies = catalog.frequency_hz[:2, None] * frequencies_fraction
-    oh_frequencies = oh_line.frequency_hz * frequencies_fraction
-    run = _make_forward(catalog, oh_line, energies, weights, mass, co_frequencies, oh_frequencies)
+    velocity_fraction = VELOCITY_M_S / LIGHT_SPEED
+    co_rest = catalog.frequency_hz[:2, None]
+    co_offsets = co_rest * velocity_fraction
+    oh_offsets = oh_line.frequency_hz * velocity_fraction
+    co_frequencies = co_rest + co_offsets
+    oh_frequencies = oh_line.frequency_hz + oh_offsets
+    run = _make_forward(
+        catalog, oh_line, energies, weights, mass,
+        (co_frequencies, co_offsets), (oh_frequencies, oh_offsets),
+    )
     observable = _make_observable(co_frequencies, oh_frequencies)
     adjoint = jax.jit(jax.value_and_grad(lambda params, *state: observable(run(params, *state)[0])))
     native_args = tuple(jax.device_put(value) for value in (*native, CELL_LENGTH))

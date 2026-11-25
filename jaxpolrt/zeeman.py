@@ -8,13 +8,21 @@ from .dust import planck_nu
 from .stokes import _formal_solve_lte_dichroic, _mean_transmission, propagation_matrix
 
 
+def _line_frequency_input(center_hz, detuning_hz):
+    if (center_hz is None) == (detuning_hz is None):
+        raise ValueError("supply exactly one of center_hz and detuning_hz")
+    return center_hz if detuning_hz is None else detuning_hz
+
+
 def weak_zeeman_emissivity(
-    frequency_hz: ArrayLike,
-    center_hz: ArrayLike,
+    frequency_hz: ArrayLike | None,
+    center_hz: ArrayLike | None,
     sigma_hz: ArrayLike,
     line_emissivity: ArrayLike,
     b_los: ArrayLike,
     zeeman_coefficient: ArrayLike,
+    *,
+    detuning_hz: ArrayLike | None = None,
 ) -> Array:
     """Return the local emissivity in (I, Q, U, V), per Hz and metre of path.
 
@@ -26,25 +34,32 @@ def weak_zeeman_emissivity(
     through V = zeeman_coefficient * b_los * dI/d(frequency_hz).
 
     All inputs broadcast over sample dimensions. The final axis contains
-    the four Stokes components. Use double precision when subtracting line
-    centers and channels whose spacing is small relative to their frequency.
+    the four Stokes components. To retain small offsets at a radio carrier,
+    pass detuning_hz (channel minus Doppler-shifted center) directly with
+    center_hz=None. The absolute frequency is unused in that mode and may
+    be None.
 
     This model applies at small optical depth and to first order in the
     Zeeman shift relative to the line width. In far wings the linearized
     polarization fraction can still become large. Use frequencies where
     abs(zeeman_coefficient * b_los * d(log(profile))/d(frequency_hz)) is small.
     """
+    line_frequency = _line_frequency_input(center_hz, detuning_hz)
+    if detuning_hz is None and frequency_hz is None:
+        raise ValueError("frequency_hz is required when supplying center_hz")
+    frequency = frequency_hz if detuning_hz is None else 0.0
     arrays = tuple(
         jnp.asarray(value)
         for value in (
-            frequency_hz, center_hz, sigma_hz, line_emissivity, b_los, zeeman_coefficient
+            frequency, line_frequency, sigma_hz, line_emissivity, b_los, zeeman_coefficient
         )
     )
     dtype = jnp.promote_types(jnp.result_type(*arrays, 0.0), jnp.float32)
-    frequency, center, sigma, emission, field, coefficient = (
+    frequency, line_frequency, sigma, emission, field, coefficient = (
         value.astype(dtype) for value in arrays
     )
-    offset = (frequency - center) / sigma
+    detuning = frequency - line_frequency if detuning_hz is None else line_frequency
+    offset = detuning / sigma
     normalized_profile = jnp.exp(-0.5 * offset**2) / jnp.sqrt(2.0 * jnp.pi)
     intensity = (emission / sigma) * normalized_profile
     circular = -(coefficient * field / sigma) * offset * intensity
@@ -55,12 +70,14 @@ def weak_zeeman_emissivity(
 
 def zeeman_triplet_coefficients(
     frequency_hz: ArrayLike,
-    center_hz: ArrayLike,
+    center_hz: ArrayLike | None,
     sigma_hz: ArrayLike,
     integrated_extinction: ArrayLike,
     magnetic_field: ArrayLike,
     zeeman_coefficient: ArrayLike,
     temperature_k: ArrayLike,
+    *,
+    detuning_hz: ArrayLike | None = None,
 ) -> tuple[Array, Array]:
     """Return K (m^-1) and j for a normal LTE Gaussian Zeeman triplet.
 
@@ -83,12 +100,13 @@ def zeeman_triplet_coefficients(
     receding B_los before using it here.
 
     Sample dimensions broadcast. K and j end in (4, 4) and (4,), respectively.
-    Use double precision for frequency and center when frequency differences
-    are small relative to their absolute values.
+    To retain small offsets at a radio carrier, pass detuning_hz (channel
+    minus Doppler-shifted center) directly with center_hz=None. The absolute
+    channel frequency still determines the Planck source.
     """
     eta, source = _triplet_lte_terms(
         frequency_hz, center_hz, sigma_hz, integrated_extinction,
-        magnetic_field, zeeman_coefficient, temperature_k,
+        magnetic_field, zeeman_coefficient, temperature_k, detuning_hz,
     )
     j = source[..., None] * eta
     eta = jnp.broadcast_to(eta, j.shape)
@@ -97,13 +115,14 @@ def zeeman_triplet_coefficients(
 
 def _triplet_lte_terms(
     frequency_hz, center_hz, sigma_hz, integrated_extinction,
-    magnetic_field, zeeman_coefficient, temperature_k,
+    magnetic_field, zeeman_coefficient, temperature_k, detuning_hz,
 ):
+    line_frequency = _line_frequency_input(center_hz, detuning_hz)
     arrays = tuple(
         jnp.asarray(value)
         for value in (
             frequency_hz,
-            center_hz,
+            line_frequency,
             sigma_hz,
             integrated_extinction,
             magnetic_field,
@@ -112,13 +131,14 @@ def _triplet_lte_terms(
         )
     )
     dtype = jnp.promote_types(jnp.result_type(*arrays, 0.0), jnp.float32)
-    frequency, center, sigma, extinction, field, coefficient, temperature = (
+    frequency, line_frequency, sigma, extinction, field, coefficient, temperature = (
         value.astype(dtype) for value in arrays
     )
     if field.shape[-1:] != (3,):
         raise ValueError("magnetic_field must have a final axis of size 3")
 
-    offset = (frequency - center) / sigma
+    detuning = frequency - line_frequency if detuning_hz is None else line_frequency
+    offset = detuning / sigma
     bx, by, bz = jnp.moveaxis(field * (coefficient / sigma)[..., None], -1, 0)
     transverse_sq = bx**2 + by**2
     split_sq = transverse_sq + bz**2
@@ -170,7 +190,7 @@ def _triplet_lte_terms(
 
 def render_zeeman_triplet(
     frequency_hz: ArrayLike,
-    center_hz: ArrayLike,
+    center_hz: ArrayLike | None,
     sigma_hz: ArrayLike,
     integrated_extinction: ArrayLike,
     magnetic_field: ArrayLike,
@@ -179,6 +199,7 @@ def render_zeeman_triplet(
     ds: ArrayLike,
     *,
     stokes_in: ArrayLike | None = None,
+    detuning_hz: ArrayLike | None = None,
 ) -> Array:
     """Render a finite-depth LTE Gaussian Zeeman triplet in (I, Q, U, V).
 
@@ -186,7 +207,8 @@ def render_zeeman_triplet(
     boundary to the observer along +z. Leading axes can batch frequency
     channels and rays. Path lengths in metres broadcast with sample axes.
     Scalar samples describe one cell. Incident Stokes vectors default to
-    zero and broadcast over the leading axes.
+    zero and broadcast over the leading axes. Pass detuning_hz with
+    center_hz=None to supply offsets directly, as in zeeman_triplet_coefficients.
     """
     eta, source = _triplet_lte_terms(
         frequency_hz,
@@ -196,5 +218,6 @@ def render_zeeman_triplet(
         magnetic_field,
         zeeman_coefficient,
         temperature_k,
+        detuning_hz,
     )
     return _formal_solve_lte_dichroic(eta, source, ds, stokes_in)

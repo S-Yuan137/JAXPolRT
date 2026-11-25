@@ -53,9 +53,10 @@ def weak_zeeman_fit(
     Supply Stokes line contrast after subtracting the incident spectrum,
     with frequency leading and IQUV trailing. The frequency vector must
     contain at least three finite, strictly monotonic values in Hz.
-    Ascending and descending nonuniform spacing are both supported.
-    Use FP64 or a frequency vector of accurately retained offsets in Hz
-    if channel spacings are comparable to FP32 spacing at the carrier.
+    Ascending and descending nonuniform spacing are both supported. For
+    narrow lines use native offsets in Hz from a common origin, such as
+    line_frequency_offset_hz from render_forward. They give the same dI/dν
+    and preserve channel spacing when the carrier is rounded.
 
     The signed scalar C in Hz/T must use the convention of the input
     Stokes spectra. With JAXPolRT's observer-facing coefficient, positive

@@ -54,7 +54,10 @@ def _load_products(path, core):
             raise ValueError("the archive must contain both dust and Zeeman for CoreFinder data")
         dust = products["dust_iquv"] - products["dust_boundary_iquv"][:, None, None, :]
         line = products["zeeman_iquv"] - products["zeeman_boundary_iquv"][:, None, None, :]
-        frequency = products["line_frequency_hz"]
+        if "line_frequency_offset_hz" in products:
+            frequency = products["line_frequency_offset_hz"]
+        else:
+            frequency = products["line_frequency_hz"]
         dust_frequency = products["dust_frequency_hz"]
         spacing = products["pixel_size_m"]
 

@@ -89,8 +89,9 @@ def spectral_channel_weights(
     Both edge arrays are one-dimensional and strictly increasing in Hz.
     Each weight is the overlap of an output channel and model bin divided
     by the full output channel width. Model values outside the supplied
-    range are zero, so partial coverage gives a row sum below one.
-    For small bin widths relative to the absolute frequencies, use FP64.
+    range are zero, so partial coverage gives a row sum below one. Both
+    arrays can be expressed as offsets in Hz from the same reference
+    frequency to retain small bin widths at a large carrier frequency.
     """
     model = jnp.asarray(model_edges_hz)
     channel = jnp.asarray(channel_edges_hz)

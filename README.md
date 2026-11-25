@@ -40,7 +40,7 @@ For finite depth, `thermal_dust_coefficients(...)` returns the LTE Stokes propag
 
 `zeeman_triplet_coefficients(frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field, zeeman_coefficient, temperature_k)` constructs a normal Zeeman triplet using the unshifted π profile and the two σ profiles at detunings $\nu-\nu_c\pm C_Z|\mathbf B|$. It combines the profiles using the field orientation to obtain the four extinction coefficients. The zero-field frequency-integrated extinction is in Hz m⁻¹. The LTE emissivity is $\mathbf j_\nu=B_\nu(T)\,\mathbf K_{\nu,:,I}$ and the temperature and integrated extinction are prescribed for each cell. This model uses Gaussian profiles with dichroism and zero magneto-optical dispersion.
 
-`render_zeeman_triplet(frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field, zeeman_coefficient, temperature_k, ds, *, stokes_in=None)` propagates the finite-depth IQUV solution. Order cells from the background toward the observer along the last sample axis, supply path lengths in metres, and broadcast a boundary Stokes vector over the leading sample axes when needed. With frequency shaped `(n_freq, 1, 1, 1)` and density-like fields shaped `(nx, ny, nz)`, the output has shape `(n_freq, nx, ny, 4)`. Use FP64 for closely spaced channels at GHz frequencies.
+`render_zeeman_triplet(frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field, zeeman_coefficient, temperature_k, ds, *, stokes_in=None, detuning_hz=None)` propagates the finite-depth IQUV solution. Order cells from the background toward the observer along the last sample axis, supply path lengths in metres, and broadcast a boundary Stokes vector over the leading sample axes when needed. With frequency shaped `(n_freq, 1, 1, 1)` and density-like fields shaped `(nx, ny, nz)`, the output has shape `(n_freq, nx, ny, 4)`. For narrow lines, pass `center_hz=None` and `detuning_hz` computed from native channel and Doppler offsets. The LTE source uses the absolute `frequency_hz`. The array and CLI forward workflows use this relative coordinate internally and default to FP64.
 
 ### Optically thin weak Zeeman limit
 
@@ -58,7 +58,7 @@ Use the weak-splitting model when $|C_Z B_\mathrm{LOS}|\ll \sigma_\nu$. The firs
 
 ## Molecular OH Zeeman transfer
 
-`lte_line_integrated_extinction(...)` uses molecule number density, LTE level weights and energies, rest frequency and Einstein A to compute integrated extinction in Hz/m. `gaussian_doppler_parameters(...)` combines resolved line-of-sight velocity, thermal broadening and a microturbulent velocity dispersion. The OH example supplies these coefficients to `render_zeeman_triplet(...)` with an incident background. The two OH main lines have equal upper and lower Landé factors within each transition, so each line's magnetic components group into three distinct frequency profiles for isotropic sublevel populations.
+`lte_line_integrated_extinction(...)` uses molecule number density, LTE level weights and energies, rest frequency and Einstein A to compute integrated extinction in Hz/m. `gaussian_doppler_offsets(...)` gives the line-center offset from rest and the Gaussian width in Hz, using positive velocity toward the observer and thermal plus microturbulent broadening. `gaussian_doppler_parameters(...)` gives the absolute center when needed. The two OH main lines have equal upper and lower Landé factors within each transition, so each line's magnetic components group into three distinct frequency profiles for isotropic sublevel populations.
 
 ```sh
 python -m pip install -e '.[prototype]'
@@ -70,7 +70,7 @@ The finite-depth example keeps OH abundance fixed and renders both emission and 
 
 ## Overlapping CN Zeeman lines and dispersion
 
-`zeeman_pattern_coefficients(...)` returns LTE propagation matrices and emissivities for any linear-Zeeman pattern with an even π group and mirrored σ groups. Supply signed frequency shifts in Hz/T and unit-sum component weights for each of the three groups. Centers, Gaussian widths, extinctions and Lorentz half widths share a final line axis. `render_zeeman_pattern(...)` adds the overlapping coefficients within each cell and propagates the resulting full Stokes spectrum. `voigt_line_profile(...)` returns normalized absorption in its real part and dispersion in its imaginary part.
+`zeeman_pattern_coefficients(...)` returns LTE propagation matrices and emissivities for any linear-Zeeman pattern with an even π group and mirrored σ groups. Supply signed frequency shifts in Hz/T and unit-sum component weights for each of the three groups. Centers or supplied detunings, Gaussian widths, extinctions and Lorentz half widths share a final line axis. `render_zeeman_pattern(...)` adds the overlapping coefficients within each cell and propagates the resulting full Stokes spectrum. `voigt_line_profile(...)` returns normalized absorption in its real part and dispersion in its imaginary part.
 
 ```sh
 python -m pip install -e '.[prototype]'
@@ -84,7 +84,7 @@ The CN example uses the catalog's 113.488142 and 113.490985 GHz transitions. It 
 
 `downward_collision_rates(...)` interpolates tabulated de-excitation rates for one collision partner. `solve_escape_probability(...)` solves local multilevel statistical equilibrium with collisions, an isotropic blackbody bath and trapping over a supplied velocity-coherent length. It returns level fractions and a convergence flag for each cell. The solver differentiates the converged equations implicitly. Its radiation closure is local.
 
-`population_line_coefficients(...)` computes the frequency-integrated scalar absorption and spontaneous emissivity from either solved or externally supplied level populations in m⁻³. `render_gaussian_spectrum(...)` propagates these coefficients with Doppler shifts and a boundary intensity. It batches the frequency axis and recomputes each block in the reverse pass.
+`population_line_coefficients(...)` computes the frequency-integrated scalar absorption and spontaneous emissivity from either solved or externally supplied level populations in m⁻³. `render_gaussian_spectrum(...)` propagates these coefficients with Doppler shifts and a boundary intensity. Provide channels and line centers as Hz offsets from the same reference frequency to retain narrow profile structure. It batches the frequency axis and recomputes each block in the reverse pass.
 
 ```sh
 python -m pip install -e '.[prototype]'

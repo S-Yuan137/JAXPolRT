@@ -51,12 +51,11 @@ def image_benchmark():
     stokes_amplitudes = 1e-18 * np.array([2.1, 0.29, -0.17, 0.032])
     sky = gaussian_image(coordinates, source_matrix)[..., None] * stokes_amplitudes
 
-    frequency = 345e9
     width = 1.2e6
     offsets = width * np.array([-5.9, -4.5, -3, -2.4, -1.7, -1.16, -0.52, -0.17,
                                 0.26, 0.55, 1.02, 1.5, 2.02, 2.9, 3.7, 5.3])
     receiver_offsets = offsets[[1, 4, 6, 9, 12, 15]]
-    weights = spectral_channel_weights(frequency + offsets, frequency + receiver_offsets)
+    weights = spectral_channel_weights(offsets, receiver_offsets)
     spectral_normalization = width * np.sqrt(np.pi / 2)
 
     @jax.jit

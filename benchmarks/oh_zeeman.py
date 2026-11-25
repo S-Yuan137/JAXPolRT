@@ -18,7 +18,7 @@ from cats import (
     PLANCK_CONSTANT, load_crop, relative_errors,
 )
 from jaxpolrt import (
-    gaussian_doppler_parameters, lte_line_integrated_extinction, planck_nu,
+    gaussian_doppler_offsets, lte_line_integrated_extinction, planck_nu,
     render_zeeman_triplet,
 )
 from oh_reference import reference_oh_cube
@@ -109,22 +109,25 @@ def _time(function, *args):
 
 
 def _render_line(
-    frequencies, line, energies, weights, mass, abundance_density, temperature, velocity,
-    field, micro_sigma, background_temperatures,
+    frequencies, frequency_offsets, line, energies, weights, mass,
+    abundance_density, temperature, velocity, field, micro_sigma, background_temperatures,
 ):
     strength = lte_line_integrated_extinction(
         abundance_density, temperature, energies, weights, line.upper, line.lower,
         line.frequency_hz, line.einstein_a_s,
     )
-    center, sigma = gaussian_doppler_parameters(line.frequency_hz, velocity, temperature, mass, micro_sigma)
+    center_offset, sigma = gaussian_doppler_offsets(
+        line.frequency_hz, velocity, temperature, mass, micro_sigma,
+    )
+    detuning = frequency_offsets[:, None, None, None] - center_offset
     boundary_i = planck_nu(frequencies[None, :], background_temperatures[:, None])
     zero = jnp.zeros_like(boundary_i)
     boundary = jnp.stack((boundary_i, zero, zero, zero), axis=-1)
     boundary = boundary[:, :, None, None, :]
     zeeman = -(BOHR_MAGNETON / PLANCK_CONSTANT) * line.lande
     return render_zeeman_triplet(
-        frequencies[:, None, None, None], center, sigma, strength, field, zeeman,
-        temperature, CELL_LENGTH, stokes_in=boundary,
+        frequencies[:, None, None, None], None, sigma, strength, field, zeeman,
+        temperature, CELL_LENGTH, stokes_in=boundary, detuning_hz=detuning,
     ) - boundary
 
 
@@ -181,18 +184,19 @@ def benchmark(crop, gas, zeeman, output_dir, plot):
     density_oh = OH_ABUNDANCE * n_h2
     toward = velocity[..., 2]
     rest_frequencies = np.array([line.frequency_hz for line in transitions])
-    frequencies = rest_frequencies[:, None] * (1 + VELOCITY_M_S[None, :] / LIGHT_SPEED)
+    frequency_offsets = rest_frequencies[:, None] * (VELOCITY_M_S[None, :] / LIGHT_SPEED)
+    frequencies = rest_frequencies[:, None] + frequency_offsets
 
     @jax.jit
     def render(parameters):
         factors = jnp.exp(parameters)
         return jnp.stack([
             _render_line(
-                channels, line, energies, weights, mass, density_oh * factors[0],
+                channels, offsets, line, energies, weights, mass, density_oh * factors[0],
                 temperature * factors[1], toward + 100.0 * parameters[3],
                 field * factors[2], MICRO_SIGMA_M_S * factors[4], BACKGROUNDS_K * factors[5],
             )
-            for channels, line in zip(frequencies, transitions, strict=True)
+            for channels, offsets, line in zip(frequencies, frequency_offsets, transitions, strict=True)
         ])
 
     def independent(parameters):

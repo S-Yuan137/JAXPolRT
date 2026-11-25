@@ -17,7 +17,7 @@ from cats import (
     LINE_WIDTH,
     ZEEMAN_COEFFICIENT,
     finite_split_zeeman_cube,
-    line_frequency_grid,
+    line_offset_grid,
     load_crop,
     relative_errors,
     weak_zeeman_cube,
@@ -119,7 +119,9 @@ def invert(dust_model, line_model, dust_observed, line_observed):
 def run(crop, radmc3d, output_dir, plot):
     density, field, velocity = load_crop(crop)
     temperature, alignment = dust_fields(density)
-    channels, center = line_frequency_grid(velocity[..., 2])
+    channel_offsets, center_offsets = line_offset_grid(velocity[..., 2])
+    channels = LINE_REST_FREQUENCY + channel_offsets
+    center = LINE_REST_FREQUENCY + center_offsets
     b_los = field[..., 2]
     density_true = density * np.exp(TRUTH[0])
     field_true = np.exp(TRUTH[2]) * np.asarray(rotate_field(field, TRUTH[1]))
@@ -129,7 +131,9 @@ def run(crop, radmc3d, output_dir, plot):
         return predict_dust(jnp.exp(params[0]) * density, oriented, temperature, alignment)
 
     def line_model(params):
-        return weak_zeeman_cube(channels, center, jnp.exp(params[0]) * density, jnp.exp(params[2]) * b_los)
+        return weak_zeeman_cube(
+            channel_offsets, center_offsets, jnp.exp(params[0]) * density, jnp.exp(params[2]) * b_los,
+        )
 
     evaluate_dust = jax.jit(dust_model)
     evaluate_line = jax.jit(line_model)

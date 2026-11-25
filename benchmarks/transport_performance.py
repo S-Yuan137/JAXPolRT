@@ -11,7 +11,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from cats import CATS_CROP, CELL_LENGTH, LINE_WIDTH, ZEEMAN_COEFFICIENT, line_frequency_grid, load_crop, relative_errors
+from cats import (
+    CATS_CROP, CELL_LENGTH, LINE_REST_FREQUENCY, LINE_WIDTH, ZEEMAN_COEFFICIENT,
+    line_offset_grid, load_crop, relative_errors,
+)
 from jaxpolrt import (
     render_thermal_dust,
     render_zeeman_triplet,
@@ -35,9 +38,11 @@ def _render_dust_dense(frequency, temperature, density, kappa_i, kappa_p, field,
     return _formal_solve_rays(matrix, source, ds, None)
 
 
-def _render_line_dense(frequency, center, sigma, strength, field, coefficient, temperature, ds, *, stokes_in):
+def _render_line_dense(
+    frequency, center, sigma, strength, field, coefficient, temperature, ds, *, stokes_in, detuning_hz,
+):
     matrix, source = zeeman_triplet_coefficients(
-        frequency, center, sigma, strength, field, coefficient, temperature,
+        frequency, center, sigma, strength, field, coefficient, temperature, detuning_hz=detuning_hz,
     )
     return _formal_solve_rays(matrix, source, ds, stokes_in)
 
@@ -53,12 +58,13 @@ def _dust_model(render, params, log_voxel, fields):
 
 
 def _line_model(render, params, log_voxel, fields):
-    channels, center, strength, field, temperature, incident = fields
+    channels, channel_offsets, center_offsets, strength, field, temperature, incident = fields
     strength = strength * jnp.exp(params[0] + log_voxel)
     field = field * jnp.exp(params[1])
     return render(
-        channels[:, None, None, None], center, LINE_WIDTH, strength, field,
+        channels[:, None, None, None], None, LINE_WIDTH, strength, field,
         ZEEMAN_COEFFICIENT, temperature, CELL_LENGTH, stokes_in=incident,
+        detuning_hz=channel_offsets[:, None, None, None] - center_offsets,
     ) - incident
 
 
@@ -189,7 +195,9 @@ def _run(crop, repeats, device):
         "global_parameters": ["log_density_scale", "field_plane_rotation_rad"],
     })
 
-    channels, center = line_frequency_grid(velocity[..., 2])
+    channel_offsets, center_offsets = line_offset_grid(velocity[..., 2])
+    channels = LINE_REST_FREQUENCY + channel_offsets
+    center = LINE_REST_FREQUENCY + center_offsets
     depth = (np.arange(density.shape[-1]) + 0.5) / density.shape[-1]
     line_temperature = np.broadcast_to(7.0 + 25.0 / (1.0 + np.exp((depth - 0.48) / 0.075)), density.shape)
     strength = (np.sqrt(2 * np.pi) * LINE_WIDTH / CELL_LENGTH) * density / density.mean()
@@ -198,7 +206,8 @@ def _run(crop, repeats, device):
     strength *= TARGET_DEPTHS[-1] / peak_tau
     line = _benchmark(
         {DENSE: partial(_line_model, _render_line_dense), LTE: partial(_line_model, render_zeeman_triplet)},
-        (channels, center, strength, field, line_temperature, _incident(channels)[:, None, None, :]),
+        (channels, channel_offsets, center_offsets, strength, field, line_temperature,
+         _incident(channels)[:, None, None, :]),
         density.shape, "IQUV", (-0.13, 0.21), repeats,
     )
     line.update({

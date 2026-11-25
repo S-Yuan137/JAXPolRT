@@ -28,6 +28,7 @@ _PRODUCTS = {
     "dust_boundary_iquv": (("frequency", "stokes"), _INTENSITY_UNIT),
     "zeeman_iquv": (("channel", "x", "y", "stokes"), _INTENSITY_UNIT),
     "line_frequency_hz": (("channel",), "Hz"),
+    "line_frequency_offset_hz": (("channel",), "Hz"),
     "line_velocity_receding_m_s": (("channel",), "m s^-1"),
     "zeeman_boundary_iquv": (("channel", "stokes"), _INTENSITY_UNIT),
     "pixel_size_m": (("camera_xy",), "m"),

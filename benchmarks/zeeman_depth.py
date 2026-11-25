@@ -18,7 +18,7 @@ from cats import (
     LINE_WIDTH,
     PLANCK_CONSTANT,
     ZEEMAN_COEFFICIENT,
-    line_frequency_grid,
+    line_offset_grid,
     load_crop,
     relative_errors,
 )
@@ -99,13 +99,13 @@ def _ray_for_peak(values):
     return int(x), int(y)
 
 
-def _gradient_error(render, channels, center, strength, field, temperature, incident, spectrum):
+def _gradient_error(render_spectrum, strength, field, temperature, incident, spectrum):
     scale = np.maximum(np.max(np.abs(spectrum), axis=0), np.max(np.abs(spectrum)) * 1e-6)
 
     @jax.jit
     def normalized(params):
-        outgoing = render(
-            channels, center, jnp.exp(params[0]) * strength, jnp.exp(params[1]) * field,
+        outgoing = render_spectrum(
+            jnp.exp(params[0]) * strength, jnp.exp(params[1]) * field,
             temperature, incident,
         )
         return (outgoing - incident) / scale
@@ -120,7 +120,8 @@ def _gradient_error(render, channels, center, strength, field, temperature, inci
 
 def _cold_foreground():
     """Exact circular eigenmodes of two equal-velocity slabs with different temperatures."""
-    channels = LINE_REST_FREQUENCY + np.linspace(-4.0, 4.0, 161) * LINE_WIDTH
+    channel_offsets = np.linspace(-4.0, 4.0, 161) * LINE_WIDTH
+    channels = LINE_REST_FREQUENCY + channel_offsets
     centers = np.full(2, LINE_REST_FREQUENCY)
     temperature = np.array([32.0, 7.0])
     strength = np.full(2, 4.0 * LINE_WIDTH * np.sqrt(2 * np.pi) / CELL_LENGTH)
@@ -142,8 +143,9 @@ def _cold_foreground():
 
     def render(order):
         return np.asarray(render_zeeman_triplet(
-            channels[:, None], centers[order], LINE_WIDTH, strength[order], field[order],
+            channels[:, None], None, LINE_WIDTH, strength[order], field[order],
             ZEEMAN_COEFFICIENT, temperature[order], CELL_LENGTH, stokes_in=incident,
+            detuning_hz=channel_offsets[:, None],
         )) - incident
 
     forward = render(np.array([0, 1]))
@@ -166,7 +168,9 @@ def _cold_foreground():
 
 def run(crop, output_dir, plot):
     density, field, velocity = load_crop(crop)
-    channels, center = line_frequency_grid(velocity[..., 2])
+    channel_offsets, center_offsets = line_offset_grid(velocity[..., 2])
+    channels = LINE_REST_FREQUENCY + channel_offsets
+    center = LINE_REST_FREQUENCY + center_offsets
     depth = (np.arange(density.shape[-1]) + 0.5) / density.shape[-1]
     temperature = np.broadcast_to(7.0 + 25.0 / (1.0 + np.exp((depth - 0.48) / 0.075)), density.shape)
     strength = (np.sqrt(2 * np.pi) * LINE_WIDTH / CELL_LENGTH) * density / density.mean()
@@ -179,19 +183,21 @@ def run(crop, output_dir, plot):
     thin = _first_order(opacity, blackbody, incident)
 
     @jax.jit
-    def render(freq, centers, integrated_extinction, magnetic_field, temp, boundary):
+    def render(freq, offsets, centers, integrated_extinction, magnetic_field, temp, boundary):
         spectral_axes = (-1,) + (1,) * centers.ndim
         return render_zeeman_triplet(
-            freq.reshape(spectral_axes), centers, LINE_WIDTH, integrated_extinction, magnetic_field,
+            freq.reshape(spectral_axes), None, LINE_WIDTH, integrated_extinction, magnetic_field,
             ZEEMAN_COEFFICIENT, temp, CELL_LENGTH, stokes_in=boundary,
+            detuning_hz=offsets.reshape(spectral_axes) - centers,
         )
 
     predictions = [
-        np.asarray(render(channels, center, tau * strength, field, temperature, background)) - background
+        np.asarray(render(channels, channel_offsets, center_offsets, tau * strength, field, temperature, background))
+        - background
         for tau in TARGET_DEPTHS
     ]
     reverse = np.asarray(render(
-        channels, center[..., ::-1], TARGET_DEPTHS[-1] * strength[..., ::-1],
+        channels, channel_offsets, center_offsets[..., ::-1], TARGET_DEPTHS[-1] * strength[..., ::-1],
         field[..., ::-1, :], temperature[..., ::-1], background,
     )) - background
     thick = predictions[-1]
@@ -225,8 +231,12 @@ def run(crop, output_dir, plot):
 
     reversal_error = relative_errors(reverse, thick, COMPONENTS)
     x, y = display_ray
+
+    def render_selected_ray(strength, field, temperature, boundary):
+        return render(channels, channel_offsets, center_offsets[x, y], strength, field, temperature, boundary)
+
     derivative_error = _gradient_error(
-        render, channels, center[x, y], TARGET_DEPTHS[-1] * strength[x, y], field[x, y],
+        render_selected_ray, TARGET_DEPTHS[-1] * strength[x, y], field[x, y],
         temperature[x, y], incident, thick[:, x, y],
     )
     slab_channels, (slab_forward, slab_reversed), (slab_reference, slab_reversed_reference), slab = (

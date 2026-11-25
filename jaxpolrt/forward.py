@@ -11,7 +11,7 @@ from jax.typing import ArrayLike
 
 from .config import _OBSERVER_AXES, _opposite_axis
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust
-from .molecular import gaussian_doppler_parameters, lte_line_integrated_extinction
+from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .zeeman import render_zeeman_triplet
 
 if TYPE_CHECKING:
@@ -138,16 +138,16 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
         observation.line_channels,
         dtype=dtype,
     )
-    frequency = rest * (1 - channel_velocity / _LIGHT_SPEED)
+    frequency_offset = radio_frequency_offset(rest, -channel_velocity)
+    frequency = rest + frequency_offset
     boundary = _boundary(frequency, line.background_temperature_k)
     if line.sigma_velocity_m_s is None:
-        center, sigma = gaussian_doppler_parameters(
-            rest, -velocity, temperature,
+        _, sigma = gaussian_doppler_offsets(
+            rest, 0.0, temperature,
             jnp.asarray(line.molecular_mass_kg, dtype=dtype),
             jnp.asarray(line.micro_sigma_m_s, dtype=dtype),
         )
     else:
-        center = rest * (1 - velocity / _LIGHT_SPEED)
         sigma = rest * (line.sigma_velocity_m_s / _LIGHT_SPEED)
 
     if line.integrated_extinction_hz_m2_kg is None:
@@ -167,20 +167,22 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
     coefficient = jnp.asarray(-line.coefficient_hz_per_t, dtype=dtype)
 
     def spectrum_channel(channel):
-        nu, incident = channel
+        nu, channel_velocity_receding, incident = channel
+        detuning = radio_frequency_offset(rest, velocity - channel_velocity_receding)
         return render_zeeman_triplet(
-            nu, center, sigma, strength, field, coefficient, temperature, ds,
-            stokes_in=incident,
+            nu, None, sigma, strength, field, coefficient, temperature, ds,
+            stokes_in=incident, detuning_hz=detuning,
         )
 
     cube = lax.map(
-        checkpoint(spectrum_channel), (frequency, boundary),
+        checkpoint(spectrum_channel), (frequency, channel_velocity, boundary),
         batch_size=min(run.channel_batch_size, observation.line_channels),
     )
     return {
         "zeeman_iquv": cube,
         "zeeman_boundary_iquv": boundary,
         "line_frequency_hz": frequency,
+        "line_frequency_offset_hz": frequency_offset,
         "line_velocity_receding_m_s": channel_velocity,
     }
 
@@ -203,6 +205,9 @@ def render_forward(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> di
 
     The configured los_axis points from the observer into the cloud.
     Both projected velocity and B_los are positive along this depth axis.
+    Line detunings use the difference of cell and channel velocities.
+    The returned line_frequency_offset_hz gives channel offsets from the
+    configured rest frequency for spectral derivatives and channel averaging.
     The internal right-handed photon basis has +z directed toward the
     observer, +Q along camera +x and +U at 45 degrees from +x toward +y.
     Line channels use the radio definition ν=ν₀(1−v_los/c). The configured

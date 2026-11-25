@@ -19,9 +19,9 @@ from cats import (
     PLANCK_CONSTANT, load_crop,
 )
 from jaxpolrt import (
-    gaussian_doppler_parameters, lte_line_integrated_extinction, planck_nu,
-    render_zeeman_pattern, zeeman_pattern_coefficients,
+    lte_line_integrated_extinction, planck_nu, render_zeeman_pattern, zeeman_pattern_coefficients,
 )
+from jaxpolrt.molecular import gaussian_doppler_offsets
 from jaxpolrt.stokes import _formal_solve_rays
 
 
@@ -71,13 +71,16 @@ def _boundary(frequency, angle, xp):
     ), axis=-1)
 
 
-def _observations(catalog, scene, frequency):
+def _observations(catalog, scene, frequency, frequency_offset):
     lines = catalog.transitions
     rest = np.array([line.frequency_hz for line in lines])
     shifts = np.stack([line.component_shifts_hz_t for line in lines])
     weights = np.stack([line.component_weights for line in lines])
     damping = np.array([line.radiative_hwhm_hz for line in lines])
     frequency_grid = frequency.reshape((-1,) + (1,) * scene.hydrogen_m3.ndim)
+    # Subtract the catalog line separation on the host before transferring the grid to JAX.
+    rest_offset = rest - rest.mean()
+    channel_from_rest = (frequency_offset[:, None] - rest_offset).reshape(frequency_grid.shape + (rest.size,))
     incident_shape = (frequency.size,) + (1,) * (scene.hydrogen_m3.ndim - 1) + (4,)
 
     def predict(parameters, *, dispersion=True, select=(1, 1), dense=False):
@@ -89,18 +92,20 @@ def _observations(catalog, scene, frequency):
             )
             for line in lines
         ], axis=-1) * jnp.asarray(select)
-        center, sigma = gaussian_doppler_parameters(
+        doppler_offset, sigma = gaussian_doppler_offsets(
             rest, toward[..., None], temperature[..., None], catalog.mass_kg, jnp.asarray(micro)[..., None],
         )
+        detuning = channel_from_rest - doppler_offset
         incident = _boundary(frequency, 0.36 + parameters[6], jnp).reshape(incident_shape)
-        arguments = (frequency_grid, center, sigma, strength, field, shifts, weights, temperature)
+        arguments = (frequency_grid, None, sigma, strength, field, shifts, weights, temperature)
         if dense:
             matrix, emissivity = zeeman_pattern_coefficients(
-                *arguments, damping_hz=damping, dispersion=dispersion,
+                *arguments, damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
             )
             return _formal_solve_rays(matrix, emissivity, scene.length_m, incident)
         return render_zeeman_pattern(
             *arguments, scene.length_m, damping_hz=damping, stokes_in=incident, dispersion=dispersion,
+            detuning_hz=detuning,
         )
 
     def reference(parameters, *, dispersion=True, select=(1, 1)):
@@ -129,20 +134,19 @@ def _observations(catalog, scene, frequency):
 
 
 def _physical_scenes(rest, crop):
-    midpoint = rest.mean()
+    rest_offset = rest - rest.mean()
     # A receding warm rear layer in transition 15 overlaps an approaching
     # cool foreground in transition 14. The extra 55 m/s offsets their peaks.
-    speed = LIGHT_SPEED * (midpoint / rest[::-1] - 1)
+    speed = -LIGHT_SPEED * rest_offset[::-1] / rest[::-1]
     speed[1] += 55.0
     overlap = Scene(
         np.array([2e10, 6e10]), np.array([22.0, 12.0]), speed,
         1e-10 * np.array([[130.0, 85.0, 150.0], [-105.0, 155.0, -120.0]]),
         np.array([90.0, 100.0]), np.array([0.12, 0.07]) * PARSEC,
     )
-    centers = np.sort(np.array([rest[0] * (1 + speed[0] / LIGHT_SPEED), midpoint,
-                                rest[1] * (1 + speed[1] / LIGHT_SPEED)]))
+    center_offsets = np.sort(np.append(rest_offset + rest * (speed / LIGHT_SPEED), 0.0))
     windows = np.linspace(-0.64e6, 0.64e6, 129)
-    blended_frequency = (centers[:, None] + windows).ravel()
+    blended_offset = (center_offsets[:, None] + windows).ravel()
 
     mass_density, magnetic, velocity = load_crop(crop)
     indices = (slice(None, None, RAY_STRIDE),) * 2
@@ -152,8 +156,8 @@ def _physical_scenes(rest, crop):
         density / (2.8 * HYDROGEN_MASS), np.broadcast_to(18 - 7 * depth, density.shape),
         velocity[indices][..., 2], magnetic[indices] * np.sqrt(CATS_DENSITY_SCALE), 85.0, CELL_LENGTH,
     )
-    cats_frequency = (rest[:, None] + windows).ravel()
-    return overlap, blended_frequency, cats, cats_frequency
+    cats_offset = (rest_offset[:, None] + windows).ravel()
+    return overlap, blended_offset, cats, cats_offset
 
 
 def _error(actual, reference, contrast):
@@ -207,9 +211,11 @@ def _performance(predict, objective):
 def benchmark(crop, gas, zeeman, output_dir, plot):
     catalog = load_anomalous_catalog(gas, zeeman, transition_ids=(14, 15))
     rest = np.array([line.frequency_hz for line in catalog.transitions])
-    overlap, frequencies, cats, cats_frequencies = _physical_scenes(rest, crop)
-    predict, reference = _observations(catalog, overlap, frequencies)
-    cats_predict, cats_reference = _observations(catalog, cats, cats_frequencies)
+    overlap, frequency_offsets, cats, cats_frequency_offsets = _physical_scenes(rest, crop)
+    frequencies = rest.mean() + frequency_offsets
+    cats_frequencies = rest.mean() + cats_frequency_offsets
+    predict, reference = _observations(catalog, overlap, frequencies, frequency_offsets)
+    cats_predict, cats_reference = _observations(catalog, cats, cats_frequencies, cats_frequency_offsets)
     incident = _boundary(frequencies, 0.36, np)
     cats_incident = _boundary(cats_frequencies, 0.36, np)[:, None, None, :]
     physical_scale = _planck_numpy(rest.mean(), 12.0) * np.array([1.0, 0.12, 0.12, 0.001])
@@ -228,7 +234,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot):
     no_dispersion_reference, _ = reference(ZERO, dispersion=False)
     line1 = np.asarray(jax.jit(lambda p: predict(p, select=(1, 0)))(ZERO))
     line2 = np.asarray(jax.jit(lambda p: predict(p, select=(0, 1)))(ZERO))
-    overlap_mask = np.abs(frequencies - rest.mean()) < 0.35e6
+    overlap_mask = np.abs(frequency_offsets) < 0.35e6
     contrast = nominal - incident
     overlap_error = _error(nominal, expected, expected - incident)
     no_dispersion_error = _error(no_dispersion, no_dispersion_reference, no_dispersion_reference - incident)
@@ -252,7 +258,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot):
     ad_error = abs(ad - finite_difference) / abs(finite_difference)
 
     magnetic_predict, magnetic_reference = _observations(
-        catalog, overlap._replace(field_t=np.zeros_like(overlap.field_t)), frequencies,
+        catalog, overlap._replace(field_t=np.zeros_like(overlap.field_t)), frequencies, frequency_offsets,
     )
     axis = np.zeros_like(ZERO)
     axis[-1] = 1
@@ -333,7 +339,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot):
         },
     }
     output_dir.mkdir(parents=True, exist_ok=True)
-    velocity = (frequencies / rest.mean() - 1) * (LIGHT_SPEED / 1000)
+    velocity = (frequency_offsets / rest.mean()) * (LIGHT_SPEED / 1000)
     np.savez_compressed(
         output_dir / "anomalous_cn_data.npz", frequency_hz=frequencies, velocity_toward_observer_kms=velocity,
         stokes_si=nominal, reference_stokes_si=expected, no_dispersion_stokes_si=no_dispersion,

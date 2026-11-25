@@ -6,7 +6,7 @@ import numpy as np
 
 from cats import BOLTZMANN_CONSTANT, HYDROGEN_MASS, LIGHT_SPEED, PLANCK_CONSTANT
 from jaxpolrt import (
-    gaussian_doppler_parameters,
+    gaussian_doppler_offsets,
     lte_line_integrated_extinction,
     planck_nu,
     render_thermal_dust,
@@ -42,6 +42,7 @@ def render_polarized_view(
     oh_frequencies_hz,
     parameters,
     *,
+    oh_frequency_offsets_hz=None,
     micro_sigma_m_s=MICRO_SIGMA_M_S,
     oh_channel_batch_size=OH_CHANNEL_BATCH_SIZE,
 ):
@@ -50,6 +51,9 @@ def render_polarized_view(
     Inputs have right-handed camera axes, with the last spatial axis
     traversed from the incident boundary to the observer. Velocity and
     magnetic field components are expressed in that same basis.
+    Build OH channel offsets directly from the velocity grid when
+    possible. The absolute channel frequencies are used for Planck
+    radiance.
     Keep the OH frequency block size static when tracing.
     """
     density = density_kg_m3 * jnp.exp(parameters[0])
@@ -69,25 +73,34 @@ def render_polarized_view(
         n_oh, gas_temperature, oh_energies_k, oh_weights, oh_line.upper, oh_line.lower,
         oh_line.frequency_hz, oh_line.einstein_a_s,
     )
-    center, sigma = gaussian_doppler_parameters(
+    center_offset, sigma = gaussian_doppler_offsets(
         oh_line.frequency_hz, velocity_xyz[..., 2] + 100.0 * parameters[5],
         gas_temperature, oh_mass_kg, micro_sigma_m_s * jnp.exp(parameters[4]),
     )
     coefficient = -(BOHR_MAGNETON / PLANCK_CONSTANT) * oh_line.lande
+    if oh_frequency_offsets_hz is None:
+        if isinstance(oh_frequencies_hz, np.ndarray):
+            oh_frequency_offsets_hz = np.asarray(oh_frequencies_hz, dtype=np.float64) - oh_line.frequency_hz
+        else:
+            oh_frequency_offsets_hz = jnp.asarray(oh_frequencies_hz) - oh_line.frequency_hz
     oh_frequencies_hz = jnp.asarray(oh_frequencies_hz)
+    oh_frequency_offsets_hz = jnp.asarray(oh_frequency_offsets_hz)
     background_i = planck_nu(oh_frequencies_hz, OH_BACKGROUND_K)
     zeros = jnp.zeros_like(background_i)
     boundary = jnp.stack((background_i, zeros, zeros, zeros), axis=-1)
 
     def render_channel(inputs):
-        frequency, incident = inputs
+        frequency, channel_offset, incident = inputs
         return render_zeeman_triplet(
-            frequency, center, sigma, strength, field, coefficient,
+            frequency, None, sigma, strength, field, coefficient,
             gas_temperature, cell_length_m, stokes_in=incident,
+            detuning_hz=channel_offset - center_offset,
         ) - incident
 
     oh = lax.map(
-        checkpoint(render_channel), (oh_frequencies_hz, boundary), batch_size=oh_channel_batch_size,
+        checkpoint(render_channel),
+        (oh_frequencies_hz, oh_frequency_offsets_hz, boundary),
+        batch_size=oh_channel_batch_size,
     )
     return dust, oh
 

@@ -129,26 +129,34 @@ def dust_benchmark(density, field, executable, workdir):
     }
 
 
-def line_frequency_grid(velocity_los):
+def line_offset_grid(velocity_los):
+    """Return channel and Doppler-centre offsets from the common rest frequency."""
     # Light propagates toward the observer along +z, so positive vz is approaching.
-    center = LINE_REST_FREQUENCY * (1.0 + velocity_los / LIGHT_SPEED)
-    channels = np.linspace(center.min() - 5 * LINE_WIDTH, center.max() + 5 * LINE_WIDTH, 97)
-    return channels, center
+    center_offsets = (LINE_REST_FREQUENCY / LIGHT_SPEED) * np.asarray(velocity_los, dtype=np.float64)
+    channel_offsets = np.linspace(center_offsets.min() - 5 * LINE_WIDTH, center_offsets.max() + 5 * LINE_WIDTH, 97)
+    return channel_offsets, center_offsets
 
 
-def weak_zeeman_cube(channels, center, density, field_toward):
+def line_frequency_grid(velocity_los):
+    """Return the absolute frequency grid for metadata and external references."""
+    channel_offsets, center_offsets = line_offset_grid(velocity_los)
+    return LINE_REST_FREQUENCY + channel_offsets, LINE_REST_FREQUENCY + center_offsets
+
+
+def weak_zeeman_cube(channel_offsets, center_offsets, density, field_toward):
     emissivity = weak_zeeman_emissivity(
-        channels[:, None, None, None], center, LINE_WIDTH,
+        None, None, LINE_WIDTH,
         density * LINE_PER_MASS, -field_toward, -ZEEMAN_COEFFICIENT,
+        detuning_hz=channel_offsets[:, None, None, None] - center_offsets,
     )
     return integrate_optically_thin(emissivity, CELL_LENGTH)
 
 
-def finite_split_zeeman_cube(channels, center, density, b_los):
+def finite_split_zeeman_cube(channel_offsets, center_offsets, density, b_los):
     """Independent NumPy integration of equal-strength circular modes."""
     # The R-L convention gives +C_Z B_los dI/dnu in the small-shift limit.
     shift = ZEEMAN_COEFFICIENT * b_los
-    offset = channels[:, None, None, None] - center
+    offset = channel_offsets[:, None, None, None] - center_offsets
     normalization = 0.5 * CELL_LENGTH * density * LINE_PER_MASS / (np.sqrt(2 * np.pi) * LINE_WIDTH)
     right = (normalization * np.exp(-0.5 * ((offset + shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
     left = (normalization * np.exp(-0.5 * ((offset - shift) / LINE_WIDTH) ** 2)).sum(axis=-1)
@@ -157,15 +165,15 @@ def finite_split_zeeman_cube(channels, center, density, b_los):
 
 
 def zeeman_benchmark(density, field, velocity):
-    channels, center = line_frequency_grid(velocity[..., 2])
+    channel_offsets, center_offsets = line_offset_grid(velocity[..., 2])
     b_los = field[..., 2]
 
     @jax.jit
     def spectrum(field_scale):
-        return weak_zeeman_cube(channels, center, density, field_scale * b_los)
+        return weak_zeeman_cube(channel_offsets, center_offsets, density, field_scale * b_los)
 
     weak = np.asarray(spectrum(1.0))
-    exact = finite_split_zeeman_cube(channels, center, density, b_los)
+    exact = finite_split_zeeman_cube(channel_offsets, center_offsets, density, b_los)
 
     peak_channel = np.unravel_index(np.argmax(np.abs(weak[..., 3])), weak[..., 3].shape)
     peak_v = weak[peak_channel + (3,)]
@@ -179,7 +187,7 @@ def zeeman_benchmark(density, field, velocity):
     step = 1e-4
     difference = float((response(1.0 + step) - response(1.0 - step)) / (2 * step))
     return {
-        "channels": len(channels),
+        "channels": len(channel_offsets),
         "max_shift_over_sigma": float(np.max(np.abs(ZEEMAN_COEFFICIENT * b_los)) / LINE_WIDTH),
         "weak_vs_finite_split_numpy": relative_errors(weak, exact, (("I", 0), ("V", 3))),
         "los_field_gradient_abs_error": abs(gradient - difference),
