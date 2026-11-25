@@ -52,7 +52,7 @@ j_I = j_\mathrm{line}\,\phi(\nu), \qquad
 j_V = C_Z B_\mathrm{LOS}\,\frac{\partial j_I}{\partial \nu}.
 $$
 
-Here $j_Q=j_U=0$ and positive $B_\mathrm{LOS}$ points away from the observer, as does positive $v_\mathrm{receding}$. For a camera on the world $+z$ side, $B_\mathrm{LOS}=-B_z$ and $v_\mathrm{receding}=-v_z$. Supply the signed coefficient $C_Z$ for that convention and compute $\nu_c=\nu_0(1-v_\mathrm{receding}/c)$ for nonrelativistic velocities.
+Here $j_Q=j_U=0$ and positive $B_\mathrm{LOS}$ points away from the observer, as does positive $v_\mathrm{receding}$. With `observation.los_axis="+z"`, depth increases along the world $+z$ axis and $B_\mathrm{LOS}=B_z$, $v_\mathrm{receding}=v_z$. Supply the signed coefficient $C_Z$ for that convention and compute $\nu_c=\nu_0(1-v_\mathrm{receding}/c)$ for nonrelativistic velocities. [Observer convention](docs/forward.md#observer-convention)
 
 Use the weak-splitting model when $|C_Z B_\mathrm{LOS}|\ll \sigma_\nu$. The first-order $j_V/j_I$ grows in the far wings despite the Gaussian suppression, so the approximation is most meaningful across the part of the line with appreciable signal. Apply the same optically thin integration along depth to map emissivity shaped `(n_freq, nx, ny, nz, 4)` to intensity shaped `(n_freq, nx, ny, 4)`.
 

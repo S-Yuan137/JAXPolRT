@@ -9,7 +9,7 @@ jaxpolrt forward --help
 
 ## Run the CoreFinder example
 
-The example renders thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. It uses the CoreFinder snapshot at revision `e28ef77c03b624b548e5e9427e202e055755042a`. The fixture includes a $135\times189\times90$ grid, a cell size of 0.005 pc, density in solar masses per cubic parsec, and Cartesian velocity in pc/Myr. The loader converts these to SI. The file lacks temperature and magnetic-field conversion metadata. The example explicitly prescribes 15 K for dust, 12 K for gas and a demonstration scale of $10^{-10}$ T per stored magnetic-field unit. Dust opacities, alignment and the OH abundance are model choices in the text file. Use the actual magnetic unit and appropriate physical parameters for scientific estimates from your own simulation. [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder fixture](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
+The example renders thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. It uses the CoreFinder snapshot at revision `e28ef77c03b624b548e5e9427e202e055755042a`. The fixture includes a $135\times189\times90$ grid, a cell size of 0.005 pc, density in solar masses per cubic parsec, and Cartesian velocity in pc/Myr. The loader converts these to SI. The example supplies the simulation gas temperature of 10 K and the magnetic calibration of 14.4 μG per 5.044982 code units, which gives $2.854321383108998\times10^{-10}$ T per code unit. The simulation has no dust physics, so the example uses an estimated uniform dust temperature of 12 K. Dust opacities, alignment and the OH abundance are model choices in the text file. [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder fixture](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
 
 ```sh
 curl -fL -o /tmp/core_snap042id001.pickle \
@@ -21,7 +21,7 @@ jaxpolrt forward --config examples/corefinder_forward.toml \
   --set 'run.output="/tmp/core_forward.npz"'
 ```
 
-Relative paths are resolved from the TOML file's directory. Repeat `--set section.key=value` to override any setting and use TOML literals for the values. For example, `--set 'observation.view="-x"'` changes the view, and `--set 'observation.line_channels=33'` changes the spectral sampling. With command-line settings alone, paths are relative to the current directory. Add `--print-config` to inspect the resolved configuration before running.
+Relative paths are resolved from the TOML file's directory. Repeat `--set section.key=value` to override any setting and use TOML literals for the values. For example, `--set 'observation.los_axis="-x"'` directs the line of sight along the grid's negative x axis, and `--set 'observation.line_channels=33'` changes the spectral sampling. With command-line settings alone, paths are relative to the current directory. Add `--print-config` to inspect the resolved configuration before running.
 
 The default uses the entire stored cuboid. Set `input.core_mask_only=true` to use the stored threshold mask, with zero density outside the selected region. If a file contains several masks, use `input.core_mask_threshold` to select one. The example fixture has one mask at threshold `-2`. The CoreFinder reader uses a restricted decoder for the stored CoreCube state and numeric NumPy data. [CoreFinder reader](../jaxpolrt/corefinder.py)
 
@@ -32,7 +32,7 @@ The default uses the entire stored cuboid. Set `input.core_mask_only=true` to us
 | `[input]` | Choose `arrays` in Python or `npz` or `corefinder` for a file path. Specify `cell_size_m` if the data omit it or to override the geometry. Unit conversion factors and mask settings apply to CoreFinder inputs. |
 | `[dust]` | Set `temperature_k`, scalar or per-band `kappa_i_m2_kg` and `kappa_p_m2_kg`, `alignment`, and the incident blackbody `background_temperature_k`. The dust opacities are per unit mass of the supplied material density. |
 | `[zeeman]` | Set `temperature_k`, `rest_frequency_hz`, signed `coefficient_hz_per_t`, and the incident blackbody temperature. Supply either a total Gaussian velocity width `sigma_velocity_m_s` or `micro_sigma_m_s` and `molecular_mass_kg` for thermal plus microturbulent broadening. For prescribed opacity use `integrated_extinction_hz_m2_kg`. For LTE opacity supply `abundance_per_h2`, `einstein_a_s`, `level_energies_k`, `level_weights`, and zero-based `upper_level` and `lower_level`. The abundance conversion uses 2.8 hydrogen masses of gas per H₂ molecule. |
-| `[observation]` | Use `view` from `+x`, `-x`, `+y`, `-y`, `+z`, or `-z`. Set `dust_frequencies_hz` for dust. The line uses an inclusive velocity grid from `line_velocity_min_m_s` through `line_velocity_max_m_s`, with `line_channels` points. |
+| `[observation]` | Set `los_axis` to `+x`, `-x`, `+y`, `-y`, `+z`, or `-z` in the direction from the observer into the cloud. Set `dust_frequencies_hz` for dust. The line uses an inclusive velocity grid from `line_velocity_min_m_s` through `line_velocity_max_m_s`, with `line_channels` points. |
 | `[run]` | Set `precision`, `channel_batch_size`, the NPZ `output` path for CLI runs, and `overwrite` to permit replacement of a previous output. Use `float64` for closely spaced radio channels. |
 
 Each physics section enables its corresponding product. Omit the section or set the top-level key to false to disable that product. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
@@ -44,6 +44,7 @@ jaxpolrt forward \
   --set 'input.cell_size_m=1e14' \
   --set 'dust.temperature_k=15.0' \
   --set 'dust.kappa_i_m2_kg=0.01' \
+  --set 'observation.los_axis="+z"' \
   --set 'observation.dust_frequencies_hz=[3.526970094e11]' \
   --set 'run.output="my_dust.npz"'
 ```
@@ -71,7 +72,7 @@ from jaxpolrt import config_from_mapping, render_forward
 jax.config.update("jax_enable_x64", True)
 config = config_from_mapping({
     "dust": {"temperature_k": 15.0, "kappa_i_m2_kg": 0.01, "kappa_p_m2_kg": 0.001},
-    "observation": {"view": "+z", "dust_frequencies_hz": [3.526970094e11]},
+    "observation": {"los_axis": "+z", "dust_frequencies_hz": [3.526970094e11]},
 })
 fields = {
     "density": jnp.full((2, 3, 4), 1e-16),
@@ -84,9 +85,13 @@ print(images["dust_iquv"].shape)
 
 ## Observer convention
 
-The view is the world direction **toward the observer**. Both the public line-of-sight velocity $v_\mathrm{los}$ and the Zeeman field $B_\mathrm{los}$ are **positive away from the observer** and negative toward the observer. They are the negatives of the velocity and magnetic field projected along the view direction. A `+z` camera gives $v_\mathrm{los}=-v_z$ and $B_\mathrm{los}=-B_z$. The radio convention is $\nu=\nu_0(1-v_\mathrm{los}/c)$, so positive velocity is redshifted. The configured Zeeman coefficient $C_Z$ uses the same magnetic polarity, with $V \simeq C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu$ in the optically thin, weak-splitting limit.
+The line-of-sight direction $\hat{\mathbf n}$ points from the observer into the cloud. Think of Earth at depth zero, with the near surface followed by the far surface at increasing depth. The parallel-ray calculation only needs that direction. The CoreFinder grid retains its local spatial origin, and photons travel from the far side to the observer in the direction $-\hat{\mathbf n}$.
 
-The sky plane axes for `+x`, `+y` and `+z` are $(y,z)$, $(z,x)$ and $(x,y)$, respectively. For a negative view, the corresponding first sky axis is reversed to keep the camera right-handed. Positive Q is along the first sky axis and positive U is at +45° toward the second. The renderer traverses cells from the far boundary toward the observer.
+The projections $v_\mathrm{los}=\mathbf v\cdot\hat{\mathbf n}$ and $B_\mathrm{los}=\mathbf B\cdot\hat{\mathbf n}$ are **positive away from the observer** and negative toward the observer. With `observation.los_axis="+z"` as in the CoreFinder example, $v_\mathrm{los}=v_z$ and $B_\mathrm{los}=B_z$ in simulation coordinates. The radio convention is $\nu=\nu_0(1-v_\mathrm{los}/c)$, so a positive velocity is redshifted. The magnetic polarity follows the projected-field convention of Crutcher et al. (2010, §1). The configured Zeeman coefficient $C_Z$ also depends on the adopted Stokes V convention, with $V \simeq C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu$ in the optically thin, weak-splitting limit. [Crutcher et al. (2010)](https://doi.org/10.1088/0004-637X/725/1/466)
+
+The renderer uses a right-handed photon basis whose camera z axis points toward the observer. For `los_axis="+z"`, the camera axes in simulation coordinates are $(-x,+y,-z)$. Positive Q is along the first sky axis and positive U is at +45° toward the second. The output records the full basis as `camera_axes_in_world`.
+
+The legacy `observation.view` key identifies the side of the grid where the observer sits. For example, legacy `view="-z"` is equivalent to `los_axis="+z"`. Supply `los_axis` for new configurations. Omitting both keys selects the legacy `+z` observer side.
 
 ## Read the outputs
 
@@ -109,11 +114,11 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
     velocity = product["line_velocity_receding_m_s"]
     stokes = product["zeeman_iquv"]
     contrast = stokes - product["zeeman_boundary_iquv"][:, None, None, :]
-    print(metadata["positive_los"], contrast.shape)
+    print(metadata["los_axis"], metadata["observer_side"], contrast.shape)
 ```
 
-The metadata records the schema version, array axes and units, viewing and Stokes conventions, the resolved configuration, and a checksum for the file input.
+The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. `los_axis` points into the cloud. `observer_side` points toward the observer. `camera_axes_in_world` gives the photon basis, and `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
 
 ## CoreFinder validation
 
-The full fixture produced dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with shape `(49, 135, 189, 4)` on JAX 0.12.1 FP64 CPU. On 16 sampled rays using all 90 cells in depth, independently integrated dust and OH spectra agreed with the emitted arrays to $1.62\times10^{-13}$ and $6.06\times10^{-13}$ respectively, normalized by each nonzero Stokes peak. A separate two-layer analytic test uses both opposite views to check propagation order, the velocity sign and the signed circular components.
+The full fixture yields dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with shape `(49, 135, 189, 4)`. Independent transfer on 16 sampled rays through all 90 depth cells gives maximum differences of $4.20\times10^{-13}$ in dust and $7.02\times10^{-14}$ in OH, normalized by the peak of each nonzero Stokes component. A separate two-layer analytic test uses both opposite views to check propagation order, the velocity sign and the signed circular components.

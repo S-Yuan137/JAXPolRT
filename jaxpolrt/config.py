@@ -11,7 +11,12 @@ import tomllib
 
 _SCHEMA_VERSION = 1
 _OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
+_OBSERVER_AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
 ScalarOrVector = float | tuple[float, ...]
+
+
+def _opposite_axis(axis: str) -> str:
+    return ("-" if axis[0] == "+" else "+") + axis[1]
 
 
 @dataclass(frozen=True)
@@ -66,13 +71,18 @@ class ZeemanConfig:
 
 @dataclass(frozen=True)
 class ObservationConfig:
-    """Camera direction and spectral sampling with positive receding velocities."""
+    """Resolved observer side and positive-receding spectral sampling."""
 
     view: str = "+z"
     dust_frequencies_hz: tuple[float, ...] | None = None
     line_velocity_min_m_s: float | None = None
     line_velocity_max_m_s: float | None = None
     line_channels: int | None = None
+
+    @property
+    def los_axis(self) -> str:
+        """World direction of increasing depth from the observer into the cloud."""
+        return _opposite_axis(self.view)
 
 
 @dataclass(frozen=True)
@@ -103,9 +113,9 @@ def _table(value, name):
     return dict(value)
 
 
-def _section(mapping, name, kind):
+def _section(mapping, name, kind, *, extra_keys=()):
     values = _table(mapping.get(name, {}), name)
-    unknown = set(values) - kind.__dataclass_fields__.keys()
+    unknown = set(values).difference(kind.__dataclass_fields__, extra_keys)
     if unknown:
         raise ValueError(f"unknown configuration key {name}.{min(unknown)}")
     return values
@@ -278,7 +288,14 @@ def _zeeman_config(values):
 
 
 def _observation_config(values, dust, zeeman):
-    view = _choice(values.get("view", "+z"), "observation.view", ("+x", "-x", "+y", "-y", "+z", "-z"))
+    los_axis, legacy_view = values.get("los_axis"), values.get("view")
+    if los_axis is not None and legacy_view is not None:
+        raise ValueError("choose observation.los_axis or legacy observation.view")
+    if los_axis is None:
+        # Existing configs expressed the side on which the observer sits.
+        view = _choice("+z" if legacy_view is None else legacy_view, "observation.view", _OBSERVER_AXES)
+    else:
+        view = _opposite_axis(_choice(los_axis, "observation.los_axis", _OBSERVER_AXES))
     dust_frequencies = values.get("dust_frequencies_hz")
     if dust:
         dust_frequencies = _vector(
@@ -316,7 +333,7 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     has_zeeman = line_setting is not None and line_setting is not False
     if not (has_dust or has_zeeman):
         raise ValueError("a dust or zeeman section is required")
-    observation_values = _section(mapping, "observation", ObservationConfig)
+    observation_values = _section(mapping, "observation", ObservationConfig, extra_keys=("los_axis",))
     if dust_setting is False:
         observation_values.pop("dust_frequencies_hz", None)
     if line_setting is False:
@@ -384,4 +401,7 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             return str(value)
         return value
 
-    return json_value(asdict(config))
+    result = json_value(asdict(config))
+    result["observation"].pop("view")
+    result["observation"]["los_axis"] = config.observation.los_axis
+    return result

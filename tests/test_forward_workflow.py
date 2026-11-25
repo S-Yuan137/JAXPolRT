@@ -5,7 +5,7 @@ import json
 import jax
 import numpy as np
 
-from jaxpolrt import config_from_mapping, observer_projection, render_forward
+from jaxpolrt import config_from_mapping, config_to_mapping, observer_projection, render_forward
 from jaxpolrt.workflow import main
 
 
@@ -20,7 +20,7 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
     temperature = np.array([[[11.0, 23.0]]])
     velocity = np.array([[[[0., 0., -220.], [0., 0., 135.]]]])
     field = np.array([[[[0., 0., -2.4e-8], [0., 0., 1.1e-8]]]])
-    for sign, view in ((1, "+z"), (-1, "-z")):
+    for sign, los_axis in ((1, "+z"), (-1, "-z")):
         config = config_from_mapping({
             "input": {"cell_size_m": length},
             "zeeman": {
@@ -28,29 +28,35 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
                 "sigma_velocity_m_s": sigma_v, "integrated_extinction_hz_m2_kg": opacity,
             },
             "observation": {
-                "view": view, "line_velocity_min_m_s": -650.0,
+                "los_axis": los_axis, "line_velocity_min_m_s": -650.0,
                 "line_velocity_max_m_s": 650.0, "line_channels": 65,
             },
             "run": {"channel_batch_size": 3},
         })
+        resolved = config_to_mapping(config)
+        assert resolved["observation"]["los_axis"] == los_axis
+        legacy = resolved["observation"].copy()
+        legacy["view"] = "-z" if legacy.pop("los_axis") == "+z" else "+z"
+        assert config_from_mapping({**resolved, "observation": legacy}) == config
+        assert config_from_mapping(resolved) == config
         products = jax.jit(lambda arrays: render_forward(config, arrays))({
             "density": density, "gas_temperature_k": temperature,
             "velocity": velocity, "magnetic_field": field,
         })
         frequency = np.asarray(products["line_frequency_hz"])
         np.testing.assert_allclose(frequency, rest * (1 - np.linspace(-650, 650, 65) / _C), rtol=2e-16)
-        np.testing.assert_array_equal(observer_projection(velocity, view), -sign * velocity[..., 2])
-        np.testing.assert_array_equal(observer_projection(field, view), -sign * field[..., 2])
+        np.testing.assert_array_equal(observer_projection(velocity, los_axis=los_axis), sign * velocity[..., 2])
+        np.testing.assert_array_equal(observer_projection(field, los_axis=los_axis), sign * field[..., 2])
 
         def planck(t):
             return 2 * _H * frequency**3 / (_C**2 * np.expm1(_H * frequency / (_K * t)))
 
         modes = np.stack((planck(2.725), planck(2.725)))
         width = rest * sigma_v / _C
-        order = range(2) if sign > 0 else reversed(range(2))
+        order = reversed(range(2)) if sign > 0 else range(2)
         for index in order:
-            center = rest * (1 + sign * velocity[0, 0, index, 2] / _C)
-            receding_field = -sign * field[0, 0, index, 2]
+            center = rest * (1 - sign * velocity[0, 0, index, 2] / _C)
+            receding_field = sign * field[0, 0, index, 2]
             centers = center + np.array([-1, 1]) * coefficient * receding_field
             profile = np.exp(-0.5 * ((frequency[None, :] - centers[:, None]) / width)**2)
             tau = opacity * density[0, 0, index] * length * profile / (np.sqrt(2 * np.pi) * width)
@@ -77,10 +83,12 @@ dust_frequencies_hz = [350e9]
 [run]
 output = "image.npz"
 """, encoding="utf-8")
-    main(["forward", "--config", str(config), "--set", 'observation.view="-y"'])
+    main(["forward", "--config", str(config), "--set", 'observation.los_axis="+y"'])
     with np.load(tmp_path / "image.npz", allow_pickle=False) as product:
         metadata = json.loads(product["metadata_json"].item())
         assert metadata["schema_version"] == 1 and metadata["positive_los"] == "away_from_observer"
+        assert metadata["los_axis"] == "+y" and metadata["observer_side"] == "-y"
+        assert metadata["config"]["observation"]["los_axis"] == "+y"
         assert metadata["camera_axes_in_world"] == ["-z", "+x", "-y"]
         assert metadata["config"]["input"]["path"] == str(tmp_path / "model.npz")
         assert metadata["products"]["dust_iquv"]["axes"] == ["frequency", "x", "y", "stokes"]

@@ -90,6 +90,8 @@ def _metadata(config, arrays, input_digest):
         "schema_version": 1,
         "config": config_to_mapping(config),
         "view": config.observation.view,
+        "observer_side": config.observation.view,
+        "los_axis": config.observation.los_axis,
         "camera_axes_in_world": observer_axes(config.observation.view),
         "stokes_order": ["I", "Q", "U", "V"],
         "positive_los": "away_from_observer",

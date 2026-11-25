@@ -9,6 +9,7 @@ from jax import Array, checkpoint, config as jax_config, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from .config import _OBSERVER_AXES, _opposite_axis
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust
 from .molecular import gaussian_doppler_parameters, lte_line_integrated_extinction
 from .zeeman import render_zeeman_triplet
@@ -21,28 +22,38 @@ _AXES = {"x": (1, 2, 0), "y": (2, 0, 1), "z": (0, 1, 2)}
 _MASS_PER_H2_KG = 2.8 * 1.6735575e-27
 
 
-def _view(view: str) -> tuple[tuple[int, int, int], int]:
-    if len(view) != 2 or view[0] not in "+-" or view[1] not in _AXES:
+def _view(view: str | None, los_axis: str | None = None) -> tuple[tuple[int, int, int], int]:
+    if (view is None) == (los_axis is None):
+        raise ValueError("choose los_axis or legacy view")
+    if los_axis is not None:
+        if los_axis not in _OBSERVER_AXES:
+            raise ValueError("los_axis must be one of +x, -x, +y, -y, +z or -z")
+        view = _opposite_axis(los_axis)
+    if view not in _OBSERVER_AXES:
         raise ValueError("view must be one of +x, -x, +y, -y, +z or -z")
     return _AXES[view[1]], 1 if view[0] == "+" else -1
 
 
-def observer_axes(view: str) -> tuple[str, str, str]:
-    """Return the signed world axes of camera x, y and z."""
-    axes, sign = _view(view)
+def observer_axes(view: str | None = None, *, los_axis: str | None = None) -> tuple[str, str, str]:
+    """Return the signed world axes of the right-handed photon basis.
+
+    The third basis vector points toward the observer. Supply los_axis
+    from the observer into the cloud or the legacy view on the opposite side.
+    """
+    axes, sign = _view(view, los_axis)
     direction = "+" if sign > 0 else "-"
     return direction + "xyz"[axes[0]], "+" + "xyz"[axes[1]], direction + "xyz"[axes[2]]
 
 
-def observer_projection(vector: ArrayLike, view: str) -> Array:
+def observer_projection(vector: ArrayLike, view: str | None = None, *, los_axis: str | None = None) -> Array:
     """Project XYZ vectors onto the receding-positive line of sight.
 
-    The observer lies on the selected side of the world grid. For example,
-    a +z observer sees positive world-z velocity or field as approaching,
-    so both return a negative line-of-sight projection. Input spatial
+    los_axis points from the observer into the cloud. With los_axis="+z",
+    positive world-z velocity or field has a positive projection. The
+    legacy positional view names the observer side instead. Input spatial
     axes are left in world order.
     """
-    axes, sign = _view(view)
+    axes, sign = _view(view, los_axis)
     vector = jnp.asarray(vector)
     if vector.shape[-1:] != (3,):
         raise ValueError("vector must have a final axis of three XYZ components")
@@ -190,10 +201,11 @@ def render_forward(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> di
     compatible with the supplied opacities. The molecular LTE abundance
     uses a gas mass of 2.8 hydrogen-atom masses per H2.
 
-    The camera is right handed with +z directed toward the observer, +Q
-    along camera +x and +U at 45 degrees from +x toward +y. Both projected
-    velocity and B_los are positive away from the observer. Line channels
-    use the radio velocity definition ν=ν₀(1−v_los/c). The configured
+    The configured los_axis points from the observer into the cloud.
+    Both projected velocity and B_los are positive along this depth axis.
+    The internal right-handed photon basis has +z directed toward the
+    observer, +Q along camera +x and +U at 45 degrees from +x toward +y.
+    Line channels use the radio definition ν=ν₀(1−v_los/c). The configured
     splitting coefficient is the signed C in the weak-limit relation
     V=C B_los dI/dν, using the receding-positive magnetic projection.
 
