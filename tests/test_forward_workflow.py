@@ -119,6 +119,66 @@ def test_narrow_channels_preserve_finite_depth_zeeman_spectrum_and_velocity_deri
         np.testing.assert_allclose(found / peak, exact / peak, atol=3e-6, rtol=0)
 
 
+def test_coupled_line_and_dust_preserve_circular_modes_down_to_weak_contrast():
+    rest, c_z, width, ds = 1.667359e9, 9.81e9, 85.0, 1e15
+    kappa_line, kappa_dust, bath = 1800.0, 1.2, 13.0
+    channel_velocity = np.linspace(-300.0, 300.0, 9)
+    config = config_from_mapping({
+        "input": {"cell_size_m": ds},
+        "dust": {},
+        "zeeman": {
+            "rest_frequency_hz": rest, "coefficient_hz_per_t": c_z, "sigma_velocity_m_s": width,
+            "integrated_extinction_hz_m2_kg": kappa_line, "dust_kappa_i_m2_kg": kappa_dust,
+            "background_temperature_k": bath,
+        },
+        "observation": {
+            "los_axis": "+z", "line_velocity_min_m_s": -300.0,
+            "line_velocity_max_m_s": 300.0, "line_channels": 9,
+        },
+    })
+    density = np.array([1e-15, 1.8e-15])
+    gas_t, dust_t = np.array([16.0, 8.0]), np.array([7.0, 20.0])
+    velocity, magnetic = np.array([-35.0, 110.0]), np.array([2.0e-9, -1.7e-9])
+    frequency = rest - (rest / _C) * channel_velocity
+    source_prefactor = 2 * _H * frequency**3 / _C**2
+
+    def blackbody(t):
+        return source_prefactor / np.expm1((_H / _K) * frequency / t)
+
+    @jax.jit
+    def render(scale):
+        return render_forward(config, {
+            "density": scale * density[None, None, :],
+            "gas_temperature_k": gas_t[None, None, :],
+            "dust_temperature_k": dust_t[None, None, :],
+            "velocity": np.zeros((1, 1, 2, 3)) + velocity[None, None, :, None] * np.array([0, 0, 1]),
+            "magnetic_field": np.zeros((1, 1, 2, 3)) + magnetic[None, None, :, None] * np.array([0, 0, 1]),
+        })
+
+    sigma = width * rest / _C
+    for scale in (1.0, 1e-18):
+        mode_contrast = np.zeros((2, frequency.size))
+        for index in (1, 0):
+            detuning = (rest / _C) * (velocity[index] - channel_velocity)
+            offset = (detuning + np.array([[1], [-1]]) * c_z * magnetic[index]) / sigma
+            column = density[index] * ds * scale
+            dust_tau = kappa_dust * column
+            line_tau = kappa_line * column * np.exp(-0.5 * offset**2) / (np.sqrt(2 * np.pi) * sigma)
+            tau = dust_tau + line_tau
+            source = (
+                dust_tau * (blackbody(dust_t[index]) - blackbody(bath))
+                + line_tau * (blackbody(gas_t[index]) - blackbody(bath))
+            )
+            mode_contrast = mode_contrast * np.exp(-tau) - source * np.expm1(-tau) / tau
+        expected = np.stack((mode_contrast.mean(axis=0), (mode_contrast[0] - mode_contrast[1]) / 2), axis=-1)
+        products = render(scale)
+        direct = np.asarray(products["zeeman_contrast_iquv"])[:, 0, 0, [0, 3]]
+        peak = np.max(np.abs(expected), axis=0)
+        np.testing.assert_allclose(direct / peak, expected / peak, atol=2e-13, rtol=0)
+        if scale < 1:
+            np.testing.assert_array_equal(products["zeeman_iquv"][:, 0, 0, 0], products["zeeman_boundary_iquv"][:, 0])
+
+
 def test_toml_and_cli_override_write_native_array_archive(tmp_path):
     np.savez(
         tmp_path / "model.npz", density=np.full((2, 3, 4), 2e-16),

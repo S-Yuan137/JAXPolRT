@@ -9,9 +9,10 @@ from jax import Array, checkpoint, lax
 import jax.numpy as jnp
 import numpy as np
 
-from .anomalous import render_zeeman_pattern
+from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
-from .dust import _BOLTZMANN_CONSTANT, planck_nu
+from .coupled import render_line_contrast, render_lte_contrast
+from .dust import _BOLTZMANN_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import downward_collision_rates, solve_escape_probability
 from .molecular import (
     lte_line_integrated_extinction,
@@ -19,7 +20,7 @@ from .molecular import (
     radio_frequency_offset,
     render_gaussian_line,
 )
-from .zeeman import render_zeeman_triplet
+from .zeeman import render_zeeman_triplet, zeeman_triplet_coefficients
 
 if TYPE_CHECKING:
     from .catalogs import AnomalousCatalog, LamdaCatalog
@@ -251,14 +252,51 @@ def _planck_boundary(frequency, temperature):
     return jnp.stack((intensity, zero, zero, zero), axis=-1)
 
 
-def _render_line_windows(line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch):
+def _scalar_contrast(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum):
+    if continuum is not None:
+        gaussian = jnp.exp(-0.5 * (detuning / sigma)**2) / (jnp.sqrt(2 * jnp.pi) * sigma)
+        extinction = gaussian * opacity
+        matrix = extinction[..., None, None] * jnp.eye(4, dtype=extinction.dtype)
+        if emission is None:
+            return render_lte_contrast(
+                matrix, nu, temperature, ds, incident,
+                continuum=continuum, background_temperature_k=background,
+            )
+        spontaneous = emission[..., None] * jnp.array([1, 0, 0, 0], dtype=emission.dtype)
+        source = gaussian[..., None] * (spontaneous - opacity[..., None] * incident)
+        return render_line_contrast(
+            matrix, source, nu, ds, incident, continuum=continuum, background_temperature_k=background,
+        )
+
+    if emission is None:
+        planck_contrast = (
+            planck_nu(nu, temperature) - incident[0] if background is None
+            else planck_nu_difference(nu, temperature, background)
+        )
+        source = opacity * planck_contrast
+    else:
+        source = emission - opacity * incident[0]
+    intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds)
+    if background is not None:
+        zero = jnp.zeros_like(intensity)
+        return jnp.stack((intensity, zero, zero, zero), axis=-1)
+    # Scalar extinction changes an incident polarized beam by (T - 1) P.
+    # Propagate that difference directly to retain the thin limit.
+    contrast_transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, -opacity, ds)
+    return jnp.concatenate((intensity[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1)
+
+
+def _render_line_windows(
+    line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+):
     catalog = prepared.catalog
     dtype = channel_velocity.dtype
     rest = jnp.asarray(catalog.rest_hz, dtype=dtype)
     offsets = radio_frequency_offset(rest[:, None], -channel_velocity)
     channels = rest[:, None] + offsets
     boundary = prepared.boundary
-    if boundary is None:
+    background = line.background_temperature_k if boundary is None else None
+    if background is not None:
         boundary = _planck_boundary(channels, line.background_temperature_k)
     images = []
     for i in range(rest.size):
@@ -271,14 +309,24 @@ def _render_line_windows(line, prepared, channel_velocity, velocity, field, ds, 
             def image(inputs):
                 nu, channel_v, incident = inputs
                 detuning = radio_frequency_offset(rest[i], velocity - channel_v)
+                arguments = (nu, None, sigma, opacity, field, coefficient, temperature)
+                if direct:
+                    matrix, _ = zeeman_triplet_coefficients(*arguments, detuning_hz=detuning)
+                    return render_lte_contrast(
+                        matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
+                        unpolarized_background=background is not None, dispersion=False,
+                    )
                 return render_zeeman_triplet(
-                    nu, None, sigma, opacity, field, coefficient, temperature, ds,
-                    stokes_in=incident, detuning_hz=detuning,
+                    *arguments, ds, stokes_in=incident, detuning_hz=detuning,
                 )
         else:
             def image(inputs):
                 nu, channel_v, incident = inputs
                 detuning = radio_frequency_offset(rest[i], velocity - channel_v)
+                if direct:
+                    return _scalar_contrast(
+                        nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum,
+                    )
                 source = opacity * planck_nu(nu, temperature) if emission is None else emission
                 intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
                 if prepared.boundary is None:
@@ -294,7 +342,9 @@ def _render_line_windows(line, prepared, channel_velocity, velocity, field, ds, 
     return jnp.stack(images), boundary, channels, offsets
 
 
-def _render_overlapping(line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch):
+def _render_overlapping(
+    line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+):
     catalog = prepared.catalog
     dtype = channel_velocity.dtype
     rest = jnp.asarray(catalog.rest_hz, dtype=dtype)
@@ -305,7 +355,8 @@ def _render_overlapping(line, prepared, channel_velocity, velocity, field, ds, o
     offsets = radio_frequency_offset(reference, -channel_velocity)
     channels = reference + offsets
     boundary = prepared.boundary
-    if boundary is None:
+    background = line.background_temperature_k if boundary is None else None
+    if background is not None:
         boundary = _planck_boundary(channels, line.background_temperature_k)
     sigma = radio_frequency_offset(rest, sigma_v[..., None])
     opacity = jnp.stack([orient(value) for value in prepared.extinction], axis=-1)
@@ -319,9 +370,18 @@ def _render_overlapping(line, prepared, channel_velocity, velocity, field, ds, o
             separation + radio_frequency_offset(separation, -channel_v)
             + radio_frequency_offset(rest, (velocity - channel_v)[..., None])
         )
+        arguments = (nu, None, sigma, opacity, field, shifts, weights, temperature)
+        dispersion = line.dispersion is not False
+        if direct:
+            matrix, _ = zeeman_pattern_coefficients(
+                *arguments, damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
+            )
+            return render_lte_contrast(
+                matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
+                unpolarized_background=background is not None, dispersion=dispersion,
+            )
         return render_zeeman_pattern(
-            nu, None, sigma, opacity, field, shifts, weights, temperature, ds,
-            damping_hz=damping, dispersion=line.dispersion is not False, stokes_in=incident, detuning_hz=detuning,
+            *arguments, ds, damping_hz=damping, dispersion=dispersion, stokes_in=incident, detuning_hz=detuning,
         )
 
     cube = lax.map(checkpoint(image), (channels, channel_velocity, boundary), batch_size=batch)
@@ -330,23 +390,36 @@ def _render_overlapping(line, prepared, channel_velocity, velocity, field, ds, o
 
 def render_cloud_line(
     line, prepared, channel_velocity, velocity, field, ds, *, orient, channel_batch_size, velocity_variance=None,
+    output_contrast=False, continuum=None,
 ):
-    """Render one axis camera. Input channel and gas velocities are receding-positive."""
+    """Render receding-positive windows on ordered camera rays.
+
+    When requested, propagate contrast relative to the incident spectrum.
+    The optional continuum gives camera density, dust temperature, grain
+    alignment, magnetic field and the two mass opacities at this window.
+    Its coefficients enter the same cell as the molecular line.
+    """
     temperature = orient(prepared.temperature)
     micro = orient(prepared.micro)
     variance = 0.0 if velocity_variance is None else velocity_variance
     mass = prepared.catalog.catalog.mass_kg
     sigma_v = jnp.sqrt((_BOLTZMANN_CONSTANT / mass) * temperature + micro**2 + variance)
     batch = min(channel_batch_size, channel_velocity.size)
+    direct = output_contrast or continuum is not None
     render = _render_overlapping if line.mode == "zeeman" else _render_line_windows
     cube, boundary, frequency, offsets = render(
-        line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch,
+        line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
     )
-    return {
-        "iquv": cube,
+    products = {
+        "iquv": cube if not direct else cube + boundary.reshape(
+            (*boundary.shape[:-1], *((1,) * (cube.ndim - boundary.ndim)), 4),
+        ),
         "boundary_iquv": boundary,
         "frequency_hz": frequency,
         "frequency_offset_hz": offsets,
         "velocity_receding_m_s": channel_velocity,
         "rest_frequency_hz": jnp.asarray(prepared.catalog.rest_hz, dtype=channel_velocity.dtype),
     }
+    if direct:
+        products["contrast_iquv"] = cube
+    return products

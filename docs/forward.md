@@ -36,7 +36,7 @@ The default uses the entire stored cuboid. Set `input.core_mask_only=true` to us
 | `[observation]` | Select a signed world axis with `los_axis`, an ordered list with `los_axes`, or an orthographic camera with `[observation.oblique]`. These directions point from the observer into the cloud. Supply `dust_frequencies_hz` for dust. The native velocity grid runs inclusively from `line_velocity_min_m_s` to `line_velocity_max_m_s` with `line_channels` points. Optional beam or receiver settings add observed products. |
 | `[run]` | Set `precision`, `channel_batch_size`, the NPZ `output` path for CLI runs, and `overwrite` to permit replacement of a previous output. The default is `float64`. |
 
-Each physics section enables its corresponding product. Omit the section or set the top-level key to false to disable that product. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
+Omit a physics section or set its top-level key to false to disable it. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
 
 ```sh
 jaxpolrt forward \
@@ -62,7 +62,7 @@ Each named model supplies `catalog` as a file path and `transitions` as a list o
 | `triplet` | POLARIS gas and `zeeman_catalog` splitting data for Gaussian triplets with equal upper and lower Landé factors, such as the OH main lines. Each transition has its own spectral window. |
 | `zeeman` | POLARIS gas and `zeeman_catalog` splitting data. Combine the selected LTE transitions in one window with the first selected rest frequency as its origin. The default includes magneto-optical dispersion and natural Lorentz damping. Use `dispersion = false` or `damping = "none"` to control these terms. |
 
-For scalar LAMDA models, use `levels` to retain a subset of the lowest catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. A named line group and the dust continuum are propagated separately. Only overlapping Zeeman transitions within the same `zeeman` group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
+For scalar LAMDA models, use `levels` to retain a subset of the lowest catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. Each line group has its own propagation calculation, with optional thermal dust at the line frequency. Overlapping transitions within a `zeeman` group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
 
 This command inspects the example with only OH enabled. The named `--set` overrides accept the same TOML literals as the rest of the workflow. Omit `--print-config` to render once the input and catalog paths point to your files.
 
@@ -76,6 +76,14 @@ jaxpolrt forward --config examples/multiline_forward.toml \
 ```
 
 Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
+
+### Line and dust transfer at the same frequencies
+
+Set `dust_kappa_i_m2_kg` and optionally signed `dust_kappa_p_m2_kg` in `[zeeman]` or a named `[lines.<name>]` to include co-spatial thermal dust in that window. The gas uses its configured excitation and temperature. The dust uses the temperature and alignment from `[dust]` and the corresponding fields. Each cell adds the two propagation matrices and emissivities before advancing the same Stokes vector. This includes mutual absorption of the emergent line and thermal continuum, and preserves ordered dichroism and magneto-optical terms.
+
+The window opacities are in m²/kg on the same density basis as the standalone dust model. They are constant across the group's selected transitions and channels. Use distinct named groups when widely separated windows need distinct values. The line group's incident boundary illuminates the combined ray. The dust section's `background_temperature_k` applies to standalone dust bands. For a line-only set of output frequencies with coupled dust, provide dust temperature and alignment and omit `observation.dust_frequencies_hz` and `dust.kappa_i_m2_kg`.
+
+Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero using the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. The beam and receiver use the resulting contrast where available. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
 
 ## Native array inputs
 
@@ -174,6 +182,7 @@ The Python result is a mapping of JAX arrays. CLI NPZ files store the same array
 | Output | Shape | Meaning |
 | --- | --- | --- |
 | `dust_iquv`, `zeeman_iquv` | `(nfreq, nx_camera, ny_camera, 4)` | Absolute emergent specific intensity in W m⁻² Hz⁻¹ sr⁻¹, ordered I, Q, U, V. |
+| `dust_contrast_iquv`, `zeeman_contrast_iquv` | `(nfreq, nx_camera, ny_camera, 4)` | Direct Stokes contrast relative to the incident boundary in the same units. |
 | `dust_frequency_hz`, `line_frequency_hz` | `(nfreq,)` | Frequencies in Hz for the corresponding product. |
 | `line_frequency_offset_hz` | `(nfreq,)` | Native channel offsets in Hz from `zeeman.rest_frequency_hz`. Use for spectral derivatives and channel averaging with edges referenced to the same frequency. |
 | `dust_boundary_iquv`, `zeeman_boundary_iquv` | `(nfreq, 4)` | Incident Stokes intensity in the same units. Subtract `boundary[:, None, None, :]` from the corresponding cube for contrast. |
@@ -197,7 +206,7 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
 
 The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. For axis-aligned cameras, `los_axis` points into the cloud and `observer_side` points toward the observer. For an oblique camera, `los_direction` is a normalized world vector and the rows of `camera_axes_in_world` give the numeric photon basis. `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
 
-Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Independent windows add a leading transition axis to the cube, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Vacuum cells have zero fractions, iterations and balance error, and are marked converged because they require no physical population solution. Check the convergence mask before interpreting that model's spectra.
+Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Direct contrast appears as `line_<name>_contrast_iquv`. Independent windows add a leading transition axis to the cube, contrast, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Vacuum cells have zero fractions, iterations and balance error, and are marked converged because they require no physical population solution. Check the convergence mask before interpreting that model's spectra.
 
 When there are several views, a key such as `view_pz__line_oh_iquv` denotes the `+z` depth direction and `view_mx__line_oh_iquv` denotes `-x`. A single view uses unprefixed keys. World-grid excitation is shared by the views and always has unprefixed keys. The `views` and `catalogs` metadata record the camera bases, model file paths and catalog checksums. Enabled observation products use `_beam_iquv` and `_receiver_iquv` suffixes. The receiver velocity edges are recorded as `receiver_velocity_edges_receding_m_s` with the same view prefix as the corresponding cube.
 

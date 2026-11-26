@@ -60,14 +60,14 @@ def _transport_arrays(K, j, ds, stokes_in):
     return tuple(value.astype(dtype) for value in arrays)
 
 
-def _propagate_cell(K, j, ds, stokes_in):
+def _propagate_cell(K, j, ds, stokes_in, *, max_squarings=16):
     source = j * ds
     # Emission enters linearly, and its units should not set the scaling
     # budget for the matrix exponential. Restore the scale after propagation.
     scale = lax.stop_gradient(jnp.maximum(1, jnp.max(jnp.abs(source))))
     top = jnp.concatenate((-K * ds, (source / scale)[:, None]), axis=1)
     generator = jnp.concatenate((top, jnp.zeros((1, 5), dtype=top.dtype)), axis=0)
-    transfer = expm(generator)
+    transfer = expm(generator, max_squarings=max_squarings)
     return transfer[:4, :4] @ stokes_in + transfer[:4, 4] * scale
 
 
@@ -115,11 +115,15 @@ def formal_solve(
         j = jnp.where(valid_mask[:, None], j, 0)
         ds = jnp.where(valid_mask, ds, 0)
 
-    if n == 0:
+    return _scan_stokes(K, j, ds, stokes_in)
+
+
+def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=16):
+    if K.shape[0] == 0:
         return stokes_in
 
     def step(stokes, cell):
-        return _propagate_cell(*cell, stokes), None
+        return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
 
     stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
     return stokes_out
@@ -136,7 +140,7 @@ def _ray_batch(sample_shape, dtype, stokes_in):
     return (*batch_shape, sample_shape[-1]), jnp.broadcast_to(incident, (*batch_shape, 4))
 
 
-def _formal_solve_rays(K, emissivity, ds, stokes_in):
+def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=16):
     """Propagate broadcast Stokes coefficients along their final sample axis."""
     ds = jnp.asarray(ds)
     sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape)
@@ -149,7 +153,11 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in):
     emissivity = jnp.broadcast_to(emissivity, (*ray_shape, 4)).reshape(batch_size, depth, 4)
     ds = jnp.broadcast_to(ds, ray_shape).reshape(batch_size, depth)
     incident = incident.reshape(batch_size, 4)
-    return vmap(formal_solve)(K, emissivity, ds, incident).reshape(stokes_shape)
+
+    def solve_ray(matrix, source, lengths, boundary):
+        return _scan_stokes(*_transport_arrays(matrix, source, lengths, boundary), max_squarings=max_squarings)
+
+    return vmap(solve_ray)(K, emissivity, ds, incident).reshape(stokes_shape)
 
 
 def _mean_transmission(tau):

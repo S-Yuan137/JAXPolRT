@@ -72,6 +72,8 @@ class ZeemanConfig:
     upper_level: int | None = None
     lower_level: int | None = None
     background_temperature_k: float = 2.725
+    dust_kappa_i_m2_kg: float | None = None
+    dust_kappa_p_m2_kg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,8 @@ class LineConfig:
     background_temperature_k: float = 2.725
     dispersion: bool | None = None
     damping: str | None = None
+    dust_kappa_i_m2_kg: float | None = None
+    dust_kappa_p_m2_kg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -126,6 +130,7 @@ class ObservationConfig:
     receiver_velocity_edges_m_s: tuple[float, ...] | None = None
     beam_half_width: int = 8
     oblique: ObliqueConfig | None = None
+    output_contrast: bool = False
 
     @property
     def los_axis(self) -> str | None:
@@ -268,20 +273,22 @@ def _input_config(values, base):
 
 
 def _dust_config(values, frequencies):
-    intensity = _scalar_or_vector(
-        _required(values, "dust", "kappa_i_m2_kg"), "dust.kappa_i_m2_kg", minimum=0,
+    intensity_value = (
+        values.get("kappa_i_m2_kg", 0) if frequencies is None else _required(values, "dust", "kappa_i_m2_kg")
     )
+    intensity = _scalar_or_vector(intensity_value, "dust.kappa_i_m2_kg", minimum=0)
     polarized = _scalar_or_vector(values.get("kappa_p_m2_kg", 0), "dust.kappa_p_m2_kg")
     alignment = _number(values.get("alignment", 1), "dust.alignment", minimum=0)
     if alignment > 1:
         raise ValueError("dust.alignment must be at most 1")
-    opacities = []
-    for key, opacity in (("kappa_i_m2_kg", intensity), ("kappa_p_m2_kg", polarized)):
-        if isinstance(opacity, tuple) and len(opacity) != len(frequencies):
-            raise ValueError(f"dust.{key} must be scalar or have one value per dust frequency")
-        opacities.append(opacity if isinstance(opacity, tuple) else (opacity,) * len(frequencies))
-    if any(kappa_i < abs(kappa_p) * alignment for kappa_i, kappa_p in zip(*opacities, strict=True)):
-        raise ValueError("dust.kappa_i_m2_kg must cover the aligned polarized opacity in every band")
+    if frequencies is not None:
+        opacities = []
+        for key, opacity in (("kappa_i_m2_kg", intensity), ("kappa_p_m2_kg", polarized)):
+            if isinstance(opacity, tuple) and len(opacity) != len(frequencies):
+                raise ValueError(f"dust.{key} must be scalar or have one value per dust frequency")
+            opacities.append(opacity if isinstance(opacity, tuple) else (opacity,) * len(frequencies))
+        if any(kappa_i < abs(kappa_p) * alignment for kappa_i, kappa_p in zip(*opacities, strict=True)):
+            raise ValueError("dust.kappa_i_m2_kg must cover the aligned polarized opacity in every band")
     return DustConfig(
         kappa_i_m2_kg=intensity,
         kappa_p_m2_kg=polarized,
@@ -293,7 +300,20 @@ def _dust_config(values, frequencies):
     )
 
 
-def _zeeman_config(values):
+def _line_dust_opacities(values, section, dust):
+    intensity = _optional_number(values, section, "dust_kappa_i_m2_kg", minimum=0)
+    polarized = _number(values.get("dust_kappa_p_m2_kg", 0), f"{section}.dust_kappa_p_m2_kg")
+    if intensity is None:
+        if polarized != 0:
+            raise ValueError(f"{section}.dust_kappa_p_m2_kg requires dust_kappa_i_m2_kg")
+    elif dust is None:
+        raise ValueError(f"{section}.dust_kappa_i_m2_kg requires a dust section")
+    elif intensity < abs(polarized) * dust.alignment:
+        raise ValueError(f"{section}.dust_kappa_i_m2_kg must cover the aligned polarized opacity")
+    return intensity, polarized
+
+
+def _zeeman_config(values, dust):
     rest = _number(_required(values, "zeeman", "rest_frequency_hz"), "zeeman.rest_frequency_hz", positive=True)
     coefficient = _number(_required(values, "zeeman", "coefficient_hz_per_t"), "zeeman.coefficient_hz_per_t")
     sigma = _optional_number(values, "zeeman", "sigma_velocity_m_s", positive=True)
@@ -304,7 +324,7 @@ def _zeeman_config(values):
     if sigma is not None and micro is not None:
         raise ValueError("choose one Zeeman width: sigma_velocity_m_s or thermal plus micro_sigma_m_s")
 
-    extinction = _optional_number(values, "zeeman", "integrated_extinction_hz_m2_kg", positive=True)
+    extinction = _optional_number(values, "zeeman", "integrated_extinction_hz_m2_kg", minimum=0)
     lte = {}
     lte_keys = ("abundance_per_h2", "einstein_a_s", "level_energies_k", "level_weights", "upper_level", "lower_level")
     if extinction is None:
@@ -323,6 +343,7 @@ def _zeeman_config(values):
         lte.update(level_energies_k=energies, level_weights=weights, upper_level=upper, lower_level=lower)
     elif any(values.get(key) is not None for key in lte_keys):
         raise ValueError("choose one Zeeman opacity: integrated_extinction_hz_m2_kg or LTE spectroscopy")
+    dust_intensity, dust_polarized = _line_dust_opacities(values, "zeeman", dust)
     return ZeemanConfig(
         rest_frequency_hz=rest,
         coefficient_hz_per_t=coefficient,
@@ -334,6 +355,8 @@ def _zeeman_config(values):
         background_temperature_k=_number(
             values.get("background_temperature_k", 2.725), "zeeman.background_temperature_k", minimum=0,
         ),
+        dust_kappa_i_m2_kg=dust_intensity,
+        dust_kappa_p_m2_kg=dust_polarized,
         **lte,
     )
 
@@ -421,12 +444,10 @@ def _observation_config(values, dust, zeeman, named_lines):
     else:
         view = _opposite_axis(_choice(los_axis, "observation.los_axis", _OBSERVER_AXES))
     dust_frequencies = values.get("dust_frequencies_hz")
-    if dust:
-        dust_frequencies = _vector(
-            _required(values, "observation", "dust_frequencies_hz"), "observation.dust_frequencies_hz", positive=True,
-        )
-    elif dust_frequencies is not None:
-        raise ValueError("observation.dust_frequencies_hz requires a dust section")
+    if dust_frequencies is not None:
+        if not dust:
+            raise ValueError("observation.dust_frequencies_hz requires a dust section")
+        dust_frequencies = _vector(dust_frequencies, "observation.dust_frequencies_hz", positive=True)
     if not (zeeman or named_lines) and any(values.get(key) is not None for key in _SAMPLING_KEYS):
         raise ValueError("observation line sampling requires a zeeman or lines section")
     lower, upper, channels = _velocity_sampling(values, "observation", required=zeeman)
@@ -452,6 +473,7 @@ def _observation_config(values, dust, zeeman, named_lines):
         view, dust_frequencies, lower, upper, channels, los_axes, beam,
         _number(values.get("beam_position_angle_deg", 0), "observation.beam_position_angle_deg"),
         distance, receiver, _integer(values.get("beam_half_width", 8), "observation.beam_half_width"), oblique,
+        output_contrast=_boolean(values.get("output_contrast", False), "observation.output_contrast"),
     )
 
 
@@ -462,7 +484,7 @@ def _validate_line_name(name):
         raise ValueError(f"line name {name!r} is reserved")
 
 
-def _line_config(name, settings, observation, base):
+def _line_config(name, settings, observation, base, dust):
     section = f"lines.{name}"
     values = _section({section: settings}, section, LineConfig)
     if "name" in values:
@@ -515,6 +537,7 @@ def _line_config(name, settings, observation, base):
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
                                    observation.line_channels), required=True,
     )
+    dust_intensity, dust_polarized = _line_dust_opacities(values, section, dust)
     return LineConfig(
         name=name, mode=mode, catalog=catalog, transitions=transitions,
         line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,
@@ -526,6 +549,8 @@ def _line_config(name, settings, observation, base):
         background_temperature_k=_number(
             values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
         ),
+        dust_kappa_i_m2_kg=dust_intensity,
+        dust_kappa_p_m2_kg=dust_polarized,
     )
 
 
@@ -549,7 +574,7 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     if not (has_dust or has_zeeman or line_tables):
         raise ValueError("a dust, zeeman or lines section is required")
     for name in line_tables:
-        for suffix in ("beam", "boundary", "receiver", "rest"):
+        for suffix in ("beam", "boundary", "contrast", "receiver", "rest"):
             conflict = f"{name}_{suffix}"
             if conflict in line_tables:
                 raise ValueError(f"line names {name!r} and {conflict!r} produce the same output key")
@@ -561,12 +586,18 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         for key in (*_SAMPLING_KEYS, "receiver_velocity_edges_m_s"):
             observation_values.pop(key, None)
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
-    lines = tuple(_line_config(name, settings, observation, base) for name, settings in line_tables.items())
+    dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
+    lines = tuple(_line_config(name, settings, observation, base, dust) for name, settings in line_tables.items())
+    zeeman = _zeeman_config(_section(mapping, "zeeman", ZeemanConfig), dust) if has_zeeman else None
+    if has_dust and observation.dust_frequencies_hz is None and not any(
+        line is not None and line.dust_kappa_i_m2_kg is not None for line in (zeeman, *lines)
+    ):
+        raise ValueError("observation.dust_frequencies_hz is required for standalone dust")
     run = _section(mapping, "run", RunConfig)
     return ForwardConfig(
         input=_input_config(_section(mapping, "input", InputConfig), base),
-        dust=_dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None,
-        zeeman=_zeeman_config(_section(mapping, "zeeman", ZeemanConfig)) if has_zeeman else None,
+        dust=dust,
+        zeeman=zeeman,
         observation=observation,
         run=RunConfig(
             precision=_choice(run.get("precision", "float64"), "run.precision", ("float32", "float64")),

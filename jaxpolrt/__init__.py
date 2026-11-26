@@ -9,7 +9,9 @@ from .diagnostics import linear_polarization, weak_zeeman_fit
 from .dust import (
     integrate_optically_thin,
     planck_nu,
+    planck_nu_difference,
     render_thermal_dust,
+    render_thermal_dust_contrast,
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
@@ -67,6 +69,7 @@ __all__ = [
     "observer_axes",
     "observer_projection",
     "planck_nu",
+    "planck_nu_difference",
     "population_line_coefficients",
     "prepare_conservative_projection",
     "prepare_forward_camera",
@@ -82,6 +85,7 @@ __all__ = [
     "render_gaussian_spectrum",
     "render_rayleigh_cartesian",
     "render_thermal_dust",
+    "render_thermal_dust_contrast",
     "render_zeeman_pattern",
     "render_zeeman_triplet",
     "rotate_stokes",

@@ -266,13 +266,24 @@ For the CoreFinder threshold mask, the nonzero-density bounding box spans $61\ti
 python benchmarks/oblique_forward.py --report /tmp/jaxpolrt-oblique.json
 ```
 
+## Coupled line and dust transport
+
+M15 uses one set of ordered segments for the thermal dust and all transitions in a selected line group. The cell matrices and emissivities add before propagation. With different gas and dust temperatures, the joint transfer uses the general affine Stokes solver. LTE line-only and standalone dust contrast use the structured solver when available. [Configuration and contrast conventions](forward.md#line-and-dust-transfer-at-the-same-frequencies)
+
+An oblique real CATS crop with test opacities scaled to finite depth reaches peak optical depth 7.43. Gas and dust temperatures differ along the ray, the velocity field shifts the line, and adjacent propagation matrices do not commute. Independent voxel intersections and NumPy eigenmode transport, checked against SciPy matrix exponentiation, match the joint IQUV spectra to $2.79\times10^{-14}$ of the corresponding Stokes peaks. The zero-line and zero-dust limits recover the respective single-process solutions, and the directional derivative matches independent centered differences to $2.92\times10^{-10}$ relative. Adding separately propagated contrasts in this stress case changes Stokes I by 90.0% of the joint contrast peak. [Numerical report](coupled_forward_report.json)
+
+An analytic weak-signal test at dust optical depth $10^{-18}$ and a one-ULP temperature difference gives a Stokes I contrast of $6.07\times10^{-54}$ W m⁻² Hz⁻¹ sr⁻¹. Direct transfer and the receiver retain this value to $4.44\times10^{-16}$ relative against a 90-digit reference. Subtraction of the rounded absolute intensities gives zero. The equal-temperature limit has zero contrast and the correct nonzero temperature derivative. Validation used JAX 0.12.1 CPU FP64.
+
+```sh
+python benchmarks/coupled_forward.py --report /tmp/jaxpolrt-coupled.json
+```
+
 ## Forward roadmap
 
 The package reproduces selected calculations with the same prescribed material fields, coefficients, boundary conditions and conventions. The RADMC-3D CO camera comparison uses the same supplied populations and matched widths. The POLARIS OH comparison matches the Zeeman opacity normalization and Stokes V convention. [Forward workflow](forward.md) · [CO comparison](#non-lte-co-at-finite-optical-depth) · [OH comparison](#matched-oh-comparison-with-polaris)
 
 | Proposed milestone | Forward result and acceptance case |
 | --- | --- |
-| M15 · Coupled transfer | The oblique geometry is available. Accumulate line and dust coefficients in the same cells before ordered Stokes propagation. Validate both single-process limits and a finite-depth case with unequal gas and dust temperatures, velocity gradients and background illumination. For weak contrast, propagate the contrast with respect to the boundary directly and validate it against a slab solution. |
 | M16 · Dust radiative equilibrium | Solve for dust temperature with prescribed radiation sources and frequency-dependent dust opacities. Compare the energy budget, temperature and continuum maps with RADMC-3D before adding self-consistent grain alignment or realistic polarized scattering. Use POLARIS as a reference for alignment and polarized dust transfer. |
 | M17 · Non-local molecular excitation | Quantify the error of local escape probability for two CO lines in a finite-depth cloud against a non-local reference such as LOC or Magritte. Compare populations, spectra and maps on matching inputs. Use that comparison to scope a deterministic non-local solver and its derivatives. |
 

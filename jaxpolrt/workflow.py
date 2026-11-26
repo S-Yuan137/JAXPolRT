@@ -56,10 +56,17 @@ def _validate_boundary(array, name):
 def load_forward_fields(config: ForwardConfig) -> dict:
     """Read the configured SI NPZ or CoreFinder file into NumPy arrays."""
     inputs = config.input
+    line_models = (("zeeman", config.zeeman), *((f"lines.{line.name}", line) for line in config.lines))
+    coupled = [
+        (section, model) for section, model in line_models
+        if model is not None and model.dust_kappa_i_m2_kg is not None
+    ]
+    standalone_dust = config.dust is not None and config.observation.dust_frequencies_hz is not None
     if inputs.format == "arrays":
         raise ValueError("supply fields= when input.format is arrays")
     if inputs.format == "corefinder":
-        polarizing_dust = config.dust is not None and np.any(np.asarray(config.dust.kappa_p_m2_kg) != 0)
+        polarizing_dust = standalone_dust and np.any(np.asarray(config.dust.kappa_p_m2_kg) != 0)
+        polarizing_dust = polarizing_dust or any(model.dust_kappa_p_m2_kg != 0 for _, model in coupled)
         polarized_lines = config.zeeman is not None or any(line.mode in ("triplet", "zeeman") for line in config.lines)
         return load_corefinder(
             inputs.path,
@@ -94,9 +101,14 @@ def load_forward_fields(config: ForwardConfig) -> dict:
         if name == "dust_alignment" and np.any((array < 0) | (array > 1)):
             raise ValueError("NPZ dust_alignment must be between zero and one")
     if config.dust is not None and "dust_alignment" in fields and fields["dust_alignment"].size:
-        aligned = abs(np.asarray(config.dust.kappa_p_m2_kg)) * fields["dust_alignment"].max()
-        if np.any(np.asarray(config.dust.kappa_i_m2_kg) < aligned):
-            raise ValueError("dust.kappa_i_m2_kg must cover the maximum NPZ aligned polarized opacity")
+        maximum_alignment = fields["dust_alignment"].max()
+        if standalone_dust:
+            aligned = abs(np.asarray(config.dust.kappa_p_m2_kg)) * maximum_alignment
+            if np.any(np.asarray(config.dust.kappa_i_m2_kg) < aligned):
+                raise ValueError("dust.kappa_i_m2_kg must cover the maximum NPZ aligned polarized opacity")
+        for section, model in coupled:
+            if model.dust_kappa_i_m2_kg < abs(model.dust_kappa_p_m2_kg) * maximum_alignment:
+                raise ValueError(f"{section}.dust_kappa_i_m2_kg must cover the maximum NPZ aligned polarized opacity")
     return fields
 
 
@@ -122,7 +134,10 @@ def _run_scene(config, fields=None):
 
 
 def _product_metadata(config, axes):
-    camera_products = dict(_PRODUCTS)
+    standalone_dust = config.dust is not None and config.observation.dust_frequencies_hz is not None
+    camera_products = {
+        key: product for key, product in _PRODUCTS.items() if standalone_dust or not key.startswith("dust_")
+    }
     oblique = config.observation.oblique
     if oblique is not None:
         camera_products.update({
@@ -133,10 +148,20 @@ def _product_metadata(config, axes):
             camera_products["column_density_kg_m2"] = (("x", "y"), "kg m^-2")
     scene_products = {}
     observed = {}
-    if config.observation.beam_fwhm_arcsec is not None:
-        observed["dust_beam_iquv"] = camera_products["dust_iquv"]
+    coupled_products = set()
+    observation = config.observation
+    if observation.output_contrast and standalone_dust:
+        observed["dust_contrast_iquv"] = camera_products["dust_iquv"]
+    coupled_zeeman = config.zeeman is not None and config.zeeman.dust_kappa_i_m2_kg is not None
+    if observation.output_contrast or coupled_zeeman:
+        observed["zeeman_contrast_iquv"] = camera_products["zeeman_iquv"]
+    if coupled_zeeman:
+        coupled_products.update(("zeeman_iquv", "zeeman_contrast_iquv", "zeeman_beam_iquv", "zeeman_receiver_iquv"))
+    if observation.beam_fwhm_arcsec is not None:
+        if standalone_dust:
+            observed["dust_beam_iquv"] = camera_products["dust_iquv"]
         observed["zeeman_beam_iquv"] = camera_products["zeeman_iquv"]
-    if config.observation.receiver_velocity_edges_m_s is not None:
+    if observation.receiver_velocity_edges_m_s is not None:
         camera_products[_RECEIVER_VELOCITY_EDGES] = (("receiver_edge",), "m s^-1")
         observed["zeeman_receiver_iquv"] = (("receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT)
     for line in config.lines:
@@ -152,9 +177,14 @@ def _product_metadata(config, axes):
             prefix + "velocity_receding_m_s": (("channel",), "m s^-1"),
             prefix + "rest_frequency_hz": (("transition",), "Hz"),
         })
-        if config.observation.beam_fwhm_arcsec is not None:
+        coupled_line = line.dust_kappa_i_m2_kg is not None
+        if observation.output_contrast or coupled_line:
+            observed[prefix + "contrast_iquv"] = iquv
+        if coupled_line:
+            coupled_products.update(prefix + key for key in ("iquv", "contrast_iquv", "beam_iquv", "receiver_iquv"))
+        if observation.beam_fwhm_arcsec is not None:
             observed[prefix + "beam_iquv"] = iquv
-        if config.observation.receiver_velocity_edges_m_s is not None:
+        if observation.receiver_velocity_edges_m_s is not None:
             observed[prefix + "receiver_iquv"] = (
                 (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
             )
@@ -176,6 +206,8 @@ def _product_metadata(config, axes):
                 attributes["los_axis"] = axis
             if name in observed:
                 attributes["intensity_datum"] = "boundary_subtracted"
+            if name in coupled_products:
+                attributes["transfer_components"] = ["thermal_dust", "molecular_line"]
             metadata[prefix + name] = attributes
     return metadata
 

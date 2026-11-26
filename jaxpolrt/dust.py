@@ -6,7 +6,7 @@ from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .stokes import _formal_solve_lte_dichroic, propagation_matrix
+from .stokes import _formal_solve_lte_dichroic, _mean_transmission, propagation_matrix
 
 
 _PLANCK_CONSTANT = 6.62607015e-34  # J s
@@ -36,6 +36,55 @@ def planck_nu(frequency_hz: ArrayLike, temperature_k: ArrayLike) -> Array:
     correction = jnp.where(x == 0, 1.0, jnp.where(finite_positive_x, correction, 0.0))
     rayleigh_jeans = 2.0 * _BOLTZMANN_CONSTANT * (frequency / _LIGHT_SPEED) ** 2
     return jnp.where(warm, rayleigh_jeans * temperature * correction, 0.0)
+
+
+def planck_nu_difference(
+    frequency_hz: ArrayLike,
+    temperature_k: ArrayLike,
+    reference_temperature_k: ArrayLike,
+) -> Array:
+    """Return B_nu(temperature) - B_nu(reference) without subtracting radiances.
+
+    Inputs broadcast and must be nonnegative. A zero temperature describes
+    vacuum. Equal temperatures give exactly zero, with the respective Planck
+    slopes as derivatives with respect to the two temperatures.
+    """
+    frequency, temperature, reference = map(jnp.asarray, (frequency_hz, temperature_k, reference_temperature_k))
+    dtype = jnp.promote_types(jnp.result_type(frequency, temperature, reference, 0.0), jnp.float32)
+    frequency, temperature, reference = (value.astype(dtype) for value in (frequency, temperature, reference))
+    warmer = temperature >= reference
+    hot = jnp.where(warmer, temperature, reference)
+    cold = jnp.where(warmer, reference, temperature)
+    delta = temperature - reference
+    photon_temperature = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * frequency
+
+    # B_hot - B_cold = B_hot (1 - exp(-gap)) / (1 - exp(-x_cold)),
+    # where gap = x_cold * (T_hot - T_cold) / T_hot. Saturate the cold
+    # occupation beyond the floating-point exponential range or at vacuum.
+    cold_emits = (cold > 0) & (photon_temperature < 1000 * cold)
+    safe_cold = jnp.where(cold_emits, cold, 1)
+    safe_hot = jnp.where(cold_emits, hot, 1)
+    x_cold = jnp.where(cold_emits, photon_temperature, 1000) / safe_cold
+    span = jnp.where(cold_emits, jnp.where(warmer, delta, -delta), 1)
+    gap = x_cold * (span / safe_hot)
+    hot_emits = (hot > 0) & (photon_temperature < 1000 * hot)
+    emitting_temperature = jnp.where(hot_emits, hot, 1)
+    x_hot = jnp.where(hot_emits, photon_temperature, 0) / emitting_temperature
+    rayleigh_jeans = 2 * _BOLTZMANN_CONSTANT * (jnp.where(hot_emits, frequency, 0) / _LIGHT_SPEED) ** 2
+    correction = jnp.exp(-x_hot) / _mean_transmission(x_hot)
+
+    # Near the Rayleigh–Jeans limit, factor gap/x_cold before evaluating
+    # the two small absorptances. This retains sensitivity at equal T.
+    small_x = x_cold < 1
+    regular_x = jnp.where(small_x, 1, x_cold)
+    x_cold_rj = jnp.where(small_x, x_cold, 0)
+    gap_rj = jnp.where(small_x, gap, 0)
+    near = rayleigh_jeans * correction * jnp.where(small_x, delta, 0) * (
+        _mean_transmission(gap_rj) / _mean_transmission(x_cold_rj)
+    )
+    intensity = rayleigh_jeans * correction * jnp.where(small_x, 0, emitting_temperature)
+    far = intensity * (-jnp.expm1(-gap) / -jnp.expm1(-regular_x))
+    return jnp.where(small_x, near, jnp.where(warmer, far, -far))
 
 
 def _aligned_dust_vector(density_factor, kappa_i, kappa_p, magnetic_field, alignment):
@@ -144,6 +193,32 @@ def render_thermal_dust(
     Stokes vectors.
     """
     source = planck_nu(frequency_hz, temperature_k)
+    return _render_aligned_dust(source, density, kappa_i, kappa_p, magnetic_field, ds, alignment, stokes_in)
+
+
+def render_thermal_dust_contrast(
+    frequency_hz: ArrayLike,
+    temperature_k: ArrayLike,
+    density: ArrayLike,
+    kappa_i: ArrayLike,
+    kappa_p: ArrayLike,
+    magnetic_field: ArrayLike,
+    ds: ArrayLike,
+    alignment: ArrayLike = 1.0,
+    *,
+    background_temperature_k: ArrayLike = 0.0,
+) -> Array:
+    """Render LTE dust relative to an unpolarized blackbody boundary.
+
+    Propagate the contrast directly with zero incident contrast and source
+    B_nu(T_dust) - B_nu(T_background). Cell order, units and broadcast axes
+    are those of render_thermal_dust.
+    """
+    source = planck_nu_difference(frequency_hz, temperature_k, background_temperature_k)
+    return _render_aligned_dust(source, density, kappa_i, kappa_p, magnetic_field, ds, alignment, None)
+
+
+def _render_aligned_dust(source, density, kappa_i, kappa_p, magnetic_field, ds, alignment, stokes_in):
     opacity_inputs = tuple(jnp.asarray(value) for value in (
         density, kappa_i, kappa_p, magnetic_field, alignment,
     ))
