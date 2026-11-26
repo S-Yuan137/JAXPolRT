@@ -9,7 +9,8 @@ import numpy as np
 
 from jaxpolrt import (
     config_from_mapping, config_to_mapping, linear_polarization, load_config,
-    observer_projection, prepare_line_catalogs, render_forward, run_forward, weak_zeeman_fit,
+    observer_projection, prepare_forward_camera, prepare_line_catalogs, render_forward, run_forward,
+    trace_cartesian_rays, weak_zeeman_fit,
 )
 from jaxpolrt.workflow import main
 
@@ -159,6 +160,117 @@ output = "image.npz"
         np.testing.assert_allclose(product["line_frequency_offset_hz"], -np.array([-10, 0, 10]) * 1.667359e9 / _C)
         assert product["dust_iquv"].shape == (1, 4, 2, 4)
         np.testing.assert_array_equal(product["pixel_size_m"], [3e14, 1e14])
+
+
+def test_parallel_camera_cli_preserves_axis_transport_and_oblique_mass(tmp_path):
+    shape = (2, 3, 4)
+    cell_size = np.array([1e14, 2e14, 3e14])
+    indices = np.arange(np.prod(shape)).reshape(shape)
+    density = 1e-16 * (0.5 + indices / 20)
+    fields = {
+        "density": density, "temperature_k": 10 + indices / 3,
+        "velocity": np.array([30.0, -40.0, 50.0]) + indices[..., None] * np.array([1.0, 2.0, -3.0]),
+        "magnetic_field": np.array([1.1e-9, 0.7e-9, 2.5e-9]),
+    }
+    np.savez(tmp_path / "model.npz", **fields)
+    source = tmp_path / "model.toml"
+    source.write_text("""
+[input]
+format = "npz"
+path = "model.npz"
+cell_size_m = [1e14, 2e14, 3e14]
+[dust]
+kappa_i_m2_kg = 0.8
+kappa_p_m2_kg = 0.2
+[zeeman]
+rest_frequency_hz = 1.667359e9
+coefficient_hz_per_t = 9.81e9
+sigma_velocity_m_s = 75.0
+integrated_extinction_hz_m2_kg = 1e5
+[observation]
+dust_frequencies_hz = [350e9]
+line_velocity_min_m_s = -200
+line_velocity_max_m_s = 200
+line_channels = 7
+[observation.oblique]
+los_direction = [1, 0, 1]
+sky_up = [0, 1, 0]
+pixel_size_m = [1e14, 2e14]
+subpixels = 2
+ray_batch_size = 7
+column_density = true
+[run]
+channel_batch_size = 3
+output = "image.npz"
+""", encoding="utf-8")
+    aligned = load_config(source, overrides=("observation.oblique.los_direction=[0, 0, 3]",))
+    axis_mapping = config_to_mapping(aligned)
+    axis_mapping["observation"].pop("oblique")
+    axis_mapping["observation"]["los_axis"] = "+z"
+    axis_products = run_forward(config_from_mapping(axis_mapping), fields=fields)
+    aligned_camera = prepare_forward_camera(aligned, fields)
+    aligned_products = jax.jit(lambda arrays: render_forward(aligned, arrays, camera=aligned_camera))(fields)
+
+    for key in ("dust_iquv", "zeeman_iquv"):
+        peak = np.max(np.abs(axis_products[key]), axis=(0, 1, 2))
+        active = peak > 0
+        np.testing.assert_allclose(
+            np.asarray(aligned_products[key])[..., active] / peak[active],
+            np.asarray(axis_products[key])[..., active] / peak[active], atol=2e-13, rtol=0,
+        )
+        np.testing.assert_array_equal(np.asarray(aligned_products[key])[..., ~active], 0)
+    assert np.max(np.abs(axis_products["zeeman_iquv"][..., 3])) > 0
+    np.testing.assert_allclose(aligned_products["column_density_kg_m2"], density.sum(axis=-1)[::-1, :] * cell_size[2])
+
+    tilted = load_config(source)
+    camera = prepare_forward_camera(tilted, fields)
+    tilted_products = jax.jit(lambda arrays: render_forward(tilted, arrays, camera=camera))(fields)
+    main(["forward", "--config", str(source)])
+    with np.load(tmp_path / "image.npz", allow_pickle=False) as archive:
+        metadata = json.loads(archive["metadata_json"].item())
+        root_two = np.sqrt(2)
+        direction = np.array([1, 0, 1]) / root_two
+        basis = np.array([[-1.0, 0.0, 1.0], [0.0, root_two, 0.0], [-1.0, 0.0, -1.0]]) / root_two
+        assert metadata["positive_los"] == "away_from_observer"
+        np.testing.assert_allclose(metadata["los_direction"], direction)
+        np.testing.assert_allclose(metadata["camera_axes_in_world"], basis)
+        assert config_from_mapping(metadata["config"]) == tilted
+        assert metadata["products"]["column_density_kg_m2"] == {"axes": ["x", "y"], "unit": "kg m^-2"}
+        assert archive["dust_iquv"].shape == (1, 10, 3, 4)
+        assert archive["zeeman_iquv"].shape == (7, 10, 3, 4)
+        for key in ("dust_iquv", "zeeman_iquv", "column_density_kg_m2"):
+            peak = np.max(np.abs(archive[key]))
+            np.testing.assert_allclose(tilted_products[key] / peak, archive[key] / peak, atol=2e-13, rtol=0)
+        np.testing.assert_array_equal(archive["pixel_x_edges_m"], np.arange(-5, 6) * cell_size[0])
+        np.testing.assert_array_equal(archive["pixel_y_edges_m"], np.arange(-1.5, 2) * cell_size[1])
+        pixel_area = np.diff(archive["pixel_x_edges_m"])[:, None] * np.diff(archive["pixel_y_edges_m"])
+        mass_projected = np.sum(archive["column_density_kg_m2"] * pixel_area)
+        np.testing.assert_allclose(mass_projected, density.sum() * cell_size.prod(), rtol=3e-14)
+
+    cropped = load_config(source, overrides=(
+        "observation.oblique.los_direction=[0,0,1]", "observation.oblique.image_shape=[1,3]",
+    ))
+    cropped_camera = prepare_forward_camera(cropped, fields)
+
+    def enclosed_mass(rho):
+        products = render_forward(cropped, {**fields, "density": rho}, camera=cropped_camera)
+        return jnp.sum(products["column_density_kg_m2"]) * jnp.prod(products["pixel_size_m"])
+
+    mass, sensitivity = jax.jit(jax.value_and_grad(enclosed_mass))(density)
+    # The central pixel strip intersects exactly half of each x column.
+    np.testing.assert_allclose(mass, 0.5 * density.sum() * cell_size.prod(), rtol=3e-14)
+    np.testing.assert_allclose(sensitivity, 0.5 * cell_size.prod(), rtol=3e-14)
+
+
+def test_diagonal_ray_at_physical_cloud_scale_stops_at_the_outer_face():
+    # This CoreFinder camera ray put the accumulated outer crossing slightly
+    # before the independently rounded box exit and stepped outside the grid.
+    grid = (61, 110, 42)
+    spacing = 154283879074568.38
+    entry = np.array([8949903144772220.0, 1.665728455846928e16, 0.0])
+    paths = trace_cartesian_rays(grid, spacing, entry, (-1, -1, -1))
+    assert np.all((paths.cell_index >= 0) & (paths.cell_index < np.prod(grid)))
+    np.testing.assert_allclose(paths.length.sum(), np.min(np.asarray(grid) * spacing - entry) * np.sqrt(3), rtol=2e-15)
 
 
 def test_named_molecular_cameras_match_ordered_slabs_in_python_and_npz(tmp_path):

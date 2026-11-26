@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
-from .forward import observer_axes, render_forward, view_product_prefix
+from .forward import observer_axes, prepare_forward_camera, render_forward, view_product_prefix
 from .line_model import prepare_line_catalogs
 
 
@@ -105,19 +105,32 @@ def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = Non
 
     A mapping config is validated like a TOML file. When fields are supplied,
     they are SI arrays. Otherwise the configured input file is loaded.
-    Catalogs are read before array processing. To trace repeated evaluations
-    of named lines, prepare their catalogs once and pass them to render_forward.
+    Catalogs and fixed camera geometry are prepared before array processing.
+    For repeated traced evaluations, prepare them once and pass them to
+    render_forward.
     """
     if not isinstance(config, ForwardConfig):
         config = config_from_mapping(config)
-    line_catalogs = prepare_line_catalogs(config)
-    return render_forward(
-        config, load_forward_fields(config) if fields is None else fields, line_catalogs=line_catalogs,
-    )
+    return _run_scene(config, fields)[0]
+
+
+def _run_scene(config, fields=None):
+    fields = load_forward_fields(config) if fields is None else fields
+    camera = prepare_forward_camera(config, fields)
+    products = render_forward(config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera)
+    return products, camera
 
 
 def _product_metadata(config, axes):
     camera_products = dict(_PRODUCTS)
+    oblique = config.observation.oblique
+    if oblique is not None:
+        camera_products.update({
+            "pixel_x_edges_m": (("x_edge",), "m"),
+            "pixel_y_edges_m": (("y_edge",), "m"),
+        })
+        if oblique.column_density:
+            camera_products["column_density_kg_m2"] = (("x", "y"), "kg m^-2")
     scene_products = {}
     observed = {}
     if config.observation.beam_fwhm_arcsec is not None:
@@ -167,7 +180,7 @@ def _product_metadata(config, axes):
     return metadata
 
 
-def _metadata(config, arrays, input_digest, catalogs):
+def _metadata(config, arrays, input_digest, catalogs, camera):
     axes = config.observation.los_axes or (config.observation.los_axis,)
     specifications = _product_metadata(config, axes)
     products = {}
@@ -176,21 +189,29 @@ def _metadata(config, arrays, input_digest, catalogs):
         if array.ndim != len(spec["axes"]):
             raise ValueError(f"product {name!r} has shape {array.shape}, expected axes {spec['axes']}")
         products[name] = spec
+    if camera is None:
+        observer = {
+            "view": config.observation.view,
+            "observer_side": config.observation.view,
+            "los_axis": config.observation.los_axis,
+            "camera_axes_in_world": observer_axes(config.observation.view),
+            "views": [
+                {
+                    "los_axis": axis,
+                    "camera_axes_in_world": observer_axes(los_axis=axis),
+                    "product_prefix": view_product_prefix(axis) if len(axes) > 1 else "",
+                }
+                for axis in axes
+            ],
+        }
+    else:
+        basis = camera.camera.basis
+        view = {"los_direction": (-basis[2]).tolist(), "camera_axes_in_world": basis.tolist()}
+        observer = {**view, "views": [{**view, "product_prefix": ""}]}
     return {
         "schema_version": 1,
         "config": config_to_mapping(config),
-        "view": config.observation.view,
-        "observer_side": config.observation.view,
-        "los_axis": config.observation.los_axis,
-        "camera_axes_in_world": observer_axes(config.observation.view),
-        "views": [
-            {
-                "los_axis": axis,
-                "camera_axes_in_world": observer_axes(los_axis=axis),
-                "product_prefix": view_product_prefix(axis) if len(axes) > 1 else "",
-            }
-            for axis in axes
-        ],
+        **observer,
         "stokes_order": ["I", "Q", "U", "V"],
         "positive_los": "away_from_observer",
         "positive_stokes_q_axis": "camera_x",
@@ -272,8 +293,9 @@ def main(argv=None):
         jax.config.update("jax_enable_x64", config.run.precision == "float64")
         input_digest = _file_sha256(config.input.path)
         catalogs = _catalog_metadata(config)
-        products = run_forward(config)
-        _save(output, products, _metadata(config, products, input_digest, catalogs), overwrite=config.run.overwrite)
+        products, camera = _run_scene(config)
+        metadata = _metadata(config, products, input_digest, catalogs, camera)
+        _save(output, products, metadata, overwrite=config.run.overwrite)
         print(f"Wrote {output}")
     except (OSError, ValueError, EOFError, pickle.UnpicklingError) as error:
         command.error(str(error))

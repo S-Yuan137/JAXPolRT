@@ -1,0 +1,67 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "crop": "cats_cho_b1p.1_t900_16.npz",
+  "grid_shape": [
+    6,
+    5,
+    7
+  ],
+  "los_direction": [
+    1.0,
+    -0.6,
+    0.47
+  ],
+  "subpixels_per_axis": 2,
+  "image_shape": [
+    10,
+    11
+  ],
+  "peak_optical_depth": {
+    "dust": 3.4455247914116214,
+    "zeeman": 5.6150697854774485
+  },
+  "peak_normalized_stokes_error": {
+    "dust": [
+      1.0152899878118978e-15,
+      3.847505255659373e-15,
+      3.163400612576741e-15
+    ],
+    "zeeman": [
+      1.929137332660033e-15,
+      1.4280430840840462e-11,
+      4.4411629020755486e-13,
+      5.729285221388651e-14
+    ]
+  },
+  "directional_derivative_relative_error": {
+    "dust": 5.085430102118687e-10,
+    "zeeman": 1.1611377093214146e-07
+  },
+  "conservative_mass_relative_error": 4.440892098500626e-16,
+  "midpoint_quadrature_column": {
+    "1": {
+      "absolute_mass_error": 0.008231155637968168,
+      "column_peak_normalized_error": 0.05928674321218159
+    },
+    "2": {
+      "absolute_mass_error": 0.0014137429634610843,
+      "column_peak_normalized_error": 0.011448775656285607
+    },
+    "4": {
+      "absolute_mass_error": 0.00034935673908031983,
+      "column_peak_normalized_error": 0.0025101546189363264
+    },
+    "8": {
+      "absolute_mass_error": 7.032018075370239e-05,
+      "column_peak_normalized_error": 0.0005098820933498619
+    }
+  },
+  "checks": {
+    "supports_nontrivial_optical_depths": true,
+    "matches_independent_ordered_transfer": true,
+    "matches_independent_directional_derivatives": true,
+    "conserves_full_aperture_mass": true,
+    "midpoint_column_error_decreases_under_refinement": true
+  }
+}

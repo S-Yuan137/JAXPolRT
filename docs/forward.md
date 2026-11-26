@@ -33,7 +33,7 @@ The default uses the entire stored cuboid. Set `input.core_mask_only=true` to us
 | `[dust]` | Set `temperature_k`, scalar or per-band `kappa_i_m2_kg` and `kappa_p_m2_kg`, `alignment`, and the incident blackbody `background_temperature_k`. The dust opacities are per unit mass of the supplied material density. |
 | `[zeeman]` | Set `temperature_k`, `rest_frequency_hz`, signed `coefficient_hz_per_t`, and the incident blackbody temperature. Supply either a total Gaussian velocity width `sigma_velocity_m_s` or `micro_sigma_m_s` and `molecular_mass_kg` for thermal plus microturbulent broadening. For prescribed opacity use `integrated_extinction_hz_m2_kg`. For LTE opacity supply `abundance_per_h2`, `einstein_a_s`, `level_energies_k`, `level_weights`, and zero-based `upper_level` and `lower_level`. The abundance conversion uses 2.8 hydrogen masses of gas per H₂ molecule. |
 | `[lines.<name>]` | Select a catalog, transition IDs and an excitation or Zeeman mode. Models may override the common velocity grid. |
-| `[observation]` | Select a signed world axis with `los_axis` or an ordered list with `los_axes`. These directions point from the observer into the cloud. Supply `dust_frequencies_hz` for dust. The native velocity grid runs inclusively from `line_velocity_min_m_s` to `line_velocity_max_m_s` with `line_channels` points. Optional beam or receiver settings add observed products. |
+| `[observation]` | Select a signed world axis with `los_axis`, an ordered list with `los_axes`, or an orthographic camera with `[observation.oblique]`. These directions point from the observer into the cloud. Supply `dust_frequencies_hz` for dust. The native velocity grid runs inclusively from `line_velocity_min_m_s` to `line_velocity_max_m_s` with `line_channels` points. Optional beam or receiver settings add observed products. |
 | `[run]` | Set `precision`, `channel_batch_size`, the NPZ `output` path for CLI runs, and `overwrite` to permit replacement of a previous output. The default is `float64`. |
 
 Each physics section enables its corresponding product. Omit the section or set the top-level key to false to disable that product. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
@@ -90,7 +90,7 @@ File inputs and direct Python inputs use the same physical names once loaded. Na
 | `temperature_k`, `dust_temperature_k`, `gas_temperature_k` | Scalar or broadcastable to density | K. The model-specific field takes precedence over the shared field, then the scalar model configuration provides the fallback. |
 | `dust_alignment` | Scalar or broadcastable to density | Optional grain alignment in $[0,1]$. |
 
-For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `co_populations_m3` with shape `(..., nlevel)` in `populations` mode. The leading dimensions broadcast to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and adds the line-of-sight variance to named line profiles. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over that model's transition and channel axes. It overrides the radiometric boundary. The local escape solver still uses the configured isotropic blackbody for excitation.
+For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `co_populations_m3` with shape `(..., nlevel)` in `populations` mode. The leading dimensions broadcast to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over that model's transition and channel axes. It overrides the radiometric boundary. The local escape solver still uses the configured isotropic blackbody for excitation.
 
 Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
 
@@ -133,6 +133,40 @@ The renderer uses a right-handed photon basis whose camera z axis points toward 
 
 The legacy `observation.view` key identifies the side of the grid where the observer sits. For example, legacy `view="-z"` is equivalent to `los_axis="+z"`. Supply `los_axis` for new configurations. Omitting both keys selects the legacy `+z` observer side.
 
+### Oblique orthographic camera
+
+Use an oblique table in place of the axis selector. The `los_direction` vector points away from the observer. Optional `sky_up` is projected into the image plane and becomes camera +y. Camera +z points toward the observer and +x completes the right-handed basis. The default sky up reproduces the corresponding legacy basis for an exactly axis-aligned direction. Use `pixel_size_m` and `image_shape` to specify pixel spacing and the number of pixels on each camera axis. With neither set, square pixels at the smallest input grid spacing cover the projected box.
+
+```toml
+[observation.oblique]
+los_direction = [1, 1, 1]
+subpixels = 2
+ray_batch_size = 64
+column_density = true
+```
+
+Each pixel uses `subpixels` squared equal-area midpoint rays. Static Cartesian traversal gives the exact cell lengths for each ray. The radiative solver uses those lengths in far-to-near order, then averages the emergent IQUV across the pixel. Missed rays contribute the incident boundary. Increase `subpixels` to check pixel-area convergence, especially at sharp cloud edges, and adjust `ray_batch_size` to control working memory. A comparison to an endpoint-ray projection should match the sample positions, pixel spacing and field of view before comparing pixels.
+
+With `column_density = true`, the column map is the exact finite-pixel integral of the piecewise-constant grid,
+
+$$
+\Sigma_p = \frac{1}{A_p} \sum_i \rho_i\,\operatorname{Vol}(V_i \cap P_p).
+$$
+
+Here $V_i$ is a voxel and $P_p$ is the prism defined by the pixel footprint. The sum of $A_p\Sigma_p$ equals the mass covered by the aperture and recovers the full cloud mass in an enclosing image. This operator also supports other scalar volumetric weights through `project_column`. Finite-depth Stokes uses the ordered subray calculation above.
+
+Build and reuse the camera outside JIT when differentiating material fields. Rebuild it when the view, grid shape or spacing changes. The same setup is automatic from `run_forward` and the CLI.
+
+```python
+from jaxpolrt import prepare_forward_camera, prepare_line_catalogs, render_forward
+
+camera = prepare_forward_camera(config, fields)
+catalogs = prepare_line_catalogs(config)
+predict = jax.jit(lambda data: render_forward(config, data, camera=camera, line_catalogs=catalogs))
+```
+
+To adapt an existing axis TOML using the CLI, use `--set observation.los_axis=false` together with `--set 'observation.oblique={los_direction=[1,1,1], subpixels=2}'`.
+
 ## Read the outputs
 
 The Python result is a mapping of JAX arrays. CLI NPZ files store the same arrays with an additional scalar `metadata_json` string. Enabled products have these keys.
@@ -145,6 +179,8 @@ The Python result is a mapping of JAX arrays. CLI NPZ files store the same array
 | `dust_boundary_iquv`, `zeeman_boundary_iquv` | `(nfreq, 4)` | Incident Stokes intensity in the same units. Subtract `boundary[:, None, None, :]` from the corresponding cube for contrast. |
 | `line_velocity_receding_m_s` | `(nfreq,)` | Radio velocity in m s⁻¹. Increasing velocity means decreasing frequency. |
 | `pixel_size_m` | `(2,)` | Pixel spacing in sky-axis order and metres. |
+| `pixel_x_edges_m`, `pixel_y_edges_m` | `(nx_camera + 1,)`, `(ny_camera + 1,)` | Oblique camera pixel boundaries relative to the centre of the projected grid. |
+| `column_density_kg_m2` | `(nx_camera, ny_camera)` | Exact pixel-averaged mass column when requested for an oblique camera. |
 
 ```python
 import json
@@ -159,7 +195,7 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
     print(metadata["los_axis"], metadata["observer_side"], contrast.shape)
 ```
 
-The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. `los_axis` points into the cloud. `observer_side` points toward the observer. `camera_axes_in_world` gives the photon basis, and `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
+The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. For axis-aligned cameras, `los_axis` points into the cloud and `observer_side` points toward the observer. For an oblique camera, `los_direction` is a normalized world vector and the rows of `camera_axes_in_world` give the numeric photon basis. `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
 
 Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Independent windows add a leading transition axis to the cube, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Vacuum cells have zero fractions, iterations and balance error, and are marked converged because they require no physical population solution. Check the convergence mask before interpreting that model's spectra.
 

@@ -254,13 +254,25 @@ python benchmarks/forward_workflow.py --crop /tmp/cats64.npz \
   --output-dir /tmp/jaxpolrt-forward-validation
 ```
 
+## Oblique camera and conservative columns
+
+The oblique camera precomputes Cartesian segment geometry for equal-area subpixel midpoint rays. Dust and each line group propagate from the far boundary to the observer on each ray. The pixel then averages emergent Stokes. The optional column product uses the exact intersection volumes of the voxels and the orthographic pixel prisms. Both products differentiate with respect to material fields at fixed geometry. [Camera configuration](forward.md#oblique-orthographic-camera)
+
+On an oblique real CATS $6\times5\times7$ crop, an independent voxel-intersection and matrix-eigenmode calculation agrees with the dust IQU and OH IQUV to $3.85\times10^{-15}$ and $1.43\times10^{-11}$ of the corresponding Stokes peaks. Peak optical depths are 3.45 and 5.62. Directional derivatives relative to independent centered differences agree to $5.09\times10^{-10}$ and $1.16\times10^{-7}$. The exact column map conserves total mass to $4.44\times10^{-16}$ relative. Comparing the ray-sampled column with the exact map, the maximum pixel difference falls from 5.93% of peak with one ray per pixel to 0.051% with eight rays per pixel axis. [Numerical report](oblique_forward_report.json)
+
+For the CoreFinder threshold mask, the nonzero-density bounding box spans $61\times110\times42$ cells. The exact column sum at depth direction $(1,1,1)$ matches the 3D mass to $8.19\times10^{-16}$ relative. The differentiated mass gives the input cell volumes to within $6.44\times10^{-15}$ relative. The column-map relative L1 error of midpoint rays falls from 3.29% for one ray to 0.155% for a $4\times4$ subpixel grid. These checks used JAX 0.12.1 CPU FP64.
+
+```sh
+python benchmarks/oblique_forward.py --report /tmp/jaxpolrt-oblique.json
+```
+
 ## Forward roadmap
 
 The package reproduces selected calculations with the same prescribed material fields, coefficients, boundary conditions and conventions. The RADMC-3D CO camera comparison uses the same supplied populations and matched widths. The POLARIS OH comparison matches the Zeeman opacity normalization and Stokes V convention. [Forward workflow](forward.md) · [CO comparison](#non-lte-co-at-finite-optical-depth) · [OH comparison](#matched-oh-comparison-with-polaris)
 
 | Proposed milestone | Forward result and acceptance case |
 | --- | --- |
-| M15 · Common rays and coupled transfer | Use fixed Cartesian ray paths for oblique views and accumulate line and dust coefficients in the same cells before ordered Stokes propagation. Validate both single-process limits and a finite-depth case with unequal gas and dust temperatures, velocity gradients and background illumination. For weak contrast, propagate the contrast with respect to the boundary directly and validate it against a slab solution. |
+| M15 · Coupled transfer | The oblique geometry is available. Accumulate line and dust coefficients in the same cells before ordered Stokes propagation. Validate both single-process limits and a finite-depth case with unequal gas and dust temperatures, velocity gradients and background illumination. For weak contrast, propagate the contrast with respect to the boundary directly and validate it against a slab solution. |
 | M16 · Dust radiative equilibrium | Solve for dust temperature with prescribed radiation sources and frequency-dependent dust opacities. Compare the energy budget, temperature and continuum maps with RADMC-3D before adding self-consistent grain alignment or realistic polarized scattering. Use POLARIS as a reference for alignment and polarized dust transfer. |
 | M17 · Non-local molecular excitation | Quantify the error of local escape probability for two CO lines in a finite-depth cloud against a non-local reference such as LOC or Magritte. Compare populations, spectra and maps on matching inputs. Use that comparison to scope a deterministic non-local solver and its derivatives. |
 

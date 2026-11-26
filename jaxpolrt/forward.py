@@ -3,26 +3,63 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
 from jax import Array, checkpoint, config as jax_config, lax, vmap
+from jax.core import Tracer
 import jax.numpy as jnp
 from jax.typing import ArrayLike
+import numpy as np
 
 from .config import _OBSERVER_AXES, _opposite_axis
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
 from .line_model import prepare_cloud_line, render_cloud_line
 from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
+from .oblique import ObliqueCamera, prepare_oblique_camera
+from .projection import ConservativeProjection, prepare_conservative_projection, project_column
 from .zeeman import render_zeeman_triplet
 
 if TYPE_CHECKING:
-    from .config import ForwardConfig
+    from .config import ForwardConfig, ObliqueConfig
 
 
 _AXES = {"x": (1, 2, 0), "y": (2, 0, 1), "z": (0, 1, 2)}
 _MASS_PER_H2_KG = 2.8 * 1.6735575e-27
+
+
+@dataclass(frozen=True, eq=False)
+class _ForwardCamera:
+    camera: ObliqueCamera
+    projection: ConservativeProjection | None
+    settings: ObliqueConfig
+
+
+def _cell_size_value(config, fields):
+    size = config.input.cell_size_m
+    if size is None:
+        size = fields.get("cell_size_m")
+    if size is None:
+        raise ValueError("supply cell_size_m through the input config or fields")
+    return size
+
+
+def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> _ForwardCamera | None:
+    """Build static ray and optional pixel-volume geometry before JIT."""
+    oblique = config.observation.oblique
+    if oblique is None:
+        return None
+    if "density" not in fields:
+        raise ValueError("fields require density in kg m^-3")
+    camera = prepare_oblique_camera(
+        np.shape(fields["density"]), _cell_size_value(config, fields), oblique.los_direction,
+        sky_up=oblique.sky_up, pixel_size_m=oblique.pixel_size_m, image_shape=oblique.image_shape,
+        subpixels=oblique.subpixels,
+    )
+    projection = prepare_conservative_projection(camera) if oblique.column_density else None
+    return _ForwardCamera(camera, projection, oblique)
 
 
 def _view(view: str | None, los_axis: str | None = None) -> tuple[tuple[int, int, int], int]:
@@ -228,29 +265,10 @@ def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges)
         outputs[stem + "_receiver_iquv"] = contrast
 
 
-def _render_view(config, fields, density, cell_size, world_velocity, world_field, variance, prepared, los_axis):
-    axes, sign = _view(None, los_axis)
-
-    def orient(value):
-        return _in_camera(value, axes, sign)
-
-    dtype, shape = density.dtype, density.shape
-    ds = cell_size[axes[2]]
-    pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
-    outputs = {"pixel_size_m": pixel_size}
+def _render_transport(config, fields, density, prepared, orient, ds, velocity, field, los_variance):
+    outputs = {}
     observation = config.observation
-    beam = _beam(observation, pixel_size)
-    receiver_edges = observation.receiver_velocity_edges_m_s
-    if receiver_edges is not None:
-        receiver_edges = jnp.asarray(receiver_edges, dtype=dtype)
-        outputs["receiver_velocity_edges_receding_m_s"] = receiver_edges
-    field = jnp.stack((
-        sign * orient(world_field[..., axes[0]]),
-        orient(world_field[..., axes[1]]),
-        sign * orient(world_field[..., axes[2]]),
-    ), axis=-1)
-    velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
-    los_variance = None if variance is None else orient(variance[..., axes[2]])
+    dtype, shape = density.dtype, density.shape
     camera_density = orient(density)
     dust = config.dust
     if dust is not None:
@@ -261,8 +279,6 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
         frequency = jnp.asarray(observation.dust_frequencies_hz, dtype=dtype)
         cube, boundary = _render_dust(dust, frequency, camera_density, orient(temperature), field, orient(alignment), ds)
         outputs.update(dust_iquv=cube, dust_boundary_iquv=boundary, dust_frequency_hz=frequency)
-        if beam is not None:
-            outputs["dust_beam_iquv"] = convolve_stokes_beam(cube - boundary[:, None, None, :], beam)
     line = config.zeeman
     if line is not None:
         temperature = _scalar_field(
@@ -270,10 +286,6 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
         )
         products = _render_zeeman(line, observation, config.run, camera_density, orient(temperature), velocity, field, ds)
         outputs.update(products)
-        _observe_line(
-            outputs, "zeeman", products["zeeman_iquv"], products["zeeman_boundary_iquv"],
-            products["line_velocity_receding_m_s"], beam, receiver_edges,
-        )
     for line, state in zip(config.lines, prepared, strict=True):
         channels = jnp.linspace(line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype)
         products = render_cloud_line(
@@ -282,15 +294,108 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
         )
         prefix = "line_" + line.name
         outputs.update({prefix + "_" + key: value for key, value in products.items()})
+    return outputs
+
+
+def _apply_observation(config, outputs, pixel_size):
+    outputs["pixel_size_m"] = pixel_size
+    observation = config.observation
+    beam = _beam(observation, pixel_size)
+    receiver = observation.receiver_velocity_edges_m_s
+    if receiver is not None:
+        receiver = jnp.asarray(receiver, dtype=pixel_size.dtype)
+        outputs["receiver_velocity_edges_receding_m_s"] = receiver
+    if config.dust is not None and beam is not None:
+        contrast = outputs["dust_iquv"] - outputs["dust_boundary_iquv"][:, None, None, :]
+        outputs["dust_beam_iquv"] = convolve_stokes_beam(contrast, beam)
+    if config.zeeman is not None:
         _observe_line(
-            outputs, prefix, products["iquv"], products["boundary_iquv"],
-            products["velocity_receding_m_s"], beam, receiver_edges,
+            outputs, "zeeman", outputs["zeeman_iquv"], outputs["zeeman_boundary_iquv"],
+            outputs["line_velocity_receding_m_s"], beam, receiver,
+        )
+    for line in config.lines:
+        stem = f"line_{line.name}"
+        _observe_line(
+            outputs, stem, outputs[stem + "_iquv"], outputs[stem + "_boundary_iquv"],
+            outputs[stem + "_velocity_receding_m_s"], beam, receiver,
         )
     return outputs
 
 
+def _render_view(config, fields, density, cell_size, world_velocity, world_field, variance, prepared, los_axis):
+    axes, sign = _view(None, los_axis)
+
+    def orient(value):
+        return _in_camera(value, axes, sign)
+
+    field = jnp.stack((
+        sign * orient(world_field[..., axes[0]]),
+        orient(world_field[..., axes[1]]),
+        sign * orient(world_field[..., axes[2]]),
+    ), axis=-1)
+    velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
+    los_variance = None if variance is None else orient(variance[..., axes[2]])
+    products = _render_transport(
+        config, fields, density, prepared, orient, cell_size[axes[2]], velocity, field, los_variance,
+    )
+    pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
+    return _apply_observation(config, products, pixel_size)
+
+
+def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, geometry):
+    camera = geometry.camera
+    basis = jnp.asarray(camera.basis, dtype=density.dtype)
+    world_los_velocity = None if world_velocity is None else world_velocity @ -basis[2]
+    world_los_variance = None if variance is None else variance @ (basis[2] ** 2)
+    fields_camera_basis = world_field @ basis.T
+    nx, ny, nsub, nseg = camera.paths.length.shape
+    count = nx * ny
+    batch = min(geometry.settings.ray_batch_size, count)
+    padding = (-count) % batch
+    images = {"dust_iquv", "zeeman_iquv", *(f"line_{line.name}_iquv" for line in config.lines)}
+
+    def ray_tiles(value):
+        flat = jnp.asarray(value).reshape(count, nsub, nseg)
+        # The geometry is stored near first. Transfer runs far to near.
+        return jnp.pad(flat, ((0, padding), (0, 0), (0, 0))).reshape(-1, batch, nsub, nseg)[..., ::-1]
+
+    def render_tile(tile):
+        indices, lengths = tile
+
+        def orient(value):
+            return value if value.ndim == 0 else value.reshape(-1)[indices]
+
+        field = jnp.stack(tuple(orient(fields_camera_basis[..., i]) for i in range(3)), axis=-1)
+        velocity = None if world_los_velocity is None else orient(world_los_velocity)
+        los_variance = None if world_los_variance is None else orient(world_los_variance)
+        products = _render_transport(
+            config, fields, density, prepared, orient, lengths, velocity, field, los_variance,
+        )
+        return {key: product.mean(axis=-2) if key in images else product for key, product in products.items()}
+
+    # Bound material gathers and transport intermediates separately from the
+    # output cube. Reverse-mode AD recomputes each pixel tile as needed.
+    tiles = lax.map(checkpoint(render_tile), (
+        ray_tiles(camera.paths.cell_index), ray_tiles(camera.paths.length).astype(density.dtype),
+    ))
+    outputs = {}
+    for name, value in tiles.items():
+        if name in images:
+            pixels = jnp.moveaxis(value, 0, -3)
+            pixels = pixels.reshape(*pixels.shape[:-3], count + padding, 4)[..., :count, :]
+            outputs[name] = pixels.reshape(*pixels.shape[:-2], nx, ny, 4)
+        else:
+            outputs[name] = value[0]
+    outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
+    outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
+    if geometry.projection is not None:
+        outputs["column_density_kg_m2"] = project_column(density, geometry.projection)
+    pixel_size = jnp.asarray(camera.pixel_size_m, dtype=density.dtype)
+    return _apply_observation(config, outputs, pixel_size)
+
+
 def render_forward(
-    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(),
+    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -326,6 +431,9 @@ def render_forward(
     Multi-view results prefix individual camera outputs with view_product_prefix.
     For named lines, call prepare_line_catalogs outside JIT and pass the
     result as line_catalogs. The config and catalogs are fixed while tracing.
+    For an oblique view, pass the result of prepare_forward_camera as
+    camera. This freezes geometry and allows material fields to be traced.
+    Rebuild the camera when the grid spacing, shape or view changes.
     """
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
@@ -339,11 +447,24 @@ def render_forward(
         raise ValueError("density must be a nonempty three-dimensional XYZ grid")
     shape = density.shape
 
-    cell_size = config.input.cell_size_m
-    if cell_size is None:
-        cell_size = fields.get("cell_size_m")
-    if cell_size is None:
-        raise ValueError("supply cell_size_m through the input config or fields")
+    oblique = config.observation.oblique
+    if oblique is not None:
+        if camera is None or camera.camera.grid_shape != shape or camera.settings != oblique:
+            raise ValueError("prepare_forward_camera must match the oblique view and density grid")
+        cell_size = camera.camera.cell_size_m
+        supplied_size = config.input.cell_size_m
+        if supplied_size is None:
+            supplied_size = fields.get("cell_size_m")
+        if supplied_size is not None and not isinstance(supplied_size, Tracer):
+            supplied_size = np.asarray(supplied_size, dtype=np.float64)
+            if supplied_size.shape not in ((), (3,)) or not np.array_equal(
+                np.broadcast_to(supplied_size, (3,)), cell_size,
+            ):
+                raise ValueError("rebuild the oblique camera after changing cell_size_m")
+    else:
+        if camera is not None:
+            raise ValueError("camera applies to an oblique observation")
+        cell_size = _cell_size_value(config, fields)
     cell_size = _real_array(cell_size, dtype, "cell_size_m")
     if cell_size.shape not in ((), (3,)):
         raise ValueError("cell_size_m must be a scalar or an XYZ vector")
@@ -377,6 +498,10 @@ def render_forward(
         state = prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype)
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
+
+    if oblique is not None:
+        outputs.update(_render_oblique(config, fields, density, velocity, field, variance, prepared, camera))
+        return outputs
 
     views = config.observation.los_axes or (config.observation.los_axis,)
     for los_axis in views:

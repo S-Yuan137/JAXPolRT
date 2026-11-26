@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import tomllib
 
+from .oblique import _sky_basis, _unit_vector
+
 
 _SCHEMA_VERSION = 1
 _OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*")
@@ -96,10 +98,23 @@ class LineConfig:
 
 
 @dataclass(frozen=True)
+class ObliqueConfig:
+    """Static parallel-ray camera with the line of sight positive away."""
+
+    los_direction: tuple[float, float, float]
+    sky_up: tuple[float, float, float] | None = None
+    pixel_size_m: tuple[float, float] | None = None
+    image_shape: tuple[int, int] | None = None
+    subpixels: int = 2
+    ray_batch_size: int = 64
+    column_density: bool = False
+
+
+@dataclass(frozen=True)
 class ObservationConfig:
     """Resolved observer side and positive-receding spectral sampling."""
 
-    view: str = "+z"
+    view: str | None = "+z"
     dust_frequencies_hz: tuple[float, ...] | None = None
     line_velocity_min_m_s: float | None = None
     line_velocity_max_m_s: float | None = None
@@ -110,10 +125,13 @@ class ObservationConfig:
     distance_m: float | None = None
     receiver_velocity_edges_m_s: tuple[float, ...] | None = None
     beam_half_width: int = 8
+    oblique: ObliqueConfig | None = None
 
     @property
-    def los_axis(self) -> str:
-        """World direction of increasing depth from the observer into the cloud."""
+    def los_axis(self) -> str | None:
+        """Signed world axis of increasing depth for an axis-aligned view."""
+        if self.oblique is not None:
+            return None
         return self.los_axes[0] if self.los_axes else _opposite_axis(self.view)
 
 
@@ -339,11 +357,58 @@ def _velocity_sampling(values, section, *, defaults=(None, None, None), required
     return lower, upper, count
 
 
+def _oblique_config(settings):
+    section = "observation.oblique"
+    values = _section({section: settings}, section, ObliqueConfig)
+    los = _vector(_required(values, section, "los_direction"), f"{section}.los_direction")
+    if len(los) != 3 or not any(los):
+        raise ValueError(f"{section}.los_direction must be a nonzero XYZ vector")
+    up = values.get("sky_up")
+    if up is not None:
+        up = _vector(up, f"{section}.sky_up")
+        if len(up) != 3 or not any(up):
+            raise ValueError(f"{section}.sky_up must be a nonzero XYZ vector")
+        try:
+            _sky_basis(_unit_vector(los, "los_direction"), up)
+        except ValueError as error:
+            raise ValueError(f"{section}.{error}") from error
+    pixels = values.get("pixel_size_m")
+    if pixels is not None:
+        pixels = _scalar_or_vector(pixels, f"{section}.pixel_size_m", positive=True)
+        if not isinstance(pixels, tuple):
+            pixels = (pixels, pixels)
+        if len(pixels) != 2:
+            raise ValueError(f"{section}.pixel_size_m must be a scalar or an (x, y) pair")
+    image = values.get("image_shape")
+    if image is not None:
+        if isinstance(image, (str, bytes, Mapping)) or not isinstance(image, Iterable):
+            raise ValueError(f"{section}.image_shape must be an (nx, ny) pair of integers")
+        image = tuple(_integer(item, f"{section}.image_shape", minimum=1) for item in image)
+        if len(image) != 2:
+            raise ValueError(f"{section}.image_shape must be an (nx, ny) pair of integers")
+    return ObliqueConfig(
+        los_direction=los, sky_up=up, pixel_size_m=pixels, image_shape=image,
+        subpixels=_integer(values.get("subpixels", 2), f"{section}.subpixels", minimum=1),
+        ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
+        column_density=_boolean(values.get("column_density", False), f"{section}.column_density"),
+    )
+
+
 def _observation_config(values, dust, zeeman, named_lines):
     los_axis, los_axes, legacy_view = (values.get(key) for key in ("los_axis", "los_axes", "view"))
-    if sum(value is not None for value in (los_axis, los_axes, legacy_view)) > 1:
-        raise ValueError("choose observation.los_axis, observation.los_axes or legacy observation.view")
-    if los_axes is not None:
+    oblique = values.get("oblique")
+    oblique = None if oblique is None or oblique is False else _oblique_config(oblique)
+    if oblique is not None:
+        los_axis, los_axes, legacy_view = (
+            None if value is False else value for value in (los_axis, los_axes, legacy_view)
+        )
+    if sum(value is not None for value in (los_axis, los_axes, legacy_view, oblique)) > 1:
+        raise ValueError(
+            "choose observation.los_axis, observation.los_axes, observation.oblique or legacy observation.view",
+        )
+    if oblique is not None:
+        view = None
+    elif los_axes is not None:
         if isinstance(los_axes, (str, bytes, Mapping)) or not isinstance(los_axes, Iterable):
             raise ValueError("observation.los_axes must be a sequence of signed axes")
         los_axes = tuple(_choice(axis, "observation.los_axes", _OBSERVER_AXES) for axis in los_axes)
@@ -386,7 +451,7 @@ def _observation_config(values, dust, zeeman, named_lines):
     return ObservationConfig(
         view, dust_frequencies, lower, upper, channels, los_axes, beam,
         _number(values.get("beam_position_angle_deg", 0), "observation.beam_position_angle_deg"),
-        distance, receiver, _integer(values.get("beam_half_width", 8), "observation.beam_half_width"),
+        distance, receiver, _integer(values.get("beam_half_width", 8), "observation.beam_half_width"), oblique,
     )
 
 
@@ -562,9 +627,12 @@ def config_to_mapping(config: ForwardConfig) -> dict:
     result = json_value(asdict(config))
     observation = result["observation"]
     observation.pop("view")
+    if observation["oblique"] is None:
+        observation.pop("oblique")
     if observation["los_axes"] is None:
         observation.pop("los_axes")
-        observation["los_axis"] = config.observation.los_axis
+        if config.observation.oblique is None:
+            observation["los_axis"] = config.observation.los_axis
     models = {}
     for line in result.pop("lines"):
         name = line.pop("name")

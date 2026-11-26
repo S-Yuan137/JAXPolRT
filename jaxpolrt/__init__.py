@@ -14,7 +14,7 @@ from .dust import (
     thermal_dust_emissivity,
 )
 from .excitation import downward_collision_rates, solve_escape_probability
-from .forward import observer_axes, observer_projection, render_forward, view_product_prefix
+from .forward import observer_axes, observer_projection, prepare_forward_camera, render_forward, view_product_prefix
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -32,6 +32,8 @@ from .molecular import (
     render_gaussian_line,
     render_gaussian_spectrum,
 )
+from .oblique import prepare_oblique_camera
+from .projection import prepare_conservative_projection, project_column
 from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
@@ -66,7 +68,11 @@ __all__ = [
     "observer_projection",
     "planck_nu",
     "population_line_coefficients",
+    "prepare_conservative_projection",
+    "prepare_forward_camera",
     "prepare_line_catalogs",
+    "prepare_oblique_camera",
+    "project_column",
     "propagate_cell",
     "propagation_matrix",
     "radio_frequency_offset",

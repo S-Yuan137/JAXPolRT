@@ -139,7 +139,12 @@ def trace_cartesian_rays(
             # Coalesce grazing ties at edges/corners and stop at the
             # nonperiodic boundary before advancing outside the domain.
             crossing_upper = crossing * (1 + eps)
-            exiting = ray_end <= crossing_upper
+            hit = next_faces <= crossing_upper[:, None]
+            outward_face = np.where(step < 0, 0, np.asarray(shape) - 1)
+            # The analytic box exit and the accumulated cell face can differ
+            # by roundoff. A crossed outer face is decisive in grid indices.
+            crosses_boundary = np.any(hit & ~periodic & (cells == outward_face), axis=-1)
+            exiting = (ray_end <= crossing_upper) | crosses_boundary
             next_time = np.where(exiting, ray_end, crossing)
             segment_length = next_time - previous
             positive = segment_length > 0
@@ -158,7 +163,6 @@ def trace_cartesian_rays(
                 length[row, rays] = segment_length[positive]
                 segment_count[rays] += 1
 
-            hit = next_faces <= crossing_upper[:, None]
             cells += step * hit
             crossed += hit
             previous = next_time
