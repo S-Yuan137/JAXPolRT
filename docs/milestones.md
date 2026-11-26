@@ -240,13 +240,26 @@ Each LTE cell is propagated through its exact complex $2\times2$ Jones operator.
 
 The structured path preserves the augmented solver's spectra to $4.42\times10^{-15}$ of peak and its objective gradients to $3.28\times10^{-16}$ in relative L2. [Runtime and gradient records](anomalous_cn_report.json)
 
+## Unified cloud workflow
+
+M14 exposes named catalog-backed models, per-cell abundance and broadening, multiple axis-aligned views, and optional beam and receiver response through the shared Python and TOML/CLI interface. The CATS 64³ case uses three views and 113 channels per line. The CLI reproduced all six CO cubes, six dust band images and three OH IQUV cubes from the matched M12 implementation. The largest component-peak-normalized differences were $3.71\times10^{-15}$ for CO, $3.02\times10^{-15}$ for dust IQU and $4.54\times10^{-15}$ for OH IQUV. The beam and receiver products agree with independent SciPy and NumPy calculations to $1.28\times10^{-15}$ of peak. The Python directional derivative through nine simultaneous cloud perturbations agrees with M12 to $1.33\times10^{-16}$ relative. [Numerical report](forward_workflow_report.json) · [Forward configuration](forward.md#catalog-backed-models-and-receiver-products)
+
+With real POLARIS CN catalog data, a separate check used the same packaged named-line renderer on two overlapping layers and 16 CATS rays. Full-Stokes peak-normalized differences against the independent SciPy reference were $4.26\times10^{-12}$ and $1.60\times10^{-10}$ respectively. The CATS rays reached peak scalar optical depth 6.34. The results use JAX 0.12.1 CPU FP64. [Independent CN reference](../benchmarks/anomalous_reference.py)
+
+```sh
+python benchmarks/forward_workflow.py --crop /tmp/cats64.npz \
+  --co-catalog /path/to/radmc3d-2.0/examples/run_lines_lte_3d_1/molecule_co.inp \
+  --oh-gas /path/to/POLARIS/input/gas/oh@hfs.dat \
+  --oh-zeeman /path/to/POLARIS/input/gas/oh@hfs_zeeman.dat \
+  --output-dir /tmp/jaxpolrt-forward-validation
+```
+
 ## Forward roadmap
 
-The original forward target was a differentiable full-Stokes solver tested on a real three-dimensional MHD cloud. That prototype is in place. The package can reproduce selected calculations with the same prescribed material fields, coefficients, boundary conditions and conventions. The RADMC-3D CO camera comparison uses the same supplied populations and matched widths. The POLARIS OH comparison matches the Zeeman opacity normalization and Stokes V convention. The unified Python and TOML/CLI workflow currently covers thermal dust and one normal Zeeman triplet for an axis-aligned camera. [Forward workflow](forward.md) · [CO comparison](#non-lte-co-at-finite-optical-depth) · [OH comparison](#matched-oh-comparison-with-polaris)
+The package reproduces selected calculations with the same prescribed material fields, coefficients, boundary conditions and conventions. The RADMC-3D CO camera comparison uses the same supplied populations and matched widths. The POLARIS OH comparison matches the Zeeman opacity normalization and Stokes V convention. [Forward workflow](forward.md) · [CO comparison](#non-lte-co-at-finite-optical-depth) · [OH comparison](#matched-oh-comparison-with-polaris)
 
 | Proposed milestone | Forward result and acceptance case |
 | --- | --- |
-| M14 · Unified cloud workflow | Expose the existing CO and CN models, catalog-driven transitions, per-cell abundances, several views and optional beam/channel operators through the same Python and TOML entry points. Preserve native array inputs and outputs. Reproduce the existing CATS 64³ products and a physical directional derivative through the common entry point. |
 | M15 · Common rays and coupled transfer | Use fixed Cartesian ray paths for oblique views and accumulate line and dust coefficients in the same cells before ordered Stokes propagation. Validate both single-process limits and a finite-depth case with unequal gas and dust temperatures, velocity gradients and background illumination. For weak contrast, propagate the contrast with respect to the boundary directly and validate it against a slab solution. |
 | M16 · Dust radiative equilibrium | Solve for dust temperature with prescribed radiation sources and frequency-dependent dust opacities. Compare the energy budget, temperature and continuum maps with RADMC-3D before adding self-consistent grain alignment or realistic polarized scattering. Use POLARIS as a reference for alignment and polarized dust transfer. |
 | M17 · Non-local molecular excitation | Quantify the error of local escape probability for two CO lines in a finite-depth cloud against a non-local reference such as LOC or Magritte. Compare populations, spectra and maps on matching inputs. Use that comparison to scope a deterministic non-local solver and its derivatives. |

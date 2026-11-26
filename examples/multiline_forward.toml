@@ -1,0 +1,53 @@
+# Supply a native SI NPZ and the published spectroscopy tables.
+# All paths are relative to this file unless overridden with an absolute path.
+[input]
+format = "npz"
+path = "cloud_si.npz"
+
+[dust]
+temperature_k = 12.0
+kappa_i_m2_kg = [0.0045, 0.0015]
+kappa_p_m2_kg = [0.000675, 0.000225]
+
+[lines.co]
+mode = "escape_probability"
+catalog = "molecule_co.inp"
+levels = 8
+transitions = [1, 2]
+temperature_k = 10.0
+abundance_per_h2 = 1.0e-4
+micro_sigma_m_s = 85.0
+escape_length_m = 9.64274244e14
+collider_fractions = { "2" = 0.95, "3" = 0.05 }
+
+[lines.oh]
+mode = "triplet"
+catalog = "oh@hfs.dat"
+zeeman_catalog = "oh@hfs_zeeman.dat"
+transitions = [2, 3]
+temperature_k = 10.0
+abundance_per_h2 = 3.0e-7
+micro_sigma_m_s = 70.0
+
+[lines.cn]
+mode = "zeeman"
+catalog = "cn.dat"
+zeeman_catalog = "cn_zeeman.dat"
+transitions = [14, 15]
+temperature_k = 10.0
+abundance_per_h2 = 1.0e-8
+micro_sigma_m_s = 100.0
+line_velocity_min_m_s = -10000.0
+line_velocity_max_m_s = 2500.0
+line_channels = 251
+
+[observation]
+los_axes = ["+z", "+x"]
+dust_frequencies_hz = [6.662054622222223e11, 3.526970094117647e11]
+line_velocity_min_m_s = -2500.0
+line_velocity_max_m_s = 2500.0
+line_channels = 101
+
+[run]
+output = "cloud_multiline.npz"
+channel_batch_size = 8

@@ -10,8 +10,11 @@ import tomllib
 
 
 _SCHEMA_VERSION = 1
-_OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?")
+_OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*")
+_LINE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _OBSERVER_AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
+_LINE_MODES = ("lte", "populations", "escape_probability", "triplet", "zeeman")
+_SAMPLING_KEYS = ("line_velocity_min_m_s", "line_velocity_max_m_s", "line_channels")
 ScalarOrVector = float | tuple[float, ...]
 
 
@@ -70,6 +73,29 @@ class ZeemanConfig:
 
 
 @dataclass(frozen=True)
+class LineConfig:
+    """Resolved model and channel grid for catalog-selected transitions."""
+
+    name: str
+    mode: str
+    catalog: Path
+    transitions: tuple[int, ...]
+    line_velocity_min_m_s: float
+    line_velocity_max_m_s: float
+    line_channels: int
+    zeeman_catalog: Path | None = None
+    levels: int | None = None
+    temperature_k: float | None = None
+    abundance_per_h2: float | None = None
+    micro_sigma_m_s: float = 0.0
+    escape_length_m: float | None = None
+    collider_fractions: tuple[tuple[int, float], ...] = ()
+    background_temperature_k: float = 2.725
+    dispersion: bool | None = None
+    damping: str | None = None
+
+
+@dataclass(frozen=True)
 class ObservationConfig:
     """Resolved observer side and positive-receding spectral sampling."""
 
@@ -78,11 +104,17 @@ class ObservationConfig:
     line_velocity_min_m_s: float | None = None
     line_velocity_max_m_s: float | None = None
     line_channels: int | None = None
+    los_axes: tuple[str, ...] | None = None
+    beam_fwhm_arcsec: tuple[float, float] | None = None
+    beam_position_angle_deg: float = 0.0
+    distance_m: float | None = None
+    receiver_velocity_edges_m_s: tuple[float, ...] | None = None
+    beam_half_width: int = 8
 
     @property
     def los_axis(self) -> str:
         """World direction of increasing depth from the observer into the cloud."""
-        return _opposite_axis(self.view)
+        return self.los_axes[0] if self.los_axes else _opposite_axis(self.view)
 
 
 @dataclass(frozen=True)
@@ -105,6 +137,7 @@ class ForwardConfig:
     observation: ObservationConfig
     run: RunConfig
     schema_version: int = _SCHEMA_VERSION
+    lines: tuple[LineConfig, ...] = ()
 
 
 def _table(value, name):
@@ -287,11 +320,37 @@ def _zeeman_config(values):
     )
 
 
-def _observation_config(values, dust, zeeman):
-    los_axis, legacy_view = values.get("los_axis"), values.get("view")
-    if los_axis is not None and legacy_view is not None:
-        raise ValueError("choose observation.los_axis or legacy observation.view")
-    if los_axis is None:
+def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False):
+    lower, upper, count = (
+        values.get(key) if values.get(key) is not None else default
+        for key, default in zip(_SAMPLING_KEYS, defaults, strict=True)
+    )
+    sampling = dict(zip(_SAMPLING_KEYS, (lower, upper, count), strict=True))
+    if required:
+        for key in _SAMPLING_KEYS:
+            _required(sampling, section, key)
+    lower = _optional_number(sampling, section, _SAMPLING_KEYS[0])
+    upper = _optional_number(sampling, section, _SAMPLING_KEYS[1])
+    if count is not None:
+        count = _integer(count, f"{section}.line_channels", minimum=2)
+    if (any(value is not None and abs(value) >= 299_792_458 for value in (lower, upper))
+            or (lower is not None and upper is not None and lower >= upper)):
+        raise ValueError(f"{section} line limits must be increasing and between -c and +c")
+    return lower, upper, count
+
+
+def _observation_config(values, dust, zeeman, named_lines):
+    los_axis, los_axes, legacy_view = (values.get(key) for key in ("los_axis", "los_axes", "view"))
+    if sum(value is not None for value in (los_axis, los_axes, legacy_view)) > 1:
+        raise ValueError("choose observation.los_axis, observation.los_axes or legacy observation.view")
+    if los_axes is not None:
+        if isinstance(los_axes, (str, bytes, Mapping)) or not isinstance(los_axes, Iterable):
+            raise ValueError("observation.los_axes must be a sequence of signed axes")
+        los_axes = tuple(_choice(axis, "observation.los_axes", _OBSERVER_AXES) for axis in los_axes)
+        if not los_axes or len(los_axes) != len(set(los_axes)):
+            raise ValueError("observation.los_axes must contain distinct signed axes")
+        view = _opposite_axis(los_axes[0])
+    elif los_axis is None:
         # Existing configs expressed the side on which the observer sits.
         view = _choice("+z" if legacy_view is None else legacy_view, "observation.view", _OBSERVER_AXES)
     else:
@@ -303,19 +362,106 @@ def _observation_config(values, dust, zeeman):
         )
     elif dust_frequencies is not None:
         raise ValueError("observation.dust_frequencies_hz requires a dust section")
-    velocity_keys = ("line_velocity_min_m_s", "line_velocity_max_m_s", "line_channels")
-    lower = upper = channels = None
-    if zeeman:
-        for key in velocity_keys:
-            _required(values, "observation", key)
-        lower = _number(values[velocity_keys[0]], f"observation.{velocity_keys[0]}")
-        upper = _number(values[velocity_keys[1]], f"observation.{velocity_keys[1]}")
-        channels = _integer(values[velocity_keys[2]], f"observation.{velocity_keys[2]}", minimum=2)
-        if not -299_792_458 < lower < upper < 299_792_458:
-            raise ValueError("observation line limits must be increasing and between -c and +c")
-    elif any(values.get(key) is not None for key in velocity_keys):
-        raise ValueError("observation line sampling requires a zeeman section")
-    return ObservationConfig(view, dust_frequencies, lower, upper, channels)
+    if not (zeeman or named_lines) and any(values.get(key) is not None for key in _SAMPLING_KEYS):
+        raise ValueError("observation line sampling requires a zeeman or lines section")
+    lower, upper, channels = _velocity_sampling(values, "observation", required=zeeman)
+    beam = values.get("beam_fwhm_arcsec")
+    distance = _optional_number(values, "observation", "distance_m", positive=True)
+    if beam is not None:
+        beam = _scalar_or_vector(beam, "observation.beam_fwhm_arcsec", positive=True)
+        beam = beam if isinstance(beam, tuple) else (beam, beam)
+        if len(beam) != 2 or beam[0] < beam[1]:
+            raise ValueError("observation.beam_fwhm_arcsec must be a scalar or ordered (major, minor) pair")
+        if distance is None:
+            raise ValueError("observation.distance_m is required for a beam")
+    receiver = values.get("receiver_velocity_edges_m_s")
+    if receiver is not None:
+        if not (zeeman or named_lines):
+            raise ValueError("observation.receiver_velocity_edges_m_s requires a line model")
+        receiver = _vector(receiver, "observation.receiver_velocity_edges_m_s")
+        if len(receiver) < 2 or not all(a < b for a, b in zip(receiver, receiver[1:])):
+            raise ValueError("observation.receiver_velocity_edges_m_s must contain at least two increasing edges")
+        if max(abs(receiver[0]), abs(receiver[-1])) >= 299_792_458:
+            raise ValueError("observation.receiver_velocity_edges_m_s must be between -c and +c")
+    return ObservationConfig(
+        view, dust_frequencies, lower, upper, channels, los_axes, beam,
+        _number(values.get("beam_position_angle_deg", 0), "observation.beam_position_angle_deg"),
+        distance, receiver, _integer(values.get("beam_half_width", 8), "observation.beam_half_width"),
+    )
+
+
+def _validate_line_name(name):
+    if not _LINE_NAME.fullmatch(name):
+        raise ValueError(f"invalid line name {name!r}. Use an ASCII letter followed by letters, digits or underscores")
+    if name in ("dust", "gas", "zeeman"):
+        raise ValueError(f"line name {name!r} is reserved")
+
+
+def _line_config(name, settings, observation, base):
+    section = f"lines.{name}"
+    values = _section({section: settings}, section, LineConfig)
+    if "name" in values:
+        raise ValueError(f"{section}.name is assigned by the table key")
+    mode = _choice(_required(values, section, "mode"), f"{section}.mode", _LINE_MODES)
+    catalog = _path(_required(values, section, "catalog"), f"{section}.catalog", base)
+    transition_source = _required(values, section, "transitions")
+    if isinstance(transition_source, (str, bytes, Mapping)) or not isinstance(transition_source, Iterable):
+        raise ValueError(f"{section}.transitions must be a sequence of one-based catalog IDs")
+    transitions = tuple(_integer(item, f"{section}.transitions", minimum=1) for item in transition_source)
+    if not transitions or len(set(transitions)) != len(transitions):
+        raise ValueError(f"{section}.transitions must contain distinct catalog IDs")
+    zeeman_catalog = _path(values.get("zeeman_catalog"), f"{section}.zeeman_catalog", base)
+    levels = values.get("levels")
+    dispersion = values.get("dispersion")
+    damping = values.get("damping")
+    if mode in ("triplet", "zeeman"):
+        _required(values, section, "zeeman_catalog")
+        if levels is not None:
+            raise ValueError(f"{section}.levels applies to scalar LAMDA line models")
+    else:
+        if zeeman_catalog is not None:
+            raise ValueError(f"{section}.zeeman_catalog requires triplet or zeeman mode")
+        if levels is not None:
+            levels = _integer(levels, f"{section}.levels", minimum=2)
+    if mode == "zeeman":
+        dispersion = _boolean(True if dispersion is None else dispersion, f"{section}.dispersion")
+        damping = _choice("natural" if damping is None else damping, f"{section}.damping", ("natural", "none"))
+    elif dispersion is not None or damping is not None:
+        raise ValueError(f"{section}.dispersion and damping apply to zeeman mode")
+
+    abundance = _optional_number(values, section, "abundance_per_h2", minimum=0)
+    if mode == "populations" and abundance is not None:
+        raise ValueError(f"{section}.abundance_per_h2 is supplied by the external level populations")
+    length = _optional_number(values, section, "escape_length_m", positive=True)
+    colliders = ()
+    if mode == "escape_probability":
+        _required(values, section, "escape_length_m")
+        fractions = _table(_required(values, section, "collider_fractions"), f"{section}.collider_fractions")
+        if any(not re.fullmatch(r"[1-9][0-9]*", key) for key in fractions):
+            raise ValueError(f"{section}.collider_fractions keys must be positive integer LAMDA partner IDs")
+        colliders = tuple(
+            (int(key), _number(value, f"{section}.collider_fractions.{key}", minimum=0))
+            for key, value in fractions.items()
+        )
+    elif length is not None or values.get("collider_fractions") is not None:
+        raise ValueError(f"{section}.escape_length_m and collider_fractions apply to escape_probability mode")
+
+    lower, upper, channels = _velocity_sampling(
+        values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
+                                   observation.line_channels), required=True,
+    )
+    return LineConfig(
+        name=name, mode=mode, catalog=catalog, transitions=transitions,
+        line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,
+        zeeman_catalog=zeeman_catalog, levels=levels,
+        temperature_k=_optional_number(values, section, "temperature_k", positive=True),
+        abundance_per_h2=abundance,
+        micro_sigma_m_s=_number(values.get("micro_sigma_m_s", 0), f"{section}.micro_sigma_m_s", minimum=0),
+        escape_length_m=length, collider_fractions=colliders, dispersion=dispersion, damping=damping,
+        background_temperature_k=_number(
+            values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
+        ),
+    )
 
 
 def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
@@ -328,18 +474,29 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     if version != _SCHEMA_VERSION:
         raise ValueError(f"unsupported configuration schema_version {version}")
     base = Path.cwd() if base_dir is None else Path(base_dir).expanduser().resolve()
-    dust_setting, line_setting = mapping.get("dust"), mapping.get("zeeman")
+    dust_setting, zeeman_setting, line_setting = (mapping.get(key) for key in ("dust", "zeeman", "lines"))
     has_dust = dust_setting is not None and dust_setting is not False
-    has_zeeman = line_setting is not None and line_setting is not False
-    if not (has_dust or has_zeeman):
-        raise ValueError("a dust or zeeman section is required")
+    has_zeeman = zeeman_setting is not None and zeeman_setting is not False
+    named_settings = {} if line_setting is None or line_setting is False else _table(line_setting, "lines")
+    for name in named_settings:
+        _validate_line_name(name)
+    line_tables = {name: settings for name, settings in named_settings.items() if settings is not False}
+    if not (has_dust or has_zeeman or line_tables):
+        raise ValueError("a dust, zeeman or lines section is required")
+    for name in line_tables:
+        for suffix in ("beam", "boundary", "receiver", "rest"):
+            conflict = f"{name}_{suffix}"
+            if conflict in line_tables:
+                raise ValueError(f"line names {name!r} and {conflict!r} produce the same output key")
     observation_values = _section(mapping, "observation", ObservationConfig, extra_keys=("los_axis",))
     if dust_setting is False:
         observation_values.pop("dust_frequencies_hz", None)
-    if line_setting is False:
-        for key in ("line_velocity_min_m_s", "line_velocity_max_m_s", "line_channels"):
+    all_named_disabled = line_setting is False or (bool(named_settings) and not line_tables)
+    if not has_zeeman and not line_tables and (zeeman_setting is False or all_named_disabled):
+        for key in (*_SAMPLING_KEYS, "receiver_velocity_edges_m_s"):
             observation_values.pop(key, None)
-    observation = _observation_config(observation_values, has_dust, has_zeeman)
+    observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
+    lines = tuple(_line_config(name, settings, observation, base) for name, settings in line_tables.items())
     run = _section(mapping, "run", RunConfig)
     return ForwardConfig(
         input=_input_config(_section(mapping, "input", InputConfig), base),
@@ -353,11 +510,12 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
             overwrite=_boolean(run.get("overwrite", False), "run.overwrite"),
         ),
         schema_version=version,
+        lines=lines,
     )
 
 
 def load_config(path=None, overrides=()) -> ForwardConfig:
-    """Load TOML and apply ordered section.key=TOML_LITERAL overrides.
+    """Load TOML and apply ordered dotted-key TOML literal overrides.
 
     The configuration directory is the base for all relative paths. For
     command-line-only configurations, the base is the working directory.
@@ -380,13 +538,13 @@ def load_config(path=None, overrides=()) -> ForwardConfig:
             raise ValueError(f"override {key} must be a TOML literal") from error
         if list(parsed) != ["value"]:
             raise ValueError(f"override {key} must contain one TOML literal")
-        parent, dot, field = key.partition(".")
-        if dot:
-            if not isinstance(values.setdefault(parent, {}), dict):
+        *parents, field = key.split(".")
+        table = values
+        for parent in parents:
+            table = table.setdefault(parent, {})
+            if not isinstance(table, dict):
                 raise ValueError(f"cannot override {key} because {parent} is not a table")
-            values[parent][field] = parsed["value"]
-        else:
-            values[parent] = parsed["value"]
+        table[field] = parsed["value"]
     return config_from_mapping(values, base_dir=base)
 
 
@@ -402,6 +560,18 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         return value
 
     result = json_value(asdict(config))
-    result["observation"].pop("view")
-    result["observation"]["los_axis"] = config.observation.los_axis
+    observation = result["observation"]
+    observation.pop("view")
+    if observation["los_axes"] is None:
+        observation.pop("los_axes")
+        observation["los_axis"] = config.observation.los_axis
+    models = {}
+    for line in result.pop("lines"):
+        name = line.pop("name")
+        fractions = line.pop("collider_fractions")
+        if line["mode"] == "escape_probability":
+            line["collider_fractions"] = {str(partner): fraction for partner, fraction in fractions}
+        models[name] = line
+    if models:
+        result["lines"] = models
     return result

@@ -1,6 +1,6 @@
 # Forward workflow
 
-Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. The forward workflow renders finite-depth thermal dust and a normal Zeeman triplet with prescribed or LTE opacity.
+Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids.
 
 ```sh
 python -m pip install -e .
@@ -32,7 +32,8 @@ The default uses the entire stored cuboid. Set `input.core_mask_only=true` to us
 | `[input]` | Choose `arrays` in Python or `npz` or `corefinder` for a file path. Specify `cell_size_m` if the data omit it or to override the geometry. Unit conversion factors and mask settings apply to CoreFinder inputs. |
 | `[dust]` | Set `temperature_k`, scalar or per-band `kappa_i_m2_kg` and `kappa_p_m2_kg`, `alignment`, and the incident blackbody `background_temperature_k`. The dust opacities are per unit mass of the supplied material density. |
 | `[zeeman]` | Set `temperature_k`, `rest_frequency_hz`, signed `coefficient_hz_per_t`, and the incident blackbody temperature. Supply either a total Gaussian velocity width `sigma_velocity_m_s` or `micro_sigma_m_s` and `molecular_mass_kg` for thermal plus microturbulent broadening. For prescribed opacity use `integrated_extinction_hz_m2_kg`. For LTE opacity supply `abundance_per_h2`, `einstein_a_s`, `level_energies_k`, `level_weights`, and zero-based `upper_level` and `lower_level`. The abundance conversion uses 2.8 hydrogen masses of gas per H₂ molecule. |
-| `[observation]` | Set `los_axis` to `+x`, `-x`, `+y`, `-y`, `+z`, or `-z` in the direction from the observer into the cloud. Set `dust_frequencies_hz` for dust. The line uses an inclusive velocity grid from `line_velocity_min_m_s` through `line_velocity_max_m_s`, with `line_channels` points. |
+| `[lines.<name>]` | Select a catalog, transition IDs and an excitation or Zeeman mode. Models may override the common velocity grid. |
+| `[observation]` | Select a signed world axis with `los_axis` or an ordered list with `los_axes`. These directions point from the observer into the cloud. Supply `dust_frequencies_hz` for dust. The native velocity grid runs inclusively from `line_velocity_min_m_s` to `line_velocity_max_m_s` with `line_channels` points. Optional beam or receiver settings add observed products. |
 | `[run]` | Set `precision`, `channel_batch_size`, the NPZ `output` path for CLI runs, and `overwrite` to permit replacement of a previous output. The default is `float64`. |
 
 Each physics section enables its corresponding product. Omit the section or set the top-level key to false to disable that product. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
@@ -49,6 +50,33 @@ jaxpolrt forward \
   --set 'run.output="my_dust.npz"'
 ```
 
+### Catalog-backed models and receiver products
+
+Each named model supplies `catalog` as a file path and `transitions` as a list of one-based transition IDs in output order. In all LTE and local escape models, `abundance_per_h2` specifies a number ratio and JAXPolRT uses 2.8 hydrogen masses of gas per H₂ molecule. `micro_sigma_m_s` is a one-dimensional Gaussian standard deviation. Select the excitation and propagation with `mode`.
+
+| Mode | Catalogs and model |
+| --- | --- |
+| `lte` | LAMDA gas data and LTE level populations. Supply the molecule abundance. |
+| `populations` | LAMDA gas data and supplied level number densities. Supply `<name>_populations_m3` in the grid arrays, with the catalog level axis last. |
+| `escape_probability` | LAMDA gas data and local finite-column excitation. Supply the abundance, `escape_length_m` and `collider_fractions`, a table that maps LAMDA partner IDs to number fractions relative to H₂. An input such as `{ "2" = 0.95, "3" = 0.05 }` selects para- and ortho-H₂ in the example CO catalog. Population convergence is reported per cell. |
+| `triplet` | POLARIS gas and `zeeman_catalog` splitting data for Gaussian triplets with equal upper and lower Landé factors, such as the OH main lines. Each transition has its own spectral window. |
+| `zeeman` | POLARIS gas and `zeeman_catalog` splitting data. Combine the selected LTE transitions in one window with the first selected rest frequency as its origin. The default includes magneto-optical dispersion and natural Lorentz damping. Use `dispersion = false` or `damping = "none"` to control these terms. |
+
+For scalar LAMDA models, use `levels` to retain a subset of the lowest catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. A named line group and the dust continuum are propagated separately. Only overlapping Zeeman transitions within the same `zeeman` group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
+
+This command inspects the example with only OH enabled. The named `--set` overrides accept the same TOML literals as the rest of the workflow. Omit `--print-config` to render once the input and catalog paths point to your files.
+
+```sh
+jaxpolrt forward --config examples/multiline_forward.toml \
+  --set 'input.path="/data/cloud_si.npz"' \
+  --set 'lines.co=false' --set 'lines.cn=false' \
+  --set 'lines.oh.catalog="/data/oh@hfs.dat"' \
+  --set 'lines.oh.zeeman_catalog="/data/oh@hfs_zeeman.dat"' \
+  --set 'run.output="/tmp/oh_views.npz"' --print-config
+```
+
+Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
+
 ## Native array inputs
 
 File inputs and direct Python inputs use the same physical names once loaded. Native NPZ data use the array names below and SI units. CoreFinder conversion is applied at its file-loading boundary.
@@ -57,10 +85,12 @@ File inputs and direct Python inputs use the same physical names once loaded. Na
 | --- | --- | --- |
 | `density` | `(nx, ny, nz)` | kg m⁻³. Nonnegative mass density. |
 | `magnetic_field` | Broadcastable to `(nx, ny, nz, 3)` | T. Cartesian `(Bx, By, Bz)` in world coordinates. Required for Zeeman transfer and dust with polarized opacity. |
-| `velocity` | Broadcastable to `(nx, ny, nz, 3)` | m s⁻¹. Cartesian `(vx, vy, vz)` in world coordinates for Zeeman transfer. |
+| `velocity` | Broadcastable to `(nx, ny, nz, 3)` | m s⁻¹. Cartesian `(vx, vy, vz)` in world coordinates for line transfer. |
 | `cell_size_m` | Scalar or `(3,)` | m. Cell spacing in world XYZ order. Can be supplied by configuration. |
 | `temperature_k`, `dust_temperature_k`, `gas_temperature_k` | Scalar or broadcastable to density | K. The model-specific field takes precedence over the shared field, then the scalar model configuration provides the fallback. |
 | `dust_alignment` | Scalar or broadcastable to density | Optional grain alignment in $[0,1]$. |
+
+For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `co_populations_m3` with shape `(..., nlevel)` in `populations` mode. The leading dimensions broadcast to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and adds the line-of-sight variance to named line profiles. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over that model's transition and channel axes. It overrides the radiometric boundary. The local escape solver still uses the configured isotropic blackbody for excitation.
 
 Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
 
@@ -81,6 +111,16 @@ fields = {
 }
 images = jax.jit(lambda data: render_forward(config, data))(fields)
 print(images["dust_iquv"].shape)
+```
+
+For a catalog-backed calculation, `run_forward(config, fields=fields)` or `run_forward(config)` prepares the catalogs automatically. In repeated JIT evaluations, prepare them once outside the traced function.
+
+```python
+from jaxpolrt import load_config, prepare_line_catalogs, render_forward
+
+config = load_config("examples/multiline_forward.toml")
+catalogs = prepare_line_catalogs(config)
+predict = jax.jit(lambda data: render_forward(config, data, line_catalogs=catalogs))
 ```
 
 ## Observer convention
@@ -120,6 +160,10 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
 ```
 
 The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. `los_axis` points into the cloud. `observer_side` points toward the observer. `camera_axes_in_world` gives the photon basis, and `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
+
+Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Independent windows add a leading transition axis to the cube, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Check the convergence mask before interpreting that model's spectra.
+
+When there are several views, a key such as `view_pz__line_oh_iquv` denotes the `+z` depth direction and `view_mx__line_oh_iquv` denotes `-x`. A single view uses unprefixed keys. World-grid excitation is shared by the views and always has unprefixed keys. The `views` and `catalogs` metadata record the camera bases, model file paths and catalog checksums. Enabled observation products use `_beam_iquv` and `_receiver_iquv` suffixes. The receiver velocity edges are recorded as `receiver_velocity_edges_receding_m_s` with the same view prefix as the corresponding cube.
 
 ## CoreFinder validation
 

@@ -2,6 +2,7 @@
 
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
+from .catalogs import load_anomalous_catalog, load_lamda_catalog
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
 from .diagnostics import linear_polarization, weak_zeeman_fit
@@ -13,7 +14,7 @@ from .dust import (
     thermal_dust_emissivity,
 )
 from .excitation import downward_collision_rates, solve_escape_probability
-from .forward import observer_axes, observer_projection, render_forward
+from .forward import observer_axes, observer_projection, render_forward, view_product_prefix
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -21,6 +22,7 @@ from .instrument import (
     spectral_channel_weights,
 )
 from .interferometry import baselines_in_wavelengths, sample_stokes_visibilities
+from .line_model import prepare_line_catalogs
 from .molecular import (
     gaussian_doppler_offsets,
     gaussian_doppler_parameters,
@@ -54,14 +56,17 @@ __all__ = [
     "gaussian_doppler_parameters",
     "integrate_optically_thin",
     "linear_polarization",
+    "load_anomalous_catalog",
     "load_config",
     "load_corefinder",
     "load_forward_fields",
+    "load_lamda_catalog",
     "lte_line_integrated_extinction",
     "observer_axes",
     "observer_projection",
     "planck_nu",
     "population_line_coefficients",
+    "prepare_line_catalogs",
     "propagate_cell",
     "propagation_matrix",
     "radio_frequency_offset",
@@ -83,6 +88,7 @@ __all__ = [
     "thermal_dust_coefficients",
     "thermal_dust_emissivity",
     "trace_cartesian_rays",
+    "view_product_prefix",
     "voigt_line_profile",
     "weak_zeeman_emissivity",
     "weak_zeeman_fit",

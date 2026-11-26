@@ -1,5 +1,6 @@
 """Whole-workflow checks for observer conventions and array archives."""
 
+import hashlib
 import json
 
 import jax
@@ -7,8 +8,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from jaxpolrt import (
-    config_from_mapping, config_to_mapping, linear_polarization,
-    observer_projection, render_forward, weak_zeeman_fit,
+    config_from_mapping, config_to_mapping, linear_polarization, load_config,
+    observer_projection, render_forward, run_forward, weak_zeeman_fit,
 )
 from jaxpolrt.workflow import main
 
@@ -158,6 +159,116 @@ output = "image.npz"
         np.testing.assert_allclose(product["line_frequency_offset_hz"], -np.array([-10, 0, 10]) * 1.667359e9 / _C)
         assert product["dust_iquv"].shape == (1, 4, 2, 4)
         np.testing.assert_array_equal(product["pixel_size_m"], [3e14, 1e14])
+
+
+def test_named_molecular_cameras_match_ordered_slabs_in_python_and_npz(tmp_path):
+    catalog = tmp_path / "lamda.dat"
+    catalog.write_text("Test molecule\n28\n2\n1 0 1\n2 4 3\n1\n1 2 1 7e-8 119.9169832\n0\n", encoding="utf-8")
+    rest, einstein_a, micro, background = 119.9169832e9, 7e-8, 32.0, 4.0
+    cell_size = (1.6e14, 1e14, 2.1e14)
+    density = 1e-17 * np.array([[[1.3, 0.8]], [[0.7, 2.4]]])
+    temperature = np.array([[[10., 12.]], [[20., 8.]]])
+    abundance = 1e-5 * np.array([[[2.5, 4.0]], [[6.2, 2.0]]])
+    velocity = np.array([[[[30., 0., -40.], [-50., 0., 60.]]], [[[40., 0., -80.], [25., 0., 20.]]]])
+    ratio = 3 * np.exp(-_H * rest / (_K * temperature))
+    lower = density * abundance / (2.8 * 1.6735575e-27) / (1 + ratio)
+    upper = ratio * lower
+    fields = {
+        "density": density, "gas_temperature_k": temperature, "velocity": velocity,
+        "demo_abundance_per_h2": abundance, "given_populations_m3": np.stack((lower, upper), axis=-1),
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    source = tmp_path / "scene.toml"
+    source.write_text("""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = [1.6e14, 1e14, 2.1e14]
+[observation]
+los_axes = ["+z", "-x"]
+line_velocity_min_m_s = -160
+line_velocity_max_m_s = 160
+line_channels = 5
+receiver_velocity_edges_m_s = [-200, -40, 200]
+[lines.demo]
+mode = "lte"
+catalog = "lamda.dat"
+transitions = [1]
+background_temperature_k = 4.0
+[lines.given]
+mode = "populations"
+catalog = "lamda.dat"
+transitions = [1]
+background_temperature_k = 4.0
+micro_sigma_m_s = 32.0
+[run]
+channel_batch_size = 2
+output = "result.npz"
+""", encoding="utf-8")
+    override = "lines.demo.micro_sigma_m_s=32.0"
+    config = load_config(source, overrides=(override,))
+    direct = run_forward(config, fields=fields)
+    main(["forward", "--config", str(source), "--set", override])
+
+    channel_velocity = np.linspace(-160, 160, 5)
+    offset = -(rest / _C) * channel_velocity
+    frequency = rest + offset
+
+    def planck(nu, t):
+        return 2 * _H * nu**3 / (_C**2 * np.expm1(_H * nu / (_K * t)))
+
+    incident = planck(frequency, background)
+    opacity_integrated = einstein_a * (_C / rest)**2 / (8 * np.pi) * (3 * lower - upper)
+    # Ordered path lists describe the sky pixels from the far side to the observer.
+    cameras = (
+        ("view_pz__", "+z", 2, 1, (2, 1), [[(x, 0, 1), (x, 0, 0)] for x in (1, 0)]),
+        ("view_mx__", "-x", 0, -1, (1, 2), [[(0, 0, z), (1, 0, z)] for z in (0, 1)]),
+    )
+    with np.load(tmp_path / "result.npz", allow_pickle=False) as archive:
+        metadata = json.loads(archive["metadata_json"].item())
+        assert config_from_mapping(metadata["config"]) == config
+        assert metadata["catalogs"]["demo"]["catalog"]["sha256"] == hashlib.sha256(catalog.read_bytes()).hexdigest()
+        assert [(view["product_prefix"], view["los_axis"]) for view in metadata["views"]] == [
+            (camera[0], camera[1]) for camera in cameras
+        ]
+        for prefix, axis, component, sign, plane, paths in cameras:
+            for name in ("demo", "given"):
+                stem = prefix + "line_" + name
+                expected = []
+                peak_depth = 0.0
+                for path in paths:
+                    intensity = incident.copy()
+                    optical_depth = np.zeros_like(intensity)
+                    for voxel in path:
+                        t, v = temperature[voxel], sign * velocity[voxel][component]
+                        sigma = (rest / _C) * np.sqrt(_K * t / (28 * 1.66053906892e-27) + micro**2)
+                        detuning = (rest / _C) * (v - channel_velocity)
+                        profile = np.exp(-0.5 * (detuning / sigma)**2) / (np.sqrt(2 * np.pi) * sigma)
+                        tau = opacity_integrated[voxel] * cell_size[component] * profile
+                        optical_depth += tau
+                        thermal = planck(frequency if name == "demo" else rest, t)
+                        intensity += -np.expm1(-tau) * (thermal - intensity)
+                    expected.append(intensity)
+                    peak_depth = max(peak_depth, optical_depth.max())
+                assert peak_depth > 3
+                expected = np.stack(expected, axis=-1).reshape(5, *plane)
+                key = stem + "_iquv"
+                found = archive[key]
+                assert found.shape == (1, 5, *plane, 4)
+                assert metadata["products"][key]["axes"] == ["transition", "channel", "x", "y", "stokes"]
+                assert metadata["products"][key]["los_axis"] == axis
+                np.testing.assert_allclose(found, direct[key], rtol=2e-14, atol=0)
+                np.testing.assert_allclose(found[0, ..., 0], expected, rtol=2e-14, atol=0)
+                np.testing.assert_array_equal(found[..., 1:], 0)
+                np.testing.assert_allclose(archive[stem + "_frequency_offset_hz"][0], offset, rtol=2e-14, atol=0)
+                contrast = expected - incident[:, None, None]
+                receiver = stem + "_receiver_iquv"
+                assert metadata["products"][receiver]["intensity_datum"] == "boundary_subtracted"
+                np.testing.assert_allclose(
+                    archive[receiver][0, ..., 0],
+                    np.stack((contrast[:2].mean(axis=0), contrast[2:].mean(axis=0))),
+                    rtol=2e-14, atol=0,
+                )
 
 
 def test_sky_basis_and_linear_dust_polarization_for_opposite_views():

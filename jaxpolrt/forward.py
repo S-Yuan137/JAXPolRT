@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, config as jax_config, lax
+from jax import Array, checkpoint, config as jax_config, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .config import _OBSERVER_AXES, _opposite_axis
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust
+from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
+from .line_model import prepare_cloud_line, render_cloud_line
 from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .zeeman import render_zeeman_triplet
 
@@ -45,6 +48,12 @@ def observer_axes(view: str | None = None, *, los_axis: str | None = None) -> tu
     return direction + "xyz"[axes[0]], "+" + "xyz"[axes[1]], direction + "xyz"[axes[2]]
 
 
+def view_product_prefix(los_axis: str) -> str:
+    """Return the array-key prefix used for a view in a multi-view result."""
+    _view(None, los_axis)
+    return "view_" + ("p" if los_axis[0] == "+" else "m") + los_axis[1] + "__"
+
+
 def observer_projection(vector: ArrayLike, view: str | None = None, *, los_axis: str | None = None) -> Array:
     """Project XYZ vectors onto the receding-positive line of sight.
 
@@ -77,7 +86,7 @@ def _in_camera(field: Array, axes: tuple[int, int, int], sign: int) -> Array:
     return field if sign > 0 else field[::-1, :, ::-1]
 
 
-def _scalar_field(fields, name, default, shape, dtype, axes, sign):
+def _scalar_field(fields, name, default, shape, dtype):
     value = fields.get(name, default)
     if value is None:
         raise ValueError(f"supply {name} in the fields or set its model value in the config")
@@ -87,7 +96,7 @@ def _scalar_field(fields, name, default, shape, dtype, axes, sign):
             value = jnp.broadcast_to(value, shape)
         except ValueError as error:
             raise ValueError(f"{name} must broadcast to the density grid {shape}") from error
-    return _in_camera(value, axes, sign)
+    return value
 
 
 def _vector_field(fields, name, shape, dtype):
@@ -187,8 +196,103 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
     }
 
 
-def render_forward(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> dict[str, Array]:
-    """Render finite-depth dust and/or a normal Gaussian Zeeman transition.
+def _beam(observation, pixel_size):
+    if observation.beam_fwhm_arcsec is None:
+        return None
+    major, minor = observation.beam_fwhm_arcsec
+    sigma_per_arcsec = (pi / (180 * 3600)) / sqrt(8 * log(2))
+    return gaussian_beam_kernel(
+        pixel_size / observation.distance_m, major * sigma_per_arcsec, minor * sigma_per_arcsec,
+        observation.beam_position_angle_deg * pi / 180, half_width=observation.beam_half_width,
+    )
+
+
+def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges):
+    if beam is None and receiver_edges is None:
+        return
+    contrast = cube - boundary[..., None, None, :]
+    if beam is not None:
+        contrast = convolve_stokes_beam(contrast, beam)
+        outputs[stem + "_beam_iquv"] = contrast
+    if receiver_edges is not None:
+        # The radio velocity coordinate is linear in frequency detuning.
+        # Overlap weights in velocity therefore equal those in Hz.
+        left = velocity[0] - 0.5 * (velocity[1] - velocity[0])
+        right = velocity[-1] + 0.5 * (velocity[-1] - velocity[-2])
+        edges = jnp.concatenate((left[None], velocity[:-1] + 0.5 * jnp.diff(velocity), right[None]))
+        weights = spectral_channel_weights(edges, receiver_edges)
+        if cube.ndim == 5:
+            contrast = vmap(apply_spectral_channels, in_axes=(0, None))(contrast, weights)
+        else:
+            contrast = apply_spectral_channels(contrast, weights)
+        outputs[stem + "_receiver_iquv"] = contrast
+
+
+def _render_view(config, fields, density, cell_size, world_velocity, world_field, variance, prepared, los_axis):
+    axes, sign = _view(None, los_axis)
+
+    def orient(value):
+        return _in_camera(value, axes, sign)
+
+    dtype, shape = density.dtype, density.shape
+    ds = cell_size[axes[2]]
+    pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
+    outputs = {"pixel_size_m": pixel_size}
+    observation = config.observation
+    beam = _beam(observation, pixel_size)
+    receiver_edges = observation.receiver_velocity_edges_m_s
+    if receiver_edges is not None:
+        receiver_edges = jnp.asarray(receiver_edges, dtype=dtype)
+        outputs["receiver_velocity_edges_receding_m_s"] = receiver_edges
+    field = jnp.stack((
+        sign * orient(world_field[..., axes[0]]),
+        orient(world_field[..., axes[1]]),
+        sign * orient(world_field[..., axes[2]]),
+    ), axis=-1)
+    velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
+    los_variance = None if variance is None else orient(variance[..., axes[2]])
+    camera_density = orient(density)
+    dust = config.dust
+    if dust is not None:
+        temperature = _scalar_field(
+            fields, "dust_temperature_k", fields.get("temperature_k", dust.temperature_k), shape, dtype,
+        )
+        alignment = _scalar_field(fields, "dust_alignment", dust.alignment, shape, dtype)
+        frequency = jnp.asarray(observation.dust_frequencies_hz, dtype=dtype)
+        cube, boundary = _render_dust(dust, frequency, camera_density, orient(temperature), field, orient(alignment), ds)
+        outputs.update(dust_iquv=cube, dust_boundary_iquv=boundary, dust_frequency_hz=frequency)
+        if beam is not None:
+            outputs["dust_beam_iquv"] = convolve_stokes_beam(cube - boundary[:, None, None, :], beam)
+    line = config.zeeman
+    if line is not None:
+        temperature = _scalar_field(
+            fields, "gas_temperature_k", fields.get("temperature_k", line.temperature_k), shape, dtype,
+        )
+        products = _render_zeeman(line, observation, config.run, camera_density, orient(temperature), velocity, field, ds)
+        outputs.update(products)
+        _observe_line(
+            outputs, "zeeman", products["zeeman_iquv"], products["zeeman_boundary_iquv"],
+            products["line_velocity_receding_m_s"], beam, receiver_edges,
+        )
+    for line, state in zip(config.lines, prepared, strict=True):
+        channels = jnp.linspace(line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype)
+        products = render_cloud_line(
+            line, state, channels, velocity, field, ds, orient=orient,
+            channel_batch_size=config.run.channel_batch_size, velocity_variance=los_variance,
+        )
+        prefix = "line_" + line.name
+        outputs.update({prefix + "_" + key: value for key, value in products.items()})
+        _observe_line(
+            outputs, prefix, products["iquv"], products["boundary_iquv"],
+            products["velocity_receding_m_s"], beam, receiver_edges,
+        )
+    return outputs
+
+
+def render_forward(
+    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(),
+) -> dict[str, Array]:
+    """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
     Supply SI density (kg m⁻³) as a nonempty XYZ array. Velocity (m/s) and
     magnetic field (T) end in world XYZ components and may be uniform or
@@ -214,24 +318,26 @@ def render_forward(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> di
     splitting coefficient is the signed C in the weak-limit relation
     V=C B_los dI/dν, using the receding-positive magnetic projection.
 
-    Image arrays have shape (frequency, camera_x, camera_y, 4) with Stokes
-    IQUV and absolute specific intensity in W m⁻² Hz⁻¹ sr⁻¹. The incident
-    boundary is also returned for each product as (frequency, 4). Dust
-    and line products are separately propagated. Pass a validated config
-    as a fixed object when tracing with JAX; this function neither reads
-    paths nor changes global JAX settings.
+    Native images have channel, camera x, camera y and Stokes axes in that
+    order, with a leading transition axis for independently rendered line
+    groups. They give absolute specific intensity in W m⁻² Hz⁻¹ sr⁻¹.
+    The beam and receiver products give contrast relative to the incident
+    boundary. The dust and each configured line group propagate separately.
+    Multi-view results prefix individual camera outputs with view_product_prefix.
+    For named lines, call prepare_line_catalogs outside JIT and pass the
+    result as line_catalogs. The config and catalogs are fixed while tracing.
     """
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
     dtype = jnp.dtype(config.run.precision)
-    axes, sign = _view(config.observation.view)
+    if len(line_catalogs) != len(config.lines):
+        raise ValueError("supply line_catalogs=prepare_line_catalogs(config) for the named line models")
     if "density" not in fields:
         raise ValueError("fields require density in kg m^-3")
     density = _real_array(fields["density"], dtype, "density")
     if density.ndim != 3 or min(density.shape) == 0:
         raise ValueError("density must be a nonempty three-dimensional XYZ grid")
     shape = density.shape
-    density = _in_camera(density, axes, sign)
 
     cell_size = config.input.cell_size_m
     if cell_size is None:
@@ -242,35 +348,39 @@ def render_forward(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> di
     if cell_size.shape not in ((), (3,)):
         raise ValueError("cell_size_m must be a scalar or an XYZ vector")
     cell_size = jnp.broadcast_to(cell_size, (3,))
-    ds = cell_size[axes[2]]
-    outputs = {"pixel_size_m": jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))}
-
     dust = config.dust
-    line = config.zeeman
     polarized_opacity = 0.0 if dust is None else dust.kappa_p_m2_kg
     if not isinstance(polarized_opacity, tuple):
         polarized_opacity = (polarized_opacity,)
-    if line is not None or any(value != 0 for value in polarized_opacity):
+    needs_field = config.zeeman is not None or any(line.mode in ("triplet", "zeeman") for line in config.lines)
+    if needs_field or any(value != 0 for value in polarized_opacity):
         field = _vector_field(fields, "magnetic_field", shape, dtype)
-        field = jnp.stack((
-            sign * _in_camera(field[..., axes[0]], axes, sign),
-            _in_camera(field[..., axes[1]], axes, sign),
-            sign * _in_camera(field[..., axes[2]], axes, sign),
-        ), axis=-1)
     else:
         field = jnp.zeros(3, dtype=dtype)
-
-    if dust is not None:
-        fallback = fields.get("temperature_k", dust.temperature_k)
-        temperature = _scalar_field(fields, "dust_temperature_k", fallback, shape, dtype, axes, sign)
-        alignment = _scalar_field(fields, "dust_alignment", dust.alignment, shape, dtype, axes, sign)
-        frequency = jnp.asarray(config.observation.dust_frequencies_hz, dtype=dtype)
-        cube, boundary = _render_dust(dust, frequency, density, temperature, field, alignment, ds)
-        outputs.update(dust_iquv=cube, dust_boundary_iquv=boundary, dust_frequency_hz=frequency)
-    if line is not None:
-        fallback = fields.get("temperature_k", line.temperature_k)
-        temperature = _scalar_field(fields, "gas_temperature_k", fallback, shape, dtype, axes, sign)
+    velocity = variance = None
+    if config.zeeman is not None or config.lines:
         velocity = _vector_field(fields, "velocity", shape, dtype)
-        velocity = _in_camera(observer_projection(velocity, config.observation.view), axes, sign)
-        outputs.update(_render_zeeman(line, config.observation, config.run, density, temperature, velocity, field, ds))
+        if "velocity_variance_m2_s2" in fields:
+            variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
+
+    prepared = []
+    outputs = {}
+    for line, catalog in zip(config.lines, line_catalogs, strict=True):
+        name = line.name
+        gas_temperature = fields.get("gas_temperature_k", fields.get("temperature_k", line.temperature_k))
+        temperature = _scalar_field(fields, f"{name}_temperature_k", gas_temperature, shape, dtype)
+        micro = _scalar_field(fields, f"{name}_micro_sigma_m_s", line.micro_sigma_m_s, shape, dtype)
+        abundance = (
+            None if line.mode == "populations"
+            else _scalar_field(fields, f"{name}_abundance_per_h2", line.abundance_per_h2, shape, dtype)
+        )
+        state = prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype)
+        prepared.append(state)
+        outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
+
+    views = config.observation.los_axes or (config.observation.los_axis,)
+    for los_axis in views:
+        products = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, los_axis)
+        prefix = view_product_prefix(los_axis) if len(views) > 1 else ""
+        outputs.update({prefix + key: value for key, value in products.items()})
     return outputs

@@ -14,12 +14,17 @@ import numpy as np
 
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
-from .forward import observer_axes, render_forward
+from .forward import observer_axes, render_forward, view_product_prefix
+from .line_model import prepare_line_catalogs
 
 
 _INPUT_FIELDS = (
     "density", "velocity", "magnetic_field", "cell_size_m", "temperature_k",
-    "dust_temperature_k", "gas_temperature_k", "dust_alignment",
+    "dust_temperature_k", "gas_temperature_k", "dust_alignment", "velocity_variance_m2_s2",
+)
+_LINE_INPUT_SUFFIXES = (
+    "temperature_k", "abundance_per_h2", "micro_sigma_m_s", "escape_length_m",
+    "populations_m3", "boundary_iquv",
 )
 _INTENSITY_UNIT = "W m^-2 Hz^-1 sr^-1"
 _PRODUCTS = {
@@ -33,6 +38,19 @@ _PRODUCTS = {
     "zeeman_boundary_iquv": (("channel", "stokes"), _INTENSITY_UNIT),
     "pixel_size_m": (("camera_xy",), "m"),
 }
+_RECEIVER_VELOCITY_EDGES = "receiver_velocity_edges_receding_m_s"
+
+
+def _validate_boundary(array, name):
+    if array.shape[-1:] != (4,) or array.ndim > 3:
+        raise ValueError(f"NPZ field {name!r} must end in IQUV and have at most two leading axes")
+    values = array.astype(np.result_type(array.dtype, np.float64), copy=False)
+    # The polarization cone is invariant under rescaling all four components.
+    scale = np.max(np.abs(values), axis=-1, keepdims=True)
+    intensity, q, u, v = np.moveaxis(values / np.where(scale > 0, scale, 1), -1, 0)
+    tolerance = 8 * np.finfo(array.dtype).eps if array.dtype.kind == "f" else 0.0
+    if np.any((intensity < 0) | (np.hypot(np.hypot(q, u), v) > intensity + tolerance)):
+        raise ValueError(f"NPZ field {name!r} must satisfy I >= sqrt(Q² + U² + V²)")
 
 
 def load_forward_fields(config: ForwardConfig) -> dict:
@@ -42,6 +60,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
         raise ValueError("supply fields= when input.format is arrays")
     if inputs.format == "corefinder":
         polarizing_dust = config.dust is not None and np.any(np.asarray(config.dust.kappa_p_m2_kg) != 0)
+        polarized_lines = config.zeeman is not None or any(line.mode in ("triplet", "zeeman") for line in config.lines)
         return load_corefinder(
             inputs.path,
             density_unit_kg_m3=inputs.density_unit_kg_m3,
@@ -50,21 +69,28 @@ def load_forward_fields(config: ForwardConfig) -> dict:
             length_unit_m=inputs.length_unit_m,
             core_mask_only=inputs.core_mask_only,
             core_mask_threshold=inputs.core_mask_threshold,
-            include_magnetic_field=config.zeeman is not None or polarizing_dust,
+            include_magnetic_field=polarized_lines or polarizing_dust,
         )
 
     source = np.load(inputs.path, allow_pickle=False)
     if not isinstance(source, np.lib.npyio.NpzFile):
         raise ValueError("input.format=npz requires a NumPy .npz archive")
+    line_fields = tuple(f"{line.name}_{suffix}" for line in config.lines for suffix in _LINE_INPUT_SUFFIXES)
     with source:
-        fields = {name: source[name] for name in _INPUT_FIELDS if name in source}
+        fields = {name: source[name] for name in (*_INPUT_FIELDS, *line_fields) if name in source}
     for name, array in fields.items():
         if array.dtype.kind not in "fiu" or not np.all(np.isfinite(array)):
             raise ValueError(f"NPZ field {name!r} must be finite and real")
-        if name == "density" and np.any(array < 0):
-            raise ValueError("NPZ density must be nonnegative")
-        if (name.endswith("temperature_k") or name == "cell_size_m") and np.any(array <= 0):
+        nonnegative = name in ("density", "velocity_variance_m2_s2") or name.endswith(
+            ("_abundance_per_h2", "_micro_sigma_m_s", "_populations_m3"),
+        )
+        if nonnegative and np.any(array < 0):
+            raise ValueError(f"NPZ {name} must be nonnegative")
+        positive = name == "cell_size_m" or name.endswith(("temperature_k", "_escape_length_m"))
+        if positive and np.any(array <= 0):
             raise ValueError(f"NPZ field {name!r} must be positive")
+        if name.endswith("_boundary_iquv"):
+            _validate_boundary(array, name)
         if name == "dust_alignment" and np.any((array < 0) | (array > 1)):
             raise ValueError("NPZ dust_alignment must be between zero and one")
     if config.dust is not None and "dust_alignment" in fields and fields["dust_alignment"].size:
@@ -79,14 +105,77 @@ def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = Non
 
     A mapping config is validated like a TOML file. When fields are supplied,
     they are SI arrays. Otherwise the configured input file is loaded.
-    Use render_forward directly when tracing repeated model evaluations.
+    Catalogs are read before array processing. To trace repeated evaluations
+    of named lines, prepare their catalogs once and pass them to render_forward.
     """
     if not isinstance(config, ForwardConfig):
         config = config_from_mapping(config)
-    return render_forward(config, load_forward_fields(config) if fields is None else fields)
+    line_catalogs = prepare_line_catalogs(config)
+    return render_forward(
+        config, load_forward_fields(config) if fields is None else fields, line_catalogs=line_catalogs,
+    )
 
 
-def _metadata(config, arrays, input_digest):
+def _product_metadata(config, axes):
+    camera_products = dict(_PRODUCTS)
+    scene_products = {}
+    observed = {}
+    if config.observation.beam_fwhm_arcsec is not None:
+        observed["dust_beam_iquv"] = camera_products["dust_iquv"]
+        observed["zeeman_beam_iquv"] = camera_products["zeeman_iquv"]
+    if config.observation.receiver_velocity_edges_m_s is not None:
+        camera_products[_RECEIVER_VELOCITY_EDGES] = (("receiver_edge",), "m s^-1")
+        observed["zeeman_receiver_iquv"] = (("receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT)
+    for line in config.lines:
+        prefix = f"line_{line.name}_"
+        transition = () if line.mode == "zeeman" else ("transition",)
+        frequency = (*transition, "channel")
+        iquv = ((*frequency, "x", "y", "stokes"), _INTENSITY_UNIT)
+        camera_products.update({
+            prefix + "iquv": iquv,
+            prefix + "boundary_iquv": ((*frequency, "stokes"), _INTENSITY_UNIT),
+            prefix + "frequency_hz": (frequency, "Hz"),
+            prefix + "frequency_offset_hz": (frequency, "Hz"),
+            prefix + "velocity_receding_m_s": (("channel",), "m s^-1"),
+            prefix + "rest_frequency_hz": (("transition",), "Hz"),
+        })
+        if config.observation.beam_fwhm_arcsec is not None:
+            observed[prefix + "beam_iquv"] = iquv
+        if config.observation.receiver_velocity_edges_m_s is not None:
+            observed[prefix + "receiver_iquv"] = (
+                (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
+            )
+        if line.mode == "escape_probability":
+            xyz = ("world_x", "world_y", "world_z")
+            scene_products.update({
+                prefix + "population_fraction": ((*xyz, "level"), "1"),
+                prefix + "excitation_converged": (xyz, "1"),
+                prefix + "excitation_iterations": (xyz, "1"),
+                prefix + "excitation_relative_balance_error": (xyz, "1"),
+            })
+    metadata = {name: {"axes": dims, "unit": unit} for name, (dims, unit) in scene_products.items()}
+    camera_products.update(observed)
+    for axis in axes:
+        prefix = view_product_prefix(axis) if len(axes) > 1 else ""
+        for name, (dims, unit) in camera_products.items():
+            attributes = {"axes": dims, "unit": unit}
+            if len(axes) > 1:
+                attributes["los_axis"] = axis
+            if name in observed:
+                attributes["intensity_datum"] = "boundary_subtracted"
+            metadata[prefix + name] = attributes
+    return metadata
+
+
+def _metadata(config, arrays, input_digest, catalogs):
+    axes = config.observation.los_axes or (config.observation.los_axis,)
+    specifications = _product_metadata(config, axes)
+    products = {}
+    for name, array in arrays.items():
+        spec = specifications[name]
+        if array.ndim != len(spec["axes"]):
+            raise ValueError(f"product {name!r} has shape {array.shape}, expected axes {spec['axes']}")
+        products[name] = spec
     return {
         "schema_version": 1,
         "config": config_to_mapping(config),
@@ -94,18 +183,44 @@ def _metadata(config, arrays, input_digest):
         "observer_side": config.observation.view,
         "los_axis": config.observation.los_axis,
         "camera_axes_in_world": observer_axes(config.observation.view),
+        "views": [
+            {
+                "los_axis": axis,
+                "camera_axes_in_world": observer_axes(los_axis=axis),
+                "product_prefix": view_product_prefix(axis) if len(axes) > 1 else "",
+            }
+            for axis in axes
+        ],
         "stokes_order": ["I", "Q", "U", "V"],
         "positive_los": "away_from_observer",
         "positive_stokes_q_axis": "camera_x",
         "intensity_datum": "absolute_emergent",
-        "products": {
-            name: {"axes": _PRODUCTS[name][0], "unit": _PRODUCTS[name][1]}
-            for name in arrays
-        },
+        "products": products,
         "input_sha256": input_digest,
+        "catalogs": catalogs,
         "jax_version": jax.__version__,
         "jax_backend": jax.default_backend(),
     }
+
+
+def _file_sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _catalog_metadata(config):
+    identities = {}
+    fingerprints = {}
+    for line in config.lines:
+        identities[line.name] = {}
+        for key in ("catalog", "zeeman_catalog"):
+            path = getattr(line, key)
+            if path is None:
+                continue
+            if path not in fingerprints:
+                fingerprints[path] = _file_sha256(path)
+            identities[line.name][key] = {"path": str(path), "sha256": fingerprints[path]}
+    return identities
 
 
 def _save(path, arrays, metadata, *, overwrite):
@@ -129,9 +244,9 @@ def _save(path, arrays, metadata, *, overwrite):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="jaxpolrt", description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    command = subcommands.add_parser("forward", help="render a finite-depth dust and/or Zeeman observation")
+    command = subcommands.add_parser("forward", help="render a finite-depth dust or molecular-line observation")
     command.add_argument("--config", type=Path, help="TOML configuration file")
-    command.add_argument("--set", dest="overrides", action="append", default=[], metavar="SECTION.KEY=VALUE",
+    command.add_argument("--set", dest="overrides", action="append", default=[], metavar="PATH=VALUE",
                          help="override any configuration key using a TOML value; may be repeated")
     command.add_argument("--print-config", action="store_true", help="print the validated config and exit")
     args = parser.parse_args(argv)
@@ -145,15 +260,20 @@ def main(argv=None):
             raise ValueError("set run.output to a .npz file for CLI runs")
         if config.input.format == "arrays":
             raise ValueError("CLI runs need input.format set to npz or corefinder")
-        if output.resolve() == config.input.path.resolve():
+        resolved_output = output.resolve()
+        if resolved_output == config.input.path.resolve():
             raise ValueError("run.output must differ from input.path")
+        for line in config.lines:
+            paths = (line.catalog, line.zeeman_catalog)
+            if any(path is not None and resolved_output == path.resolve() for path in paths):
+                raise ValueError(f"run.output must differ from the catalog paths for lines.{line.name}")
         if output.exists() and not config.run.overwrite:
             raise FileExistsError(f"{output} exists. Set run.overwrite=true to replace it.")
         jax.config.update("jax_enable_x64", config.run.precision == "float64")
-        with config.input.path.open("rb") as stream:
-            input_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        input_digest = _file_sha256(config.input.path)
+        catalogs = _catalog_metadata(config)
         products = run_forward(config)
-        _save(output, products, _metadata(config, products, input_digest), overwrite=config.run.overwrite)
+        _save(output, products, _metadata(config, products, input_digest, catalogs), overwrite=config.run.overwrite)
         print(f"Wrote {output}")
     except (OSError, ValueError, EOFError, pickle.UnpicklingError) as error:
         command.error(str(error))

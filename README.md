@@ -18,7 +18,7 @@ JAX_ENABLE_X64=1 python -m pytest
 
 The introductory optically thin example synthesizes a continuum Stokes map and a Zeeman spectral cube from the same grid. It differentiates the continuum Stokes $I$ with respect to a density scale and the line Stokes $V$ with respect to a line-of-sight field scale.
 
-For user-supplied data, the forward workflow accepts SI NumPy or JAX arrays, SI NPZ files and CoreFinder CoreCube pickles. It applies the same configuration to finite-depth thermal dust and Gaussian Zeeman transfer from Python or the installed CLI. The JAX arrays are the primary products. The CLI writes them to NPZ with named axes, units and the effective configuration. Positive line-of-sight velocity and magnetic field point away from the observer. [Data, configuration and CoreFinder example](docs/forward.md)
+For user-supplied data, the forward workflow accepts SI NumPy or JAX arrays, SI NPZ files and CoreFinder CoreCube pickles. The same Python and CLI configuration selects thermal dust, catalog-backed scalar lines, normal Zeeman triplets and overlapping Zeeman lines, with multiple axis-aligned views and optional beam and spectral response. JAX arrays are the primary products. CLI archives record named axes, units, camera bases and the resolved configuration. Positive line-of-sight velocity and magnetic field point away from the observer. [Forward documentation](docs/forward.md) · [Multi-line example](examples/multiline_forward.toml)
 
 ## Optically thin thermal dust
 
