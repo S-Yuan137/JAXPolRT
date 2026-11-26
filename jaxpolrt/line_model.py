@@ -156,6 +156,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
 
     def solve_plane(inputs):
         h2, number, kinetic, escape_length, width = inputs
+        vacuum = h2 == 0
         collisions = jnp.zeros((*h2.shape, n_levels, n_levels), dtype=dtype)
         for partner in catalog.partners:
             if partner.lamda_id not in fractions or not partner.upper.size:
@@ -171,6 +172,10 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
                 jnp.asarray(partner.temperature_k, dtype=dtype), partner.upper, partner.lower,
                 coefficients, n_levels=n_levels,
             )
+        # Collision-only levels can be disconnected in vacuum. Connect them
+        # for the temporary masked solve so its implicit Jacobian is finite.
+        # These cells contribute neither populations nor line coefficients.
+        collisions = collisions.at[..., 1:, 0].add(vacuum[..., None].astype(dtype))
         solution = solve_escape_probability(
             jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
             catalog.upper, catalog.lower,
@@ -178,8 +183,12 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             collisions, number, escape_length, width, kinetic, line.background_temperature_k,
             tolerance=tolerance,
         )
-        # Keep only the state and diagnostics used by the forward model.
-        return solution.fractions, solution.converged, solution.iterations, solution.relative_balance_error
+        return (
+            jnp.where(vacuum[..., None], 0, solution.fractions),
+            vacuum | solution.converged,
+            jnp.where(vacuum, 0, solution.iterations),
+            jnp.where(vacuum, 0, solution.relative_balance_error),
+        )
 
     level_fractions, converged, iterations, balance = lax.map(
         checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma),

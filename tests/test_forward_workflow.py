@@ -9,7 +9,7 @@ import numpy as np
 
 from jaxpolrt import (
     config_from_mapping, config_to_mapping, linear_polarization, load_config,
-    observer_projection, render_forward, run_forward, weak_zeeman_fit,
+    observer_projection, prepare_line_catalogs, render_forward, run_forward, weak_zeeman_fit,
 )
 from jaxpolrt.workflow import main
 
@@ -269,6 +269,59 @@ output = "result.npz"
                     np.stack((contrast[:2].mean(axis=0), contrast[2:].mean(axis=0))),
                     rtol=2e-14, atol=0,
                 )
+
+
+def test_named_escape_probability_transmits_through_empty_cells_with_disconnected_levels(tmp_path):
+    catalog = tmp_path / "metastable.dat"
+    # The third level reaches the others only by collision. Its radiative
+    # equilibrium is underdetermined where the gas density is exactly zero.
+    catalog.write_text(
+        "Test molecule\n28\n3\n1 0 1\n2 4 3\n3 7 5\n1\n1 2 1 7e-8 119.9169832\n"
+        "1\n1\n2\n1\n10\n1 2 1 8e-11\n2 3 1 1e-10\n",
+        encoding="utf-8",
+    )
+    config = config_from_mapping({
+        "input": {"cell_size_m": 2e14},
+        "observation": {
+            "los_axis": "+z", "line_velocity_min_m_s": -160, "line_velocity_max_m_s": 160, "line_channels": 9,
+        },
+        "lines": {"mol": {
+            "mode": "escape_probability", "catalog": str(catalog), "transitions": [1],
+            "temperature_k": 15.0, "micro_sigma_m_s": 32.0, "abundance_per_h2": 2e-5,
+            "escape_length_m": 2e14, "collider_fractions": {"1": 1.0},
+        }},
+        "run": {"channel_batch_size": 4},
+    })
+    catalogs = prepare_line_catalogs(config)
+    with_vacuum = jnp.array([[[0.0, 1e-17]]])
+    material_only = with_vacuum[..., 1:]
+
+    @jax.jit
+    def render(scale, density):
+        return render_forward(config, {
+            "density": scale * density,
+            "velocity": jnp.zeros(3),
+        }, line_catalogs=catalogs)
+
+    def spectrum(scale, density):
+        return render(scale, density)["line_mol_iquv"][0, :, 0, 0, 0]
+
+    scale = jnp.asarray(1.0)
+    tangent = jnp.asarray(1.0)
+    with_empty, with_empty_response = jax.jvp(lambda x: spectrum(x, with_vacuum), (scale,), (tangent,))
+    filled, filled_response = jax.jvp(lambda x: spectrum(x, material_only), (scale,), (tangent,))
+    peak = np.max(np.abs(filled))
+    assert peak > 0 and np.max(np.abs(filled_response)) / peak > 1e-3
+    np.testing.assert_allclose(with_empty / peak, filled / peak, atol=2e-13, rtol=0)
+    np.testing.assert_allclose(with_empty_response / peak, filled_response / peak, atol=2e-13, rtol=0)
+    reverse = jax.grad(lambda x: jnp.sum(spectrum(x, with_vacuum) / peak))(scale)
+    np.testing.assert_allclose(reverse, np.sum(filled_response / peak), rtol=2e-12, atol=0)
+
+    diagnostics = render(scale, with_vacuum)
+    np.testing.assert_array_equal(diagnostics["line_mol_excitation_converged"], True)
+    np.testing.assert_array_equal(diagnostics["line_mol_population_fraction"][0, 0, 0], 0)
+    assert diagnostics["line_mol_excitation_iterations"][0, 0, 0] == 0
+    assert diagnostics["line_mol_excitation_relative_balance_error"][0, 0, 0] == 0
 
 
 def test_sky_basis_and_linear_dust_polarization_for_opposite_views():
