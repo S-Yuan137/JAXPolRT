@@ -21,6 +21,19 @@ class EscapeProbabilitySolution(NamedTuple):
     converged: Array
 
 
+def _convergence_multiplier(valid, dtype):
+    """Invalidate failed physical values and their JVPs and VJPs."""
+    return jnp.where(valid, jnp.asarray(1, dtype), jnp.asarray(jnp.nan, dtype))
+
+
+def _checked_linear_solution(matvec, solution, rhs, tolerance):
+    """Check the true RHS-relative residual on a unit-scale system."""
+    error = jnp.linalg.norm(jnp.ravel(matvec(solution) - rhs))
+    limit = tolerance * jnp.linalg.norm(jnp.ravel(rhs))
+    valid = jnp.all(jnp.isfinite(solution)) & jnp.isfinite(error) & (error <= limit)
+    return solution * _convergence_multiplier(valid, solution.dtype)
+
+
 def downward_collision_rates(
     temperature_k: ArrayLike,
     collider_density_m3: ArrayLike,
@@ -74,6 +87,7 @@ def solve_escape_probability(
     *,
     tolerance: float = 2e-6,
     max_iterations: int = 100,
+    linear_tolerance: float | None = None,
 ) -> EscapeProbabilitySolution:
     """Solve multilevel statistical equilibrium for a finite local column.
 
@@ -87,13 +101,16 @@ def solve_escape_probability(
     the supplied escape length, and an isotropic Planck background. The
     length represents a local velocity-coherent column. It is independent
     of the observer's ray path. The approximation omits intercell radiative
-    coupling, overlap and maser feedback. Inspect converged before using the
-    result or its derivatives. Inverted cells are marked as unsupported.
+    coupling, overlap and maser feedback. Inverted or unconverged cells
+    return NaN fractions and optical depths, with the diagnostics retained.
 
     Tolerance controls the relative fractional population change. The
     returned relative_balance_error compares the rate imbalance to the
     total inflow and outflow at each level. The derivative is implicit at
-    the converged statistical equilibrium.
+    the converged statistical equilibrium. The tangent and adjoint solves
+    each check their unpreconditioned relative residual. A failed solve
+    returns NaN. The default linear tolerance is the larger of tolerance
+    and 50 machine epsilons.
     """
     energies, weights, upper, lower, frequency, einstein_a, down = (
         jnp.asarray(value)
@@ -117,6 +134,8 @@ def solve_escape_probability(
         )
     )
     dtype = jnp.promote_types(jnp.result_type(energies, weights, frequency, einstein_a, down, *cells, 0.0), jnp.float32)
+    if linear_tolerance is None:
+        linear_tolerance = max(tolerance, 50 * jnp.finfo(dtype).eps)
     shape = jnp.broadcast_shapes(down.shape[:-2], *(value.shape for value in cells))
     count = prod(shape)
     down = jnp.broadcast_to(down.astype(dtype), (*shape, n_levels, n_levels)).reshape(count, n_levels, n_levels)
@@ -185,8 +204,18 @@ def solve_escape_probability(
             return fractions, (iteration.astype(dtype), error)
 
         def tangent_solve(linear, rhs):
-            jacobian = vmap(linear)(jnp.eye(n_levels, dtype=dtype)).T
-            return jnp.linalg.solve(jacobian, rhs)
+            def direct(matvec, vector):
+                magnitude = jnp.max(jnp.abs(vector))
+
+                def nonzero(value):
+                    normalized = value / magnitude
+                    jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
+                    candidate = jnp.linalg.solve(jacobian, normalized)
+                    return magnitude * _checked_linear_solution(matvec, candidate, normalized, linear_tolerance)
+
+                return lax.cond(magnitude == 0, jnp.zeros_like, nonzero, vector)
+
+            return lax.custom_linear_solve(linear, rhs, solve=direct, transpose_solve=direct)
 
         initial = weights * jnp.exp(-energies / kinetic)
         fractions, (iterations, update_error) = lax.custom_root(
@@ -202,9 +231,10 @@ def solve_escape_probability(
         balance_tolerance = jnp.maximum(5 * tolerance, 50 * jnp.finfo(dtype).eps)
         converged = (
             (update_error <= tolerance) & (balance <= balance_tolerance)
-            & jnp.all(depth >= 0) & jnp.all(fractions >= 0)
+            & jnp.all(jnp.isfinite(depth) & (depth >= 0)) & jnp.all(jnp.isfinite(fractions) & (fractions >= 0))
         )
-        return fractions, depth, iterations.astype(jnp.int32), balance, converged
+        valid = _convergence_multiplier(converged, dtype)
+        return fractions * valid, depth * valid, iterations.astype(jnp.int32), lax.stop_gradient(balance), converged
 
     fractions, depth, iterations, balance, converged = vmap(solve_cell)(
         down, density, length, sigma, temperature, background,

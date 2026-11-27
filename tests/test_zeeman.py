@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from jaxpolrt import render_zeeman_triplet, zeeman_triplet_coefficients
+from jaxpolrt import config_from_mapping, render_forward, render_zeeman_triplet, zeeman_triplet_coefficients
 from jaxpolrt.dust import integrate_optically_thin
 from jaxpolrt.zeeman import weak_zeeman_emissivity
 
@@ -301,3 +301,62 @@ def test_thick_cold_foreground_self_absorbs_and_order_matters():
     derivative = jax.jacfwd(render, argnums=0)(1.0, forward_order)
     difference = (render(1.0 + step, forward_order) - render(1.0 - step, forward_order)) / (2 * step)
     np.testing.assert_allclose(derivative / normalization, difference / normalization, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("tau", [1e6, 1e10])
+def test_separated_circular_modes_keep_weak_response_at_large_peak_depth(tau):
+    rest, sigma, temperature = 1.667359e9, 450.0, 21.0
+    coefficient, field_unit = 450.0 / 1e-8, 1e-8
+    coordinate = np.linspace(4.502, 4.498, 5)
+    width_m_s = sigma * 299792458.0 / rest
+    incoming_modes = np.array([0.59, 0.27])
+    incident = np.array([incoming_modes.mean(), 0.0, 0.0, (incoming_modes[0] - incoming_modes[1]) / 2])
+    config = config_from_mapping({
+        "input": {"cell_size_m": 1.0},
+        "zeeman": {
+            "rest_frequency_hz": rest, "coefficient_hz_per_t": -coefficient,
+            "sigma_velocity_m_s": width_m_s,
+            "integrated_extinction_hz_m2_kg": tau * np.sqrt(2 * np.pi) * sigma,
+            "temperature_k": temperature, "background_temperature_k": 0.0,
+        },
+        "observation": {
+            "los_axis": "-z", "output_contrast": True,
+            "line_velocity_min_m_s": float(-coordinate[0] * width_m_s),
+            "line_velocity_max_m_s": float(-coordinate[-1] * width_m_s), "line_channels": 5,
+        },
+    })
+    source = _blackbody(rest, temperature)
+    channel_source = _blackbody(rest + sigma * coordinate, temperature)
+
+    @jax.jit
+    def direct(splitting):
+        return render_zeeman_triplet(
+            rest, None, sigma, np.array([tau]) * np.sqrt(2 * np.pi) * sigma,
+            jnp.stack((0.0, 0.0, splitting * field_unit)), coefficient, temperature, 1.0,
+            detuning_hz=coordinate[:, None] * sigma, stokes_in=incident * source,
+        ) / source
+
+    @jax.jit
+    def contrast(splitting):
+        products = render_forward(config, {
+            "density": jnp.ones((1, 1, 1)), "velocity": jnp.zeros(3),
+            "magnetic_field": jnp.stack((0.0, 0.0, splitting * field_unit)),
+        })
+        return products["zeeman_contrast_iquv"][:, 0, 0] / channel_source[:, None]
+
+    def stokes(modes):
+        return np.column_stack((modes.mean(axis=1), np.zeros((5, 2)), (modes[:, 0] - modes[:, 1]) / 2))
+
+    modal_coordinate = coordinate[:, None] + np.array([1.0, -1.0]) * 4.5
+    modal_depth = tau * np.exp(-0.5 * modal_coordinate**2)
+    depth_derivative = -modal_depth * modal_coordinate * np.array([1.0, -1.0])
+    for model, incoming in ((direct, incoming_modes), (contrast, np.zeros(2))):
+        exact = stokes(incoming - (1 - incoming) * np.expm1(-modal_depth))
+        response = stokes((1 - incoming) * np.exp(-modal_depth) * depth_derivative)
+        actual, tangent = jax.jvp(model, (4.5,), (1.0,))
+        cotangent = response / np.linalg.norm(response)
+        adjoint = jax.vjp(model, 4.5)[1](cotangent)[0]
+        np.testing.assert_allclose(actual, exact, rtol=0, atol=3e-12)
+        assert np.linalg.norm(response) > 1e-12
+        assert np.linalg.norm(tangent - response) / np.linalg.norm(response) < 3e-8
+        np.testing.assert_allclose(adjoint, np.vdot(response, cotangent), rtol=3e-8)

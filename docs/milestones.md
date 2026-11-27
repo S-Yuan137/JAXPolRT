@@ -1,5 +1,7 @@
 # JAXPolRT milestones
 
+The independent scientific review qualifies the historical acceptance records below and records current failed stress cases. In particular, the convention-matched POLARIS comparisons do not establish physical equal-column Zeeman normalization. [Scientific review](scientific_review.md) · [POLARIS normalization](polaris_normalization.md)
+
 The prototype provides CATS examples for finite-depth continuum IQU, finite-depth Zeeman IQUV and a controlled gradient-based fit. The continuum comparison uses official RADMC-3D. The fit uses independently generated continuum and weak Zeeman mock data. [CATS Cho-ENO](https://www.mhdturbulence.com/cho) · [RADMC-3D revision](https://github.com/dullemond/radmc3d-2.0/tree/669afb6063f8052c9d0f8a95e590a96afc3563a5)
 
 | Milestone | Acceptance check | Status |
@@ -278,14 +280,42 @@ An analytic weak-signal test at dust optical depth $10^{-18}$ and a one-ULP temp
 python benchmarks/coupled_forward.py --report /tmp/jaxpolrt-coupled.json
 ```
 
+## Dust radiative equilibrium
+
+M16 solves non-gray dust energy balance with deterministic angular transport on a Cartesian grid and implicit temperature derivatives. The external test uses a nonuniform $5\times6\times7$ cloud, 72 frequencies, 72 directions and isotropic non-blackbody illumination, with peak axial optical depth 1.45. Three RADMC-3D runs use 1.5 million photons each. Temperatures span 26.45–28.50 K. The maximum difference from the Monte Carlo seed mean is 0.127 K, with RMS 0.0529 K and Monte Carlo standard error RMS 0.0274 K. The three continuum contrast maps differ by 1.23%, 0.64% and 0.46% of peak. [Numerical report](dust_equilibrium_report.json)
+
+The local energy residual reaches $4.31\times10^{-9}$. The integrated surface energy deficit is 1.32%. Splitting every voxel into eight reduces that deficit to 0.322% and changes the averaged temperature by at most 0.085 K. An independent explicit Lambda matrix and nonlinear solve match the temperature and directional derivative at the same discretization to $1.22\times10^{-9}$ and $6.06\times10^{-9}$ relative. [Spatial convergence](dust_equilibrium_spatial_report.json)
+
+With the RADMC-3D temperatures held fixed, the raw camera check fails its historical $10^{-5}$ gate by giving $3.66\times10^{-4}$ of contrast peak. Matching its source-derived Planck constants alone still gives $1.35\times10^{-5}$. Including the source-derived opacity frequency lookup gives $1.61\times10^{-13}$. All three values remain in the report. The inputs and outputs of RADMC-3D are retained. [Reproduction driver](../benchmarks/dust_equilibrium.py)
+
+```sh
+python benchmarks/dust_equilibrium.py --radmc3d /path/to/radmc3d \
+  --output-dir /tmp/jaxpolrt-dust-equilibrium
+```
+
+## Non-local CO excitation
+
+M17 provides a scalar multilevel plane-parallel solver and compares the local escape closure with the non-local solution. The stratified 0.225 pc cloud has nine layers, five CO levels, gas temperatures 8.1–21.7 K and spatially varying density, abundance and velocity. Peak optical depths are 6.02 and 11.31 in CO(1–0) and CO(2–1). An independent SciPy nonlinear balance and ordered transfer calculation match the populations to $1.24\times10^{-11}$ absolute and the two spectra to $3.76\times10^{-11}$ and $5.41\times10^{-11}$ of peak. The directional derivative differs by $7.33\times10^{-10}$ relative. [Numerical report](nonlocal_co_report.json)
+
+Using the entire 0.225 pc depth as the local escape length still underestimates the two integrated brightnesses by 6.08% and 9.15%. Shorter escape lengths in the report increase that closure bias. Doubling angular and spectral quadrature changes integrated brightness by less than 0.002%. Splitting every material layer in half changes it by 0.46% and 1.56%. These values measure distinct sources of error.
+
+A real LOC Cartesian cloud supplies an external comparison with finite transverse boundaries. At $33\times33\times9$, HEALPix NSIDE 4 and 241 channels, the central CO integrated brightnesses differ from the infinite slab by 0.0515% and 0.3047%. The spectral peak differences are about 1.07% and the maximum absolute population fraction difference is 0.00198. LOC reaches its own average-population-update stop at $4.59\times10^{-5}$ while its largest update is $2.18\times10^{-4}$. That stopping rule is recorded separately from a rate-balance residual. [LOC comparison and geometry refinement](loc_comparison_report.json)
+
+```sh
+python benchmarks/nonlocal_co.py --co-catalog /path/to/molecule_co.inp \
+  --report /tmp/jaxpolrt-nonlocal.json
+python benchmarks/nonlocal_loc.py --loc /path/to/LOC_OT.py \
+  --loc-python /path/to/python-with-opencl --catalog /path/to/molecule_co.inp \
+  --workdir /tmp/jaxpolrt-loc
+```
+
 ## Forward roadmap
 
 The package reproduces selected calculations with the same prescribed material fields, coefficients, boundary conditions and conventions. The RADMC-3D CO camera comparison uses the same supplied populations and matched widths. The POLARIS OH comparison matches the Zeeman opacity normalization and Stokes V convention. [Forward workflow](forward.md) · [CO comparison](#non-lte-co-at-finite-optical-depth) · [OH comparison](#matched-oh-comparison-with-polaris)
 
 | Proposed milestone | Forward result and acceptance case |
 | --- | --- |
-| M16 · Dust radiative equilibrium | Solve for dust temperature with prescribed radiation sources and frequency-dependent dust opacities. Compare the energy budget, temperature and continuum maps with RADMC-3D before adding self-consistent grain alignment or realistic polarized scattering. Use POLARIS as a reference for alignment and polarized dust transfer. |
-| M17 · Non-local molecular excitation | Quantify the error of local escape probability for two CO lines in a finite-depth cloud against a non-local reference such as LOC or Magritte. Compare populations, spectra and maps on matching inputs. Use that comparison to scope a deterministic non-local solver and its derivatives. |
+| Independent review | Resolve reported numerical failures and verify forward, tangent and adjoint equations before adding physical models. Track open stress cases and conditioning. |
 
 Track spatial, angular and spectral convergence, working memory and time at matched accuracy across these milestones. Use ray or channel blocks as needed and compare tiled and untiled results. GPU measurements at the same error tolerance are a separate engineering result. Expand the supported grids or scattering models when they change an observable the project needs. [RADMC-3D capabilities](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS capabilities](https://github.com/polaris-MCRT/POLARIS#readme)
 

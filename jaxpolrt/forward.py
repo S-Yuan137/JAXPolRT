@@ -20,8 +20,10 @@ from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_
 from .line_model import prepare_cloud_line, render_cloud_line
 from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .oblique import ObliqueCamera, prepare_oblique_camera
+from .parameters import _bind_parameters
 from .projection import ConservativeProjection, prepare_conservative_projection, project_column
-from .zeeman import render_zeeman_triplet, zeeman_triplet_coefficients
+from .stokes import propagation_matrix
+from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
 if TYPE_CHECKING:
     from .config import ForwardConfig, ObliqueConfig
@@ -229,13 +231,16 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
         nu, channel_velocity_receding, incident = channel
         detuning = radio_frequency_offset(rest, velocity - channel_velocity_receding)
         if compute_contrast:
-            matrix, _ = zeeman_triplet_coefficients(
-                nu, None, sigma, strength, field, coefficient, temperature, detuning_hz=detuning,
+            eta, _, attenuation_minus = _triplet_lte_terms(
+                nu, None, sigma, strength, field, coefficient, temperature, detuning,
+                stable_modes=True,
             )
+            matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
             return render_lte_contrast(
                 matrix, nu, temperature, ds, incident, continuum=continuum,
                 background_temperature_k=line.background_temperature_k,
                 unpolarized_background=True, dispersion=False,
+                attenuation_minus=attenuation_minus,
             )
         return render_zeeman_triplet(
             nu, None, sigma, strength, field, coefficient, temperature, ds,
@@ -456,7 +461,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
 
 def render_forward(
-    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None,
+    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, parameters=None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -497,6 +502,9 @@ def render_forward(
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
+    Pass the continuous PyTree from forward_parameters(config) to trace
+    model and instrument parameters. Scene-field overrides still take
+    precedence when both provide a value.
     """
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
@@ -532,15 +540,21 @@ def render_forward(
     if cell_size.shape not in ((), (3,)):
         raise ValueError("cell_size_m must be a scalar or an XYZ vector")
     cell_size = jnp.broadcast_to(cell_size, (3,))
-    dust = config.dust
+    static = config
+    config = _bind_parameters(config, parameters)
+    dust = static.dust
     polarized_opacity = 0.0
-    if dust is not None and config.observation.dust_frequencies_hz is not None:
+    if dust is not None and static.observation.dust_frequencies_hz is not None:
         polarized_opacity = dust.kappa_p_m2_kg
     if not isinstance(polarized_opacity, tuple):
         polarized_opacity = (polarized_opacity,)
-    needs_field = config.zeeman is not None or any(
-        line.mode in ("triplet", "zeeman") or line.dust_kappa_p_m2_kg != 0 for line in config.lines
+    needs_field = static.zeeman is not None or any(
+        line.mode in ("triplet", "zeeman") or line.dust_kappa_p_m2_kg != 0 for line in static.lines
     )
+    if parameters is not None and dust is not None and "magnetic_field" in fields:
+        # Keep the prescribed orientation when differentiating an opacity
+        # that vanishes in the static configuration.
+        needs_field = True
     if needs_field or any(value != 0 for value in polarized_opacity):
         field = _vector_field(fields, "magnetic_field", shape, dtype)
     else:

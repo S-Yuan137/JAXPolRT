@@ -12,6 +12,58 @@ class RayleighSlabResult(NamedTuple):
     emergent: Array
     relative_residual: Array
 
+    @property
+    def converged(self):
+        """Whether the measured moment solve produced usable Stokes values."""
+        return jnp.all(jnp.isfinite(self.emergent))
+
+
+def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter):
+    """Check the actual linear equations in primal, JVP and VJP solves."""
+    def krylov(matvec, vector, preconditioner):
+        scale = jnp.max(jnp.abs(vector))
+
+        def apply_inverse(value):
+            return jnp.einsum("dij,dj->di", preconditioner, value)
+
+        def nonzero(value):
+            normalized = value / scale
+            solution, _ = gmres(
+                lambda x: matvec(apply_inverse(x)), normalized,
+                tol=tol, maxiter=maxiter, restart=24, solve_method="incremental",
+            )
+            physical = apply_inverse(solution)
+            # GMRES's stopping logic is not an acceptance test. Re-evaluate
+            # A x - b (or A^T x - b in reverse mode) in the unpreconditioned
+            # equations and return the residual before invalidating output.
+            residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
+            valid = jnp.isfinite(residual) & (residual <= tol)
+            return scale * jnp.where(valid, physical, jnp.nan), residual
+
+        def zero_or_invalid(value):
+            zero = jnp.all(value == 0)
+            return jnp.where(zero, jnp.zeros_like(value), jnp.nan), jnp.where(
+                zero, jnp.asarray(0, dtype=value.dtype), jnp.inf,
+            )
+
+        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
+
+    # The implicit JVP invokes solve with db - dA x. The VJP invokes
+    # transpose_solve. Neither derivative includes the preconditioner or
+    # residual gate, which are numerical controls, not model coefficients.
+    solution, residual = lax.custom_linear_solve(
+        operator,
+        rhs,
+        solve=lambda matvec, vector: krylov(matvec, vector, inverse),
+        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse.swapaxes(-1, -2)),
+        has_aux=True,
+    )
+    residual = lax.stop_gradient(residual)
+    # A tangent with an easier right-hand side could otherwise converge
+    # even though the primal state being differentiated was invalid.
+    usable = jnp.isfinite(residual) & (residual <= tol)
+    return solution * jnp.where(usable, 1, jnp.nan), residual
+
 
 def _exponential_integrals(tau):
     """Return the two integrated attenuation factors, with their vacuum limits."""
@@ -75,6 +127,9 @@ def solve_rayleigh_slab(
     The returned relative_residual reports the measured norm of the moment
     residual divided by the right-hand-side norm. It is a nondifferentiated
     diagnostic and returns zero for a zero source and zero boundary field.
+    Check converged before using the output. A failed solve gives NaN Stokes
+    instead of a partially converged spectrum. The implicit tangent and
+    adjoint solves check their own residuals against the same tolerance.
     The default solver tolerance is 1e-10 in float64 and 1e-6 in float32.
     maxiter is the static limit on GMRES restarts of up to 24 steps each.
     Optically thick, nearly conservative slabs may require more iterations
@@ -149,38 +204,9 @@ def solve_rayleigh_slab(
 
     _, rhs = sweep(thermal, boundary)
     preconditioner = _local_preconditioner(scattering, coefficients[..., 3], mu_sq, weights)
-
-    def krylov(matvec, vector, inverse):
-        scale = jnp.max(jnp.abs(vector))
-        has_source = scale > 0
-
-        def apply_inverse(value):
-            return jnp.einsum("dij,dj->di", inverse, value)
-
-        def nonzero(value):
-            safe_scale = jnp.where(has_source, scale, 1)
-            normalized = jnp.where(has_source, value / safe_scale, jnp.ones_like(value))
-            solution, _ = gmres(
-                lambda x: matvec(apply_inverse(x)), normalized,
-                tol=tol, maxiter=maxiter, restart=24, solve_method="incremental",
-            )
-            return scale * apply_inverse(solution)
-
-        return lax.cond(has_source, nonzero, jnp.zeros_like, vector)
-
-    # Normalize each right-hand side separately, including the implicit
-    # tangent and adjoint solves, to preserve relative convergence accuracy.
-    moments = lax.custom_linear_solve(
-        operator,
-        rhs,
-        solve=lambda matvec, vector: krylov(matvec, vector, preconditioner),
-        transpose_solve=lambda matvec, vector: krylov(matvec, vector, preconditioner.swapaxes(-1, -2)),
-    )
-    exiting, recomputed = sweep(thermal + scatter(moments), boundary)
+    moments, residual = _solve_scattering_linear(operator, rhs, preconditioner, tol, maxiter)
+    exiting, _ = sweep(thermal + scatter(moments), boundary)
     theta, phi = jnp.moveaxis(exiting, -1, 0)
     emergent = jnp.stack((theta + phi, theta - phi), axis=-1)
-    rhs_scale = jnp.max(jnp.abs(rhs))
-    safe_scale = jnp.where(rhs_scale > 0, rhs_scale, 1)
-    denominator = jnp.where(rhs_scale > 0, jnp.linalg.norm(rhs / safe_scale), 1)
-    residual = jnp.linalg.norm((recomputed - moments) / safe_scale) / denominator
-    return RayleighSlabResult(emergent, lax.stop_gradient(residual))
+    emergent *= jnp.where(jnp.isfinite(residual) & (residual <= tol), 1, jnp.nan)
+    return RayleighSlabResult(emergent, residual)

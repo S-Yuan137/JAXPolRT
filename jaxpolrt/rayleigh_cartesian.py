@@ -4,15 +4,19 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
-from .rayleigh_slab import _exponential_integrals
+from .rayleigh_slab import _exponential_integrals, _solve_scattering_linear
 
 
 class RayleighCartesianResult(NamedTuple):
     moments: Array
     relative_residual: Array
+
+    @property
+    def converged(self):
+        """Whether the measured moment solve produced usable coherency values."""
+        return jnp.all(jnp.isfinite(self.moments))
 
 
 def _unpack(moments):
@@ -94,7 +98,9 @@ def solve_rayleigh_cartesian(
     The result's moments have shape (nx, ny, nz, 6), ordered xx, yy, zz,
     xy, xz, yz. They represent the angular mean of the global transverse
     optical coherency matrix. The relative residual is a nondifferentiated
-    diagnostic. The default tolerance is 1e-10 in float64 and 1e-6 in float32.
+    diagnostic. Failed solves give NaN moments so camera observables cannot
+    use partial iterates. Implicit tangent and adjoint solves check their
+    own residual. The default tolerance is 1e-10 in float64 and 1e-6 in float32.
     maxiter limits GMRES restarts, of up to 24 Krylov steps each. The
     spatial scattering source is represented by its values at voxel
     centres, so check spatial and angular convergence independently from
@@ -159,35 +165,8 @@ def solve_rayleigh_cartesian(
     finite_inverse = jnp.isfinite(inverse).all(axis=(-2, -1))
     inverse = lax.stop_gradient(jnp.where(finite_inverse[:, None, None], inverse, identity))
 
-    def krylov(matvec, vector, preconditioner):
-        scale = jnp.max(jnp.abs(vector))
-        has_source = scale > 0
-
-        def precondition(value):
-            return jnp.einsum("nij,nj->ni", preconditioner, value)
-
-        def nonzero(value):
-            safe_scale = jnp.where(has_source, scale, 1)
-            normalized = jnp.where(has_source, value / safe_scale, jnp.ones_like(value))
-            solution, _ = gmres(
-                lambda x: matvec(precondition(x)), normalized,
-                tol=tol, maxiter=maxiter, restart=24, solve_method="incremental",
-            )
-            return scale * precondition(solution)
-
-        return lax.cond(has_source, nonzero, jnp.zeros_like, vector)
-
-    moments = lax.custom_linear_solve(
-        operator,
-        rhs,
-        solve=lambda matvec, vector: krylov(matvec, vector, inverse),
-        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse.swapaxes(-1, -2)),
-    )
-    rhs_scale = jnp.max(jnp.abs(rhs))
-    safe_scale = jnp.where(rhs_scale > 0, rhs_scale, 1)
-    denominator = jnp.where(rhs_scale > 0, jnp.linalg.norm(rhs / safe_scale), 1)
-    residual = jnp.linalg.norm((operator(moments) - rhs) / safe_scale) / denominator
-    return RayleighCartesianResult(moments.reshape(*shape, 6), lax.stop_gradient(residual))
+    moments, residual = _solve_scattering_linear(operator, rhs, inverse, tol, maxiter)
+    return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 
 
 def render_rayleigh_cartesian(
@@ -236,4 +215,5 @@ def render_rayleigh_cartesian(
     intensity = camera[..., 0, 0] + camera[..., 1, 1] + thermal_intensity
     q = camera[..., 0, 0] - camera[..., 1, 1]
     u = camera[..., 0, 1] + camera[..., 1, 0]
-    return jnp.stack((intensity, q, u, jnp.zeros_like(intensity)), axis=-1)
+    stokes = jnp.stack((intensity, q, u, jnp.zeros_like(intensity)), axis=-1)
+    return stokes * jnp.where(jnp.all(jnp.isfinite(moments)), 1, jnp.nan)

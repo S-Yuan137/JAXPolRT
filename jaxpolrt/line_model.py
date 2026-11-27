@@ -12,7 +12,7 @@ import numpy as np
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .coupled import render_line_contrast, render_lte_contrast
-from .dust import _BOLTZMANN_CONSTANT, planck_nu, planck_nu_difference
+from .dust import _BOLTZMANN_CONSTANT, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import downward_collision_rates, solve_escape_probability
 from .molecular import (
     lte_line_integrated_extinction,
@@ -20,7 +20,8 @@ from .molecular import (
     radio_frequency_offset,
     render_gaussian_line,
 )
-from .zeeman import render_zeeman_triplet, zeeman_triplet_coefficients
+from .stokes import propagation_matrix
+from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
 if TYPE_CHECKING:
     from .catalogs import AnomalousCatalog, LamdaCatalog
@@ -154,11 +155,56 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     fractions = dict(line.collider_fractions)
     tolerance = 2e-11 if dtype == jnp.float64 else 2e-6
     n_levels = catalog.energies_k.size
+    components = [{level} for level in range(n_levels)]
+    for upper, lower in zip(catalog.upper, catalog.lower, strict=True):
+        joined = set().union(*(group for group in components if upper in group or lower in group))
+        components = [group for group in components if not joined.intersection(group)] + [joined]
+    components = [tuple(sorted(group)) for group in sorted(components, key=min)]
+
+    def vacuum_limit(collision_per_h2, kinetic):
+        # Within a radiatively disconnected component, the zero-density
+        # limit is radiative balance. Between components the leading-order
+        # collisional flow fixes their relative populations, independently
+        # of the magnitude of the vanishing density.
+        energy = jnp.asarray(catalog.energies_k, dtype=dtype)
+        statistical = jnp.asarray(catalog.weights, dtype=dtype)
+        gap = jnp.maximum(energy[None, :] - energy[:, None], 0)
+        collision = collision_per_h2 + jnp.swapaxes(collision_per_h2, -1, -2) * (
+            statistical[None, :] / statistical[:, None]
+        ) * jnp.exp(-gap / kinetic[..., None, None])
+        collision_generator = jnp.swapaxes(collision, -1, -2) - (
+            jnp.eye(n_levels, dtype=dtype) * collision.sum(axis=-1)[..., None, :]
+        )
+        rest = jnp.asarray(catalog.frequency_hz, dtype=dtype)
+        a = jnp.asarray(catalog.einstein_a_s, dtype=dtype)
+        bath = jnp.asarray(line.background_temperature_k, dtype=dtype)
+        present = bath > 0
+        x = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * rest / jnp.where(present, bath, 1)
+        photon = jnp.where(present, jnp.exp(-x) / -jnp.expm1(-x), 0)
+        radiative = jnp.zeros((n_levels, n_levels), dtype=dtype)
+        radiative = radiative.at[catalog.upper, catalog.lower].add(a * (1 + photon))
+        radiative = radiative.at[catalog.lower, catalog.upper].add(
+            a * statistical[catalog.upper] / statistical[catalog.lower] * photon,
+        )
+        matrix = radiative.T - jnp.diag(radiative.sum(axis=-1))
+        matrix = jnp.broadcast_to(matrix, (*kinetic.shape, n_levels, n_levels))
+        for group in components[1:]:
+            flow = collision_generator[..., jnp.asarray(group), :].sum(axis=-2)
+            matrix = matrix.at[..., group[0], :].set(flow)
+        matrix = matrix.at[..., 0, :].set(1)
+        scale = jnp.max(jnp.abs(matrix), axis=-1, keepdims=True)
+        matrix = matrix / jnp.where(scale > 0, scale, 1)
+        target = jnp.zeros((*kinetic.shape, n_levels), dtype=dtype).at[..., 0].set(1)
+        candidate = jnp.linalg.solve(matrix, target[..., None])[..., 0]
+        residual = jnp.max(jnp.abs(jnp.einsum("...ij,...j->...i", matrix, candidate) - target), axis=-1)
+        valid = jnp.isfinite(residual) & (residual <= tolerance)
+        return candidate * jnp.where(valid, 1, jnp.nan)[..., None]
 
     def solve_plane(inputs):
         h2, number, kinetic, escape_length, width = inputs
         vacuum = h2 == 0
         collisions = jnp.zeros((*h2.shape, n_levels, n_levels), dtype=dtype)
+        collision_per_h2 = jnp.zeros_like(collisions)
         for partner in catalog.partners:
             if partner.lamda_id not in fractions or not partner.upper.size:
                 continue
@@ -167,16 +213,26 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             if partner.temperature_k.size == 1:
                 rates = collider_density[..., None] * coefficients[:, 0]
                 collisions = collisions.at[..., partner.upper, partner.lower].add(rates)
+                collision_per_h2 = collision_per_h2.at[..., partner.upper, partner.lower].add(
+                    fractions[partner.lamda_id] * coefficients[:, 0],
+                )
                 continue
             collisions += downward_collision_rates(
                 kinetic, collider_density,
                 jnp.asarray(partner.temperature_k, dtype=dtype), partner.upper, partner.lower,
                 coefficients, n_levels=n_levels,
             )
-        # Collision-only levels can be disconnected in vacuum. Connect them
-        # for the temporary masked solve so its implicit Jacobian is finite.
-        # These cells contribute neither populations nor line coefficients.
-        collisions = collisions.at[..., 1:, 0].add(vacuum[..., None].astype(dtype))
+            if len(components) > 1:
+                collision_per_h2 += downward_collision_rates(
+                    kinetic, fractions[partner.lamda_id],
+                    jnp.asarray(partner.temperature_k, dtype=dtype), partner.upper, partner.lower,
+                    coefficients, n_levels=n_levels,
+                )
+        # Keep the masked ordinary solve nonsingular in vacuum. Its
+        # populations are replaced by the exact radiative/collisional
+        # zero-density limit below.
+        if len(components) > 1:
+            collisions = collisions.at[..., 1:, 0].add(vacuum[..., None].astype(dtype))
         solution = solve_escape_probability(
             jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
             catalog.upper, catalog.lower,
@@ -184,18 +240,27 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             collisions, number, escape_length, width, kinetic, line.background_temperature_k,
             tolerance=tolerance,
         )
+        physical_fractions = solution.fractions
+        if len(components) > 1:
+            physical_fractions = lax.cond(
+                jnp.any(vacuum),
+                lambda: jnp.where(vacuum[..., None], vacuum_limit(collision_per_h2, kinetic), solution.fractions),
+                lambda: solution.fractions,
+            )
+        finite_limit = jnp.all(jnp.isfinite(physical_fractions) & (physical_fractions >= 0), axis=-1)
+        vacuum_converged = vacuum & finite_limit
         return (
-            jnp.where(vacuum[..., None], 0, solution.fractions),
-            vacuum | solution.converged,
+            physical_fractions,
+            jnp.where(vacuum, vacuum_converged, solution.converged),
             jnp.where(vacuum, 0, solution.iterations),
-            jnp.where(vacuum, 0, solution.relative_balance_error),
+            jnp.where(vacuum, jnp.where(vacuum_converged, 0, jnp.inf), solution.relative_balance_error),
         )
 
     level_fractions, converged, iterations, balance = lax.map(
         checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma),
     )
     diagnostics = {
-        "population_fraction": level_fractions,
+        "population_fraction": jnp.where(hydrogen[..., None] == 0, 0, level_fractions),
         "excitation_converged": converged,
         "excitation_iterations": iterations,
         "excitation_relative_balance_error": balance,
@@ -311,10 +376,14 @@ def _render_line_windows(
                 detuning = radio_frequency_offset(rest[i], velocity - channel_v)
                 arguments = (nu, None, sigma, opacity, field, coefficient, temperature)
                 if direct:
-                    matrix, _ = zeeman_triplet_coefficients(*arguments, detuning_hz=detuning)
+                    eta, _, attenuation_minus = _triplet_lte_terms(
+                        *arguments, detuning, stable_modes=True,
+                    )
+                    matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
                     return render_lte_contrast(
                         matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
                         unpolarized_background=background is not None, dispersion=False,
+                        attenuation_minus=attenuation_minus,
                     )
                 return render_zeeman_triplet(
                     *arguments, ds, stokes_in=incident, detuning_hz=detuning,

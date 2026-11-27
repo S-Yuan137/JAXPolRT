@@ -60,7 +60,7 @@ def _transport_arrays(K, j, ds, stokes_in):
     return tuple(value.astype(dtype) for value in arrays)
 
 
-def _propagate_cell(K, j, ds, stokes_in, *, max_squarings=16):
+def _propagate_cell(K, j, ds, stokes_in, *, max_squarings=20):
     source = j * ds
     # Emission enters linearly, and its units should not set the scaling
     # budget for the matrix exponential. Restore the scale after propagation.
@@ -118,7 +118,7 @@ def formal_solve(
     return _scan_stokes(K, j, ds, stokes_in)
 
 
-def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=16):
+def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=20):
     if K.shape[0] == 0:
         return stokes_in
 
@@ -140,7 +140,7 @@ def _ray_batch(sample_shape, dtype, stokes_in):
     return (*batch_shape, sample_shape[-1]), jnp.broadcast_to(incident, (*batch_shape, 4))
 
 
-def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=16):
+def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20):
     """Propagate broadcast Stokes coefficients along their final sample axis."""
     ds = jnp.asarray(ds)
     sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape)
@@ -170,7 +170,7 @@ def _mean_transmission(tau):
 
 
 def _lte_dichroic_step(stokes, cell):
-    eta, source, ds = cell
+    eta, source, ds, *attenuation_minus = cell
     intensity, polarization = stokes[..., 0], stokes[..., 1:]
     eta_i, eta_pol = eta[..., 0], eta[..., 1:]
     tau = eta_i * ds
@@ -210,7 +210,8 @@ def _lte_dichroic_step(stokes, cell):
     split = jnp.where(small, 0, max_component) * scaled_norm
     projection = jnp.sum(axis * polarization, axis=-1)
     # Subtract the coefficients before scaling the near-transparent mode.
-    plus_depth, minus_depth = tau + split * ds, (eta_i - split) * ds
+    weak_mode = attenuation_minus[0] if attenuation_minus else eta_i - split
+    plus_depth, minus_depth = tau + split * ds, weak_mode * ds
     plus_transmission, minus_transmission = jnp.exp(-plus_depth), jnp.exp(-minus_depth)
     plus = 0.5 * (intensity + projection) * plus_transmission
     minus = 0.5 * (intensity - projection) * minus_transmission
@@ -232,6 +233,8 @@ def _formal_solve_lte_dichroic(
     source: ArrayLike,
     ds: ArrayLike,
     stokes_in: ArrayLike | None,
+    *,
+    attenuation_minus: ArrayLike | None = None,
 ) -> Array:
     """Propagate non-dispersive LTE coefficients along the last sample axis.
 
@@ -239,11 +242,14 @@ def _formal_solve_lte_dichroic(
     and the corresponding emissivity is source * eta. Path lengths and
     sample axes broadcast. Cells run from the incident boundary to the
     observer. The incident vector defaults to zero when supplied as None.
+    A model can supply the smaller attenuation eigenvalue directly when
+    its physical coefficients admit a cancellation-free expression.
     """
     eta, source, ds = jnp.asarray(eta), jnp.asarray(source), jnp.asarray(ds)
     if eta.shape[-1:] != (4,):
         raise ValueError("eta must have a final axis of size 4")
-    sample_shape = jnp.broadcast_shapes(eta.shape[:-1], source.shape, ds.shape)
+    weak_mode_shape = () if attenuation_minus is None else jnp.shape(attenuation_minus)
+    sample_shape = jnp.broadcast_shapes(eta.shape[:-1], source.shape, ds.shape, weak_mode_shape)
     ray_shape, incident = _ray_batch(sample_shape, source.dtype, stokes_in)
     eta, source, ds, incident = _transport_arrays(eta, source, ds, incident)
     if ray_shape[-1] == 0:
@@ -252,5 +258,9 @@ def _formal_solve_lte_dichroic(
     eta = jnp.moveaxis(jnp.broadcast_to(eta, (*ray_shape, 4)), -2, 0)
     source = jnp.moveaxis(jnp.broadcast_to(source, ray_shape), -1, 0)
     ds = jnp.moveaxis(jnp.broadcast_to(ds, ray_shape), -1, 0)
-    result, _ = lax.scan(_lte_dichroic_step, incident, (eta, source, ds))
+    inputs = (eta, source, ds)
+    if attenuation_minus is not None:
+        attenuation_minus = jnp.asarray(attenuation_minus, dtype=eta.dtype)
+        inputs += (jnp.moveaxis(jnp.broadcast_to(attenuation_minus, ray_shape), -1, 0),)
+    result, _ = lax.scan(_lte_dichroic_step, incident, inputs)
     return result

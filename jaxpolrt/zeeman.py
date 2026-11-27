@@ -116,6 +116,7 @@ def zeeman_triplet_coefficients(
 def _triplet_lte_terms(
     frequency_hz, center_hz, sigma_hz, integrated_extinction,
     magnetic_field, zeeman_coefficient, temperature_k, detuning_hz,
+    *, stable_modes=False,
 ):
     line_frequency = _line_frequency_input(center_hz, detuning_hz)
     arrays = tuple(
@@ -150,7 +151,8 @@ def _triplet_lte_terms(
     absolute_offset = jnp.abs(offset)
     distance = absolute_offset * split
     near = jnp.exp(-0.5 * (absolute_offset - split) ** 2)
-    sigma_average = near * (0.5 + 0.5 * jnp.exp(-2 * distance))
+    companion = jnp.exp(-2 * distance)
+    sigma_average = near * (0.5 + 0.5 * companion)
     # Dividing the odd profile difference by the field norm analytically
     # leaves a factor of Bz and gives its correct derivative at B = 0.
     circular = -near * offset * _mean_transmission(2 * distance) * bz
@@ -184,8 +186,28 @@ def _triplet_lte_terms(
         ),
         axis=-1,
     )
-    eta *= (extinction / sigma / jnp.sqrt(2 * jnp.pi))[..., None]
-    return eta, planck_nu(frequency, temperature)
+    gain = extinction / sigma / jnp.sqrt(2 * jnp.pi)
+    terms = (eta * gain[..., None], planck_nu(frequency, temperature))
+    if not stable_modes:
+        return terms
+
+    # For m = (sigma_near + sigma_far) / 2, the determinant of the
+    # polarized attenuation eigenmodes is m*pi*sin²(theta) plus
+    # sigma_near*sigma_far*cos²(theta). Divide by the larger mode before
+    # multiplying these factors to preserve the small mode in separated
+    # profiles and avoid squaring already tiny opacities.
+    linear = transverse_factor * transverse_sq
+    polarized = (linear != 0) | (circular != 0)
+    norm = jnp.where(polarized, jnp.hypot(linear, jnp.where(polarized, circular, 1)), 0)
+    stronger = eta[..., 0] + norm
+    divisor = jnp.where(stronger > 0, stronger, 1)
+    safe_split_sq = jnp.where(nonzero, split_sq, 1)
+    sin_squared = transverse_sq / safe_split_sq
+    cos_squared = bz**2 / safe_split_sq
+    weaker = (sigma_average / divisor) * (pi_profile * sin_squared)
+    weaker += (near / divisor) * (near * companion) * cos_squared
+    weaker = jnp.where(nonzero, weaker, eta[..., 0])
+    return (*terms, weaker * gain)
 
 
 def render_zeeman_triplet(
@@ -210,7 +232,7 @@ def render_zeeman_triplet(
     zero and broadcast over the leading axes. Pass detuning_hz with
     center_hz=None to supply offsets directly, as in zeeman_triplet_coefficients.
     """
-    eta, source = _triplet_lte_terms(
+    eta, source, attenuation_minus = _triplet_lte_terms(
         frequency_hz,
         center_hz,
         sigma_hz,
@@ -219,5 +241,6 @@ def render_zeeman_triplet(
         zeeman_coefficient,
         temperature_k,
         detuning_hz,
+        stable_modes=True,
     )
-    return _formal_solve_lte_dichroic(eta, source, ds, stokes_in)
+    return _formal_solve_lte_dichroic(eta, source, ds, stokes_in, attenuation_minus=attenuation_minus)

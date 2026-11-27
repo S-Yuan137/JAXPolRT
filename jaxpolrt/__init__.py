@@ -15,6 +15,7 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
 from .forward import observer_axes, observer_projection, prepare_forward_camera, render_forward, view_product_prefix
 from .instrument import (
@@ -34,7 +35,9 @@ from .molecular import (
     render_gaussian_line,
     render_gaussian_spectrum,
 )
+from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
+from .parameters import forward_parameters
 from .projection import prepare_conservative_projection, project_column
 from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
@@ -55,6 +58,7 @@ __all__ = [
     "config_to_mapping",
     "downward_collision_rates",
     "formal_solve",
+    "forward_parameters",
     "gaussian_beam_kernel",
     "gaussian_doppler_offsets",
     "gaussian_doppler_parameters",
@@ -91,7 +95,9 @@ __all__ = [
     "rotate_stokes",
     "run_forward",
     "sample_stokes_visibilities",
+    "solve_dust_equilibrium",
     "solve_escape_probability",
+    "solve_nonlocal_slab",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",
     "spectral_channel_weights",

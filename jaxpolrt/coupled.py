@@ -62,6 +62,7 @@ def render_line_contrast(matrix, source, frequency, ds, incident, *, continuum=N
 def render_lte_contrast(
     matrix, frequency, temperature, ds, incident, *, continuum=None,
     background_temperature_k=None, unpolarized_background=False, dispersion=True,
+    attenuation_minus=None,
 ):
     """Render LTE line contrast with optional co-spatial thermal dust.
 
@@ -69,6 +70,9 @@ def render_lte_contrast(
     transfer that enables the structured LTE solver and dispersion selects
     whether to include magneto-optical terms. Use a Stokes propagation
     matrix in the convention of propagation_matrix.
+    A line model may supply its cancellation-free smaller attenuation mode
+    for structured line-only propagation. It does not describe a mixture
+    or a matrix with dispersion.
     """
     matrix, incident = jnp.asarray(matrix), jnp.asarray(incident)
     if matrix.shape[-2:] != (4, 4) or incident.shape[-1:] != (4,):
@@ -78,7 +82,9 @@ def render_lte_contrast(
         eta = matrix[..., :, 0]
         zero = jnp.zeros_like(incident)
         if not dispersion:
-            return _formal_solve_lte_dichroic(eta, thermal, ds, zero)
+            return _formal_solve_lte_dichroic(
+                eta, thermal, ds, zero, attenuation_minus=attenuation_minus,
+            )
         rho = jnp.stack((matrix[..., 2, 3], matrix[..., 3, 1], matrix[..., 1, 2]), axis=-1)
         return _formal_solve_lte_dispersive(eta, rho, thermal, ds, zero)
 

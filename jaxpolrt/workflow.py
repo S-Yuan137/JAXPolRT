@@ -112,7 +112,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
     return fields
 
 
-def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = None) -> dict[str, jax.Array]:
+def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = None, parameters=None) -> dict[str, jax.Array]:
     """Run the configured forward calculation and return native JAX arrays.
 
     A mapping config is validated like a TOML file. When fields are supplied,
@@ -123,13 +123,15 @@ def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = Non
     """
     if not isinstance(config, ForwardConfig):
         config = config_from_mapping(config)
-    return _run_scene(config, fields)[0]
+    return _run_scene(config, fields, parameters=parameters)[0]
 
 
-def _run_scene(config, fields=None):
+def _run_scene(config, fields=None, *, parameters=None):
     fields = load_forward_fields(config) if fields is None else fields
     camera = prepare_forward_camera(config, fields)
-    products = render_forward(config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera)
+    products = render_forward(
+        config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera, parameters=parameters,
+    )
     return products, camera
 
 
@@ -326,6 +328,11 @@ def main(argv=None):
         input_digest = _file_sha256(config.input.path)
         catalogs = _catalog_metadata(config)
         products, camera = _run_scene(config)
+        for line in config.lines:
+            if line.mode == "escape_probability":
+                failed = np.count_nonzero(~np.asarray(products[f"line_{line.name}_excitation_converged"]))
+                if failed:
+                    raise ValueError(f"lines.{line.name} excitation failed in {failed} cells")
         metadata = _metadata(config, products, input_digest, catalogs, camera)
         _save(output, products, metadata, overwrite=config.run.overwrite)
         print(f"Wrote {output}")

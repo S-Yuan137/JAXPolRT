@@ -1,0 +1,15 @@
+{
+  "shape": [
+    24,
+    24,
+    24
+  ],
+  "angles": 24,
+  "target_cells_per_chunk": 2048,
+  "padded_geometry_bytes": 191102976,
+  "streamed_max_geometry_bytes": 1179648,
+  "maximum_absolute_transport_difference": 2.220446049250313e-16,
+  "padded_geometry_seconds": 2.815145073000167,
+  "streamed_geometry_and_transport_seconds": 2.1422428820005734,
+  "comparison_scope": "geometry arrays and scalar formal integration, excluding production GMRES/AD buffers"
+}

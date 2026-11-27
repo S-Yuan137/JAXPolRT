@@ -85,7 +85,62 @@ The window opacities are in m²/kg on the same density basis as the standalone d
 
 Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero using the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. The beam and receiver use the resulting contrast where available. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
 
+### Equilibrium temperatures and populations
+
+For dust at a steady radiative equilibrium, `solve_dust_equilibrium` takes an SI absorption spectrum, frequency quadrature weights in Hz and an incident spectrum in SI specific intensity. Opacity and density must use the same material mass basis. The open-boundary illumination is isotropic. Optional deposited heat is specified in W/kg. The solver uses the Cartesian cell-centre paths to find $J_\nu$ and solves $4\pi\int\kappa_\nu[B_\nu(T_d)-J_\nu]d\nu$ equal to the prescribed deposited heat per unit mass. It returns cell temperatures, radiation and the local energy residual. Independently refine the spatial, angular and frequency quadratures. The heating calculation covers absorption and thermal emission.
+
+```python
+from jaxpolrt import cell_center_ray_paths, render_forward, solve_dust_equilibrium
+
+paths = cell_center_ray_paths(fields["density"].shape, cell_size_m, directions)
+equilibrium = solve_dust_equilibrium(
+    heating_frequency_hz, integration_weights_hz, absorption_m2_kg,
+    fields["density"], solid_angle_weights, paths, incident_spectrum,
+)
+images = render_forward(config, {**fields, "dust_temperature_k": equilibrium.temperature_k})
+```
+
+Prepare geometry and any named-line catalogs before tracing a repeated solve. A solve used in a forward calculation should satisfy `equilibrium.converged`. The implicit derivative holds the geometry fixed.
+
+For a stratified cloud, `solve_nonlocal_slab` solves multilevel populations on a plane-parallel depth grid. The solver exchanges line radiation between layers in both directions and uses complete redistribution within each line. Lines share the populations but have separate transfer windows. Supply downward collisional rates in s⁻¹, molecular number density in m⁻³, layer lengths, gas temperatures and the one-dimensional Doppler standard deviation in m/s. The model includes line radiation with blackbody boundaries and omits dust in the excitation step. The solved populations can also feed a separate forward camera with thermal dust at the same frequencies.
+
+The slab is ordered in increasing world z and emits its face-on spectrum toward +z. Its `velocity_m_s` is the Cartesian gas speed along +z. The ascending `channel_velocity_m_s` corresponds to increasing frequency via $\Delta\nu=\nu_0 v/c$. Take its negative to obtain the observer's receding-positive channel velocities. Supply positive direction cosines and half-range angular weights. Check `converged`, `relative_balance_error` and `minimum_profile_coverage` together, and check convergence when increasing the number of layers, angles or channels.
+
+For a single column, the output fractions can feed a named line group in `populations` mode. Use the same catalog levels and convert fractions to absolute level number densities. This example assumes arrays on a `(1, 1, ndepth)` grid.
+
+```python
+from jaxpolrt import prepare_line_catalogs, render_forward, solve_nonlocal_slab
+
+levels = solve_nonlocal_slab(
+    energies_k, statistical_weights, upper_levels, lower_levels, rest_frequency_hz, einstein_a_s,
+    collision_down_s, molecule_number_m3, layer_thickness_m, sigma_velocity_m_s, gas_temperature_k,
+    velocity_m_s=gas_velocity_z_m_s, channel_velocity_m_s=channel_velocity_toward_m_s,
+    mu=outward_direction_cosines, angle_weights=half_range_weights,
+)
+populations = (molecule_number_m3[:, None] * levels.fractions)[None, None, :, :]
+catalogs = prepare_line_catalogs(config)
+images = render_forward(config, {**fields, "co_populations_m3": populations}, line_catalogs=catalogs)
+```
+
 ## Native array inputs
+
+### Continuous forward parameters
+
+Use a validated configuration to select the static physics, catalogs, shapes and camera geometry. `forward_parameters(config)` provides a PyTree of continuous physical and supported instrument defaults. Pass all or a subset of that mapping as `parameters=` to `render_forward` or `run_forward`. A field such as `dust_temperature_k` overrides the corresponding model temperature, including when that temperature is present in the parameter tree.
+
+```python
+from jaxpolrt import forward_parameters, prepare_line_catalogs, render_forward
+
+parameters = forward_parameters(config)
+catalogs = prepare_line_catalogs(config)
+
+def predict(params, data):
+    return render_forward(config, data, line_catalogs=catalogs, parameters=params)
+
+image = jax.jit(predict)(parameters, fields)
+```
+
+The tree includes active opacities, abundances, alignment, thermal background temperatures, local escape lengths and collider fractions. Beam widths, position angle, distance, receiver edges and supported frequency/velocity grids are included when configured. Hold tree structure, leaf shapes, pixel geometry and beam support fixed during differentiation. For an oblique camera, prepare it outside JIT and supply it to `render_forward` too. Keep parameters within the physical domain and receiver edges ordered. The domain boundaries and changes in overlap topology can have one-sided or undefined derivatives. [Independent gradient and residual audit](scientific_review.md)
 
 File inputs and direct Python inputs use the same physical names once loaded. Native NPZ data use the array names below and SI units. CoreFinder conversion is applied at its file-loading boundary.
 

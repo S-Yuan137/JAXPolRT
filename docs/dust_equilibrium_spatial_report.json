@@ -1,0 +1,17 @@
+{
+  "upscaled_density_shape": [
+    10,
+    12,
+    14
+  ],
+  "status": true,
+  "iterations": 14,
+  "max_cell_relative_energy_error": 3.9684538680468065e-09,
+  "max_temperature_change_after_averaging_k": 0.08461676192630208,
+  "rms_temperature_change_after_averaging_k": 0.04668624656584555,
+  "surface_flux": {
+    "absorbed_external_w": 1.8951456760045875e+28,
+    "escaping_thermal_w": 1.8890378999463075e+28,
+    "fractional_net_energy": -0.003222853069087875
+  }
+}
