@@ -8,7 +8,7 @@ Local excitation, slab non-local excitation and dust equilibrium retain their no
 
 These tests force insufficient nonlinear iterations and unsuccessful derivative solves, including a converged primal with an invalid linearization. Valid solutions are compared with independently assembled balance matrices, finite differences and transpose equations. The convergence masks and iteration counts are diagnostics with no physical derivative. [Derivative inventory](audit_derivatives.md)
 
-Residual acceptance certifies the equations represented in floating point. It does not certify that a very small observable response survives cancellation in the operator or its differentiated right-hand side. The stress results below retain failures in that regime.
+Residual acceptance certifies the equations represented in floating point. The scattering stress audit separately measures whether a very small response survives cancellation in the operator and tangent forcing.
 
 ## Differentiable inputs
 
@@ -22,15 +22,19 @@ For named local excitation, an empty cell's emissivity derivative uses the zero-
 
 At the pinned POLARIS revision, the raw OH scalar opacity agrees with the Einstein-A coefficient. The split camera produces twice the frequency-integrated Stokes I opacity for the same column, including zero field. The derivation and a new executable comparison locate the extra factor in its dipole projection coefficients. The historical matched overlays therefore validate propagation conditional on a matched opacity and convention. They do not establish equal-column physical opacity agreement. Both raw and matched historical reports remain available. [Normalization derivation and executable evidence](polaris_normalization.md) · [Raw audit report](polaris_normalization_report.json)
 
-## Stress coverage and open failures
+The two-layer oblique OH audit uses paired polarized backgrounds to isolate the propagation matrix. At the same molecular columns the source-derived POLARIS coefficients reproduce the transmitted polarized differential to $3.30\times10^{-6}$ of the corresponding Stokes peaks, including the imaginary profile factor and dispersion signs. The production JAX model follows the independently projected full complex Voigt profiles. Its additive one-layer field JVP agrees with the SciPy reference to about $2.03\times10^{-10}$ of peak. [Dispersion audit](polaris_normalization.md#oblique-dispersion-and-stokes-conventions) · [Full report](polaris_dispersion_report.json)
 
-The stress driver evaluates independently computed forward values, JVPs and projected VJPs using fixed thresholds. It covers zero and additive field perturbations, vacuum opacity, velocity offsets of 150 line widths, strong magnetic splitting, Voigt damping over several decades, large Faraday rotation and thick polarized modes. Failed cases stay in the report, and `--strict` returns failure when any gate fails. [Driver](../benchmarks/scientific_stress.py) · [Derivative audit](audit_derivatives.md)
+In H I, the pinned catalog gives both levels weight 3. The physical hyperfine levels have weights 1 and 3. At the same column and 80 K the measured POLARIS scalar and split integrated opacities are 0.666525 and 1.333050 times the physical value. Both agree with the predicted effect of the catalog and camera coefficients to $2.14\times10^{-10}$ relative. [Derivation](polaris_normalization.md#h-i-statistical-weights-at-fixed-column) · [H I report](polaris_hi_catalog_report.json)
+
+## Stress coverage and retained discrepancies
+
+The stress driver evaluates forward values, JVPs and projected VJPs against independent references using fixed thresholds. It covers zero and additive field perturbations, vacuum opacity, velocity offsets of 150 line widths, strong magnetic splitting, Voigt damping over several decades, large Faraday rotation and thick polarized modes. `--strict` enforces the forward and derivative checks. `--strict-historical` also enforces the archived probe and reference criteria. Both modes report the original discrepancies. [Driver](../benchmarks/scientific_stress.py) · [Derivative audit](audit_derivatives.md)
 
 The audit repaired the normal Gaussian triplet's nearly transparent mode. Its small absorption eigenvalue now uses a positive profile factorization instead of subtracting two large rounded coefficients. At nominal optical depths $10^6$ and $10^{10}$, the structured triplet and its direct-contrast forward path pass the original circular-mode checks, including JVPs and VJPs. This factorization does not cover a general mixed dust matrix or arbitrary incident polarized boundary at those extreme parameters.
 
-An extreme slab with total optical depth $10^5$ and scattering albedo $1-10^{-10}$ still has an unresolved derivative failure. A 76-digit solution of the independent moment equations gives a scattering response norm near $4.95\times10^{-13}$, while floating-point subtraction in the production implicit equation loses accuracy on that scale. The small primal and linear residuals do not bound the relative error of this tiny response. The material and angular discretization also limit the physical interpretation of such a thick individual zone. This case remains outside demonstrated derivative accuracy. [High-precision reproduction](../benchmarks/scattering_decimal_audit.py)
+For the Rayleigh slab at optical depth $10^5$ and albedo $1-10^{-10}$, the source-moment flux formulation preserves the weak additive scattering response. The 76-digit reference gives a response norm of $4.95\times10^{-13}$; the relative JVP and projected VJP errors are $2.94\times10^{-6}$ and $2.86\times10^{-11}$ against the existing $3\times10^{-5}$ threshold. The dense FP64 reference response differs from the Decimal result by 70.7%, and its historical comparison still fails. The response is sensitive to the chosen angular quadrature. [High-precision reproduction](../benchmarks/scattering_decimal_audit.py) · [Flux balance and conditioning](scattering_scalability.md#accuracy-beyond-equation-convergence)
 
-The strict stress run retains two failed flags. The scattering failure above is unresolved. The original vacuum case also retains a compound gate failure because its fixed finite probe has truncation error $3.22\times10^{-5}$ against the original $3\times10^{-5}$ threshold. The repaired analytic JVP and VJP agree with the limiting response to $2\times10^{-12}$ relative, and the finite-probe error halves when the step halves. The probe or threshold was not changed to turn the original flag green. [Complete stress report](scientific_stress_report.json)
+The fixed finite probe for additive vacuum density still differs from the analytic zero-density limit by $3.22\times10^{-5}$ at the original $3\times10^{-5}$ threshold. A one-sided Richardson extrapolation removes the leading finite-step error and agrees with the same analytic limit within $6.48\times10^{-10}$. The JVP and VJP agree to $2.00\times10^{-12}$. The original finite-probe failure remains reproducible. [Complete stress report](scientific_stress_report.json)
 
 ## Scattering memory
 
@@ -55,7 +59,7 @@ The non-local slab output can supply populations to a camera that includes dust.
 
 ## Reproducibility and resources
 
-The regular CPU regression runs in GitHub Actions with Python 3.12 and the package-pinned JAX 0.12.1. The manually selected strict stress job retains its JSON even on failure. External solver comparisons are explicit benchmark commands with pinned reference revisions. No tolerance or reference solution is changed to turn a failed case into a passing case. Vendor constant and lookup conventions are derived from source and reported alongside the original discrepancies. [CPU regression workflow](../.github/workflows/numerical-regression.yml)
+The regular CPU regression runs in GitHub Actions with Python 3.12 and the package-pinned JAX 0.12.1. It includes the strict 76-digit scattering comparison. The manually selected stress job retains its JSON even on failure. External solver comparisons use pinned reference revisions. Vendor constants and lookup conventions are derived from source and reported alongside the original discrepancies. [CPU regression workflow](../.github/workflows/numerical-regression.yml)
 
 The resource driver reports tracing/lowering, compilation, first execution and synchronized warm execution separately. Linux peak RSS is a measured cumulative process high-water mark, including imports and runtime. Compiler buffers are estimates, and device allocator counters are reported only if supplied by the device. The available execution environment exposes CPU only. GPU numerical correctness, execution time and device peak memory are unmeasured. [Resource driver](../benchmarks/solver_resources.py) · [CPU measurements](solver_resources_cpu.json)
 
@@ -64,11 +68,13 @@ python -m pytest -q
 python benchmarks/scientific_stress.py --strict --report /tmp/stress.json
 python benchmarks/solver_resources.py --co-catalog /path/to/molecule_co.inp \
   --platform cpu --report /tmp/cpu-resources.json
+python benchmarks/solver_resources.py --fixture rayleigh \
+  --platform cpu --report /tmp/rayleigh-resources.json
 ```
 
-The strict stress command currently exits with failure while retaining its complete JSON. The same resource driver accepts `--platform gpu` on a machine with a compatible JAX device.
+The strict stress run passes. The resource driver accepts `--platform gpu` on a machine with a compatible JAX device.
 
-The M16 benchmark still returns failure at its original raw fixed-temperature camera threshold of $10^{-5}$. The raw error is $3.66\times10^{-4}$. A separate source-derived convention check reaches $1.61\times10^{-13}$ and does not replace the raw failure. The preserved report includes both criteria and the original numerical thresholds. [M16 report](dust_equilibrium_report.json)
+For the M16 fixed-temperature camera, an independent closed-form ray integral predicts the signed SI versus RADMC-3D difference pixel by pixel using the pinned Planck constants and opacity lookup. The unexplained component is at most $1.64\times10^{-13}$ of contrast peak. The raw error of $3.66\times10^{-4}$ still fails its original $10^{-5}$ threshold and can be enforced with `--strict-raw-camera`. The original RADMC temperatures, maps and opacities are retained. [M16 report](dust_equilibrium_report.json)
 
 | Reference | Pinned revision |
 | --- | --- |

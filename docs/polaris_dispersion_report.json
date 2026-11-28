@@ -1,0 +1,243 @@
+{
+  "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "jax_version": "0.12.1",
+  "backend": "cpu",
+  "field_xyz_t": [
+    [
+      4.5000000170603016e-08,
+      2.5000000292152436e-08,
+      3.4999999343199306e-08
+    ],
+    [
+      -2.5000000292152436e-08,
+      5.000000058430487e-08,
+      -3.999999975690116e-08
+    ]
+  ],
+  "incident_fraction_quv_positive_run": [
+    0.31,
+    -0.24,
+    0.13
+  ],
+  "layer_length_m": 1.2e+16,
+  "layer_temperature_k": [
+    13.0,
+    7.0
+  ],
+  "layer_h2_number_density_m3": [
+    6000000000.0,
+    4000000000.0
+  ],
+  "layer_oh_abundance": [
+    3.000000106112566e-07,
+    4.0000000467443897e-07
+  ],
+  "physical_jvp_field_direction_xyz_t": [
+    [
+      3.7e-09,
+      -4.9e-09,
+      6.2e-09
+    ],
+    [
+      0.0,
+      0.0,
+      0.0
+    ]
+  ],
+  "physical_jvp_reference_step": 0.0001,
+  "thresholds": {
+    "polaris_peak_normalized": 5e-05,
+    "physical_jax_peak_normalized": 2e-08,
+    "physical_jvp_peak_normalized": 2e-06,
+    "minimum_quv_change_at_incorrect_dispersion": 0.001
+  },
+  "checks": {
+    "source_derived_polaris_camera_matches_iquv": true,
+    "omission_amplitude_and_sign_of_dispersion_are_distinguished": true,
+    "physical_jax_matches_independent_scipy": true
+  },
+  "lines": [
+    {
+      "rest_frequency_hz": 1665402000.0,
+      "peak_scalar_optical_depth": 3.797820279808478,
+      "optical_depth_max_absolute_error": 6.751044168140652e-12,
+      "polarized_cases": {
+        "source_derived": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            1.3544264829927786e-07,
+            2.2912490895824167e-07,
+            3.6512461512834904e-07,
+            1.5481825431106867e-07
+          ],
+          "polarized_transfer_error_iquv": [
+            2.6033559056452222e-06,
+            7.362593605122624e-08,
+            7.511064754272467e-08,
+            4.623317560639596e-07
+          ]
+        },
+        "omit_dispersion": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.009650723169058899,
+            0.25242740778459277,
+            0.4605338301935835,
+            0.05538199593692227
+          ],
+          "polarized_transfer_error_iquv": [
+            0.2545618535899251,
+            0.08447690879219619,
+            0.16214280646185278,
+            0.11562606964897436
+          ]
+        },
+        "double_vendor_dispersion": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.02812741314038958,
+            0.21100804750580468,
+            0.5839465304110087,
+            0.14522702498008297
+          ],
+          "polarized_transfer_error_iquv": [
+            0.2520321079498045,
+            0.06672911412741409,
+            0.17353827452771473,
+            0.11649920096548493
+          ]
+        },
+        "physical_sign_at_vendor_dispersion_magnitude": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.006808076922832453,
+            0.6378570982955796,
+            0.657658637784074,
+            0.06685094415082765
+          ],
+          "polarized_transfer_error_iquv": [
+            0.29526608315321273,
+            0.16299525401428097,
+            0.28279378359682,
+            0.006862385849736595
+          ]
+        },
+        "full_profile_in_physical_v_convention": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.03234538454468422,
+            1.0409934167765609,
+            0.5397894496365239,
+            0.18289823189425652
+          ],
+          "polarized_transfer_error_iquv": [
+            0.3443821742988986,
+            0.27199038078644994,
+            0.4095143630379654,
+            0.10773288183070504
+          ]
+        }
+      },
+      "physical_jax_vs_scipy": {
+        "contrast_error_iquv": [
+          7.687779754339247e-16,
+          1.1617690279304614e-15,
+          1.1474233868494937e-15,
+          8.242471677822738e-16
+        ],
+        "additive_one_layer_field_jvp_error_iquv": [
+          1.236804390754108e-10,
+          9.723155216763717e-11,
+          2.0243767748394419e-10,
+          9.337693926047312e-11
+        ]
+      }
+    },
+    {
+      "rest_frequency_hz": 1667359000.0,
+      "peak_scalar_optical_depth": 10.478767448965868,
+      "optical_depth_max_absolute_error": 1.7770673821360106e-11,
+      "polarized_cases": {
+        "source_derived": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            8.80756833217023e-08,
+            3.9030989163374627e-07,
+            1.8016460474890243e-07,
+            1.4468019034111324e-07
+          ],
+          "polarized_transfer_error_iquv": [
+            3.292499377579473e-06,
+            4.561579845037356e-08,
+            1.7632992686929074e-07,
+            5.62498923614736e-07
+          ]
+        },
+        "omit_dispersion": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.0038603998005835192,
+            0.9245395918005558,
+            0.1644961080455157,
+            0.014748328910873682
+          ],
+          "polarized_transfer_error_iquv": [
+            0.38083082619045244,
+            0.09314243975792733,
+            0.18465987370682008,
+            0.10634227637930099
+          ]
+        },
+        "double_vendor_dispersion": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.009413877261806123,
+            0.9693201341835238,
+            0.10013958640595119,
+            0.04223454849749872
+          ],
+          "polarized_transfer_error_iquv": [
+            0.3727662440768811,
+            0.07033117039799469,
+            0.19856367719846957,
+            0.10658698820858122
+          ]
+        },
+        "physical_sign_at_vendor_dispersion_magnitude": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.003492196105508027,
+            1.2504724814571937,
+            0.30216187664055105,
+            0.013150960199205777
+          ],
+          "polarized_transfer_error_iquv": [
+            0.4445892948537089,
+            0.186972222212845,
+            0.32637737809968326,
+            0.00892869515074488
+          ]
+        },
+        "full_profile_in_physical_v_convention": {
+          "emission_plus_unpolarized_transfer_error_iquv": [
+            0.006113315214843126,
+            1.436358726872818,
+            0.4849595097210115,
+            0.034550708257998955
+          ],
+          "polarized_transfer_error_iquv": [
+            0.5196728893199543,
+            0.3111291209519201,
+            0.4651307178275795,
+            0.09672182956117051
+          ]
+        }
+      },
+      "physical_jax_vs_scipy": {
+        "contrast_error_iquv": [
+          1.804964207041067e-15,
+          1.9960213959772478e-15,
+          2.866986708448195e-15,
+          1.7549167972792893e-15
+        ],
+        "additive_one_layer_field_jvp_error_iquv": [
+          1.0139087637059403e-10,
+          1.1939381377121247e-10,
+          9.991974266683983e-11,
+          7.202684785306212e-11
+        ]
+      }
+    }
+  ]
+}

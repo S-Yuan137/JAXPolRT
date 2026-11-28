@@ -1,4 +1,4 @@
-"""Measure compilation, execution and process memory for the M17 CO slab."""
+"""Measure compilation, execution and process memory for a forward model and its gradient."""
 
 import argparse
 import hashlib
@@ -15,11 +15,12 @@ import jax.numpy as jnp
 import numpy as np
 from scipy.constants import k
 
-from jaxpolrt import load_lamda_catalog, solve_nonlocal_slab
+from jaxpolrt import load_lamda_catalog, solve_nonlocal_slab, solve_rayleigh_slab
 from nonlocal_co import BACKGROUND_K, LEVELS, _angles, _cloud, _jax_collisions, _observable, _perturb
+from scattering_decimal_audit import extreme_slab_inputs
 
 
-def _objective(catalog):
+def _co_objective(catalog):
     cloud = _cloud()
     velocities = np.linspace(-1050.0, 1180.0, 151)
     mu, angular = _angles(4)
@@ -36,6 +37,20 @@ def _objective(catalog):
         )
         signal = _observable(solution.emergent_contrast, catalog, velocities, jnp)
         return signal, (solution.converged, jnp.max(solution.relative_balance_error))
+
+    return objective
+
+
+def _rayleigh_objective():
+    mu, weights, length, absorption, scattering, thermal, low, high, direction = extreme_slab_inputs()
+    flux_weights = (weights * np.abs(mu))[:, None] * np.array([1.0, 0.4])
+
+    def objective(parameters):
+        solution = solve_rayleigh_slab(
+            mu, weights, length, absorption, scattering + parameters[0] * direction, thermal,
+            incident_low=low, incident_high=high,
+        )
+        return jnp.vdot(solution.emergent, flux_weights), (solution.converged, solution.relative_residual)
 
     return objective
 
@@ -75,16 +90,23 @@ def _measure(args):
     if args.device_index >= len(devices):
         raise SystemExit(f"{args.platform!r} has {len(devices)} devices, requested index {args.device_index}")
     device = devices[args.device_index]
-    catalog = load_lamda_catalog(args.co_catalog, levels=LEVELS)
-    with args.co_catalog.open("rb") as stream:
-        catalog_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-
-    function = _objective(catalog)
+    if args.fixture == "co":
+        catalog = load_lamda_catalog(args.co_catalog, levels=LEVELS)
+        with args.co_catalog.open("rb") as stream:
+            catalog_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+        fixture = {
+            "fixture": "M17 stratified non-local CO slab, 9 layers, 5 levels, 151 channels, 4 angles per side",
+            "catalog_sha256": catalog_sha256,
+        }
+        function, size, residual_name = _co_objective(catalog), 6, "relative_statistical_balance_error"
+    else:
+        fixture = {"fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10"}
+        function, size, residual_name = _rayleigh_objective(), 1, "relative_scattering_balance_error"
     if args.operation == "gradient":
         function = jax.value_and_grad(function, has_aux=True)
 
     with jax.default_device(device):
-        parameters = jax.device_put(np.zeros(6, dtype=np.float64), device)
+        parameters = jax.device_put(np.zeros(size, dtype=np.float64), device)
         process_peak = {"before_tracing": _process_peak()}
         start = perf_counter()
         lowered = jax.jit(function).lower(parameters)
@@ -108,8 +130,7 @@ def _measure(args):
     signal, (converged, balance) = result
     stats = device.memory_stats() or {}
     report = {
-        "fixture": "M17 stratified non-local CO slab, 9 layers, 5 levels, 151 channels, 4 angles per side",
-        "catalog_sha256": catalog_sha256,
+        **fixture,
         "jax": jax.__version__,
         "precision": str(parameters.dtype),
         "platform": device.platform,
@@ -126,7 +147,7 @@ def _measure(args):
         "allocator_peak_in_use_bytes": stats.get("peak_bytes_in_use"),
         "compiler_executable_buffer_estimates": _compiler_memory(executable),
         "converged": bool(converged),
-        "relative_statistical_balance_error": float(balance),
+        residual_name: float(balance),
         "observable": float(signal),
         "gradient": None if gradient is None else gradient.tolist(),
     }
@@ -139,13 +160,16 @@ def _measure(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--co-catalog", type=Path, required=True)
+    parser.add_argument("--fixture", choices=("co", "rayleigh"), default="co")
+    parser.add_argument("--co-catalog", type=Path)
     parser.add_argument("--platform", choices=("cpu", "gpu"), default="cpu")
     parser.add_argument("--device-index", type=int, default=0)
     parser.add_argument("--operation", choices=("both", "forward", "gradient"), default="both")
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
+    if args.fixture == "co" and args.co_catalog is None:
+        parser.error("--co-catalog is required for the CO fixture")
     if args.device_index < 0 or args.repeats < 1:
         parser.error("device index must be nonnegative and repeats must be positive")
     if not sys.platform.startswith("linux"):
@@ -156,9 +180,10 @@ def main():
             worker = run(
                 [
                     sys.executable, str(Path(__file__).resolve()),
-                    "--co-catalog", str(args.co_catalog), "--platform", args.platform,
+                    "--fixture", args.fixture, "--platform", args.platform,
                     "--device-index", str(args.device_index), "--repeats", str(args.repeats),
                     "--operation", operation,
+                    *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
                 ],
                 capture_output=True, text=True,
             )

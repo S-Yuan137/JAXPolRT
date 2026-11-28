@@ -1,0 +1,58 @@
+{
+  "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "jax_version": "0.12.1",
+  "temperature_k": 80.0,
+  "column_m2": 8e+24,
+  "physical_hyperfine_f_lower_upper": [
+    0,
+    1
+  ],
+  "physical_g_lower_upper": [
+    1,
+    3
+  ],
+  "pinned_g_lower_upper": [
+    3,
+    3
+  ],
+  "pinned_resolved_sublevels_lower_upper": [
+    1,
+    3
+  ],
+  "pinned_catalog_gap_k": 0.06816875306451001,
+  "physical_rest_frequency_gap_k": 0.06816872697019205,
+  "predicted_physical_integrated_opacity_hz": 26067.8072546304,
+  "pinned_scalar_to_physical_area_holding_gap_fixed": 0.6665246484397088,
+  "predicted_pinned_integrated_opacity_hz": {
+    "pinned_scalar": 17374.842718319233,
+    "pinned_split_finite_field": 34749.685436638465,
+    "pinned_split_zero_field": 34749.685436638465
+  },
+  "measured_pinned_integrated_opacity_hz": {
+    "pinned_scalar": 17374.84271827819,
+    "pinned_split_finite_field": 34749.685429216275,
+    "pinned_split_zero_field": 34749.68543655128
+  },
+  "measured_pinned_vs_physical_opacity_ratio": {
+    "pinned_scalar": 0.6665249036315439,
+    "pinned_split_finite_field": 1.3330498069815107,
+    "pinned_split_zero_field": 1.3330498072628922
+  },
+  "measured_pinned_vs_source_prediction_relative_error": {
+    "pinned_scalar": 2.3622215294949456e-12,
+    "pinned_split_finite_field": 2.1359014557020828e-10,
+    "pinned_split_zero_field": 2.5089930133503913e-12
+  },
+  "pinned_split_finite_field_to_scalar_ratio": 1.9999999995775442,
+  "pinned_split_zero_field_to_scalar_ratio": 1.9999999999997065,
+  "physical_jax_integrated_opacity_relative_error": 1.1102230246251565e-16,
+  "same_column_physical_jax_vs_raw_polaris_peak_error_iv": [
+    0.10209135284669914,
+    0.11711882239008733
+  ],
+  "pinned_area_relative_tolerance": 1e-08,
+  "checks": {
+    "pinned_depth_areas_match_source": true,
+    "physical_jax_opacity_matches_einstein_area": true
+  }
+}

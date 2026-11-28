@@ -79,17 +79,54 @@ def _exponential_integrals(tau):
     return jnp.where(small, thin_mean, mean), jnp.where(small, thin_source, mean_source)
 
 
-def _local_preconditioner(scattering, average_path, mu_sq, weights):
+def _two_sum(a, b):
+    total = lax.optimization_barrier(a + b)
+    part = total - a
+    return total, (a - (total - part)) + (b - part)
+
+
+def _compensated_sum(terms, initial):
+    def step(carry, term):
+        high, low = carry
+        high, error = _two_sum(high, term)
+        return (high, low + error), None
+
+    (high, low), _ = lax.scan(step, (initial, jnp.zeros_like(initial)), terms)
+    return high + low
+
+
+def _two_product(a, b):
+    product = lax.optimization_barrier(a * b)
+    return product, lax.fma(a, b, -product)
+
+
+def _phase_defect(mu, weights, angular_shape):
+    """Return I - P R in the trace and anisotropy basis.
+
+    P turns modal intensities into moments and R turns moments into angular
+    source functions. Their composition is identity on the isotropic mode
+    for exactly normalized quadratures. Keep the tiny defect of the supplied
+    floating-point quadrature before subtraction rounds it away.
+    """
+    zero, one = jnp.asarray(0, mu.dtype), jnp.asarray(1, mu.dtype)
+    isotropic = _compensated_sum(-0.5 * weights, one)
+    mu_sq, mu_sq_low = _two_product(mu, mu)
+    three_mu_sq, three_mu_sq_low = _two_product(jnp.full_like(mu, 3), mu_sq)
+    legendre, legendre_low = _two_sum(jnp.ones_like(mu), -three_mu_sq)
+    mixed, mixed_low = _two_product(weights, legendre)
+    mixed_low += weights * (legendre_low - three_mu_sq_low - 3 * mu_sq_low)
+    cross = -0.25 * (_compensated_sum(mixed, zero) + jnp.sum(mixed_low))
+    anisotropy = 1 - 0.125 * ((angular_shape**2 + 1) @ weights)
+    return jnp.stack((isotropic, cross, 0.5 * cross, anisotropy)).reshape(2, 2)
+
+
+def _local_preconditioner(blocks):
     """Invert the two-by-two same-cell blocks of the moment operator."""
-    transverse = 1 - mu_sq
-    response = 1.5 * scattering[:, None] * average_path * weights
-    hh = 1 - 0.25 * (response @ (1 + mu_sq**2))
-    hz = 0.25 * (response @ (mu_sq * transverse))
-    zz = 1 - 0.5 * (response @ transverse**2)
-    determinant = hh * zz - 2 * hz**2
+    a, b, c, d = blocks.reshape(-1, 4).T
+    determinant = a * d - b * c
     valid = determinant > jnp.finfo(determinant.dtype).eps
     substitute = jnp.where(valid, determinant, 1)
-    rows = jnp.stack((zz, hz, 2 * hz, hh), axis=-1).reshape(-1, 2, 2)
+    rows = jnp.stack((d, -b, -c, a), axis=-1).reshape(-1, 2, 2)
     return jnp.where(
         valid[:, None, None], rows / substitute[:, None, None], jnp.eye(2, dtype=determinant.dtype)
     )
@@ -124,8 +161,10 @@ def solve_rayleigh_slab(
     per cell and are determined self-consistently from cell-averaged rays.
     Angular and depth quadrature resolution control the physical accuracy.
 
-    The returned relative_residual reports the measured norm of the moment
-    residual divided by the right-hand-side norm. It is a nondifferentiated
+    The returned relative_residual reports the measured norm of the
+    source-moment equations (scaled into cell flux-balance form in
+    optically thick scattering-dominated cells) divided by the
+    right-hand-side norm. It is a nondifferentiated
     diagnostic and returns zero for a zero source and zero boundary field.
     Check converged before using the output. A failed solve gives NaN Stokes
     instead of a partially converged spectrum. The implicit tangent and
@@ -162,50 +201,86 @@ def solve_rayleigh_slab(
     i, q = jnp.moveaxis(incident, -1, 0)
     boundary = 0.5 * jnp.stack((i + q, i - q), axis=-1)
     zero_boundary = jnp.zeros_like(boundary)
-    mu_sq = mu**2
+    abs_mu = jnp.abs(mu)
+    angular_shape = 2 - 3 * mu**2
+    ones = jnp.ones_like(mu)
+    phase = 1.5 * jnp.stack((ones, angular_shape, ones, -ones), axis=-1).reshape(-1, 2, 2)
+    projection = (
+        jnp.stack((ones / 6, ones / 6, angular_shape / 12, -ones / 12), axis=-1)
+        .reshape(-1, 2, 2) * weights[:, None, None]
+    )
+    defect = _phase_defect(mu, weights, angular_shape)
 
-    path = ds[:, None] / jnp.abs(mu)
-    tau = (absorption + scattering)[:, None] * path
+    extinction = absorption + scattering
+    normal_tau = extinction * ds
+    tau = normal_tau[:, None] / abs_mu
     mean, mean_source = _exponential_integrals(tau)
-    coefficients = jnp.stack((jnp.exp(-tau), mean, path * mean, path * mean_source), axis=-1)
+    transmission = jnp.exp(-tau)
+    extinguished = -jnp.expm1(-tau)
+    normalized = normal_tau >= 1
+    safe_extinction = jnp.where(normalized, extinction, 1)
+    source_scattering = jnp.where(normalized, scattering / safe_extinction, scattering * ds)
+    source_absorption = jnp.where(normalized, absorption / safe_extinction, absorption * ds)
+    exit_source = jnp.where(normalized[:, None], extinguished, mean / abs_mu)
+    average_source = jnp.where(normalized[:, None], 1 - mean, mean_source / abs_mu)
 
     def in_ray_order(array):
         # Reversing depth twice restores the physical order for negative mu.
-        return jnp.where(forward[None, :, None], array, array[::-1])
+        direction = forward.reshape((1, mu.size) + (1,) * (array.ndim - 2))
+        return jnp.where(direction, array, array[::-1])
 
-    ordered_coefficients = in_ray_order(coefficients)
+    ordered_coefficients = in_ray_order(transmission)[..., None], in_ray_order(exit_source)[..., None]
 
-    def sweep(emissivity, incoming):
+    def sweep(source, incoming):
         def step(enter, cell):
-            coeff, source = cell
-            trans, mean, exit_path, average_path = jnp.moveaxis(coeff, -1, 0)[..., None]
-            exit_modes = trans * enter + exit_path * source
-            average = mean * enter + average_path * source
-            return exit_modes, average
+            trans, exit_coeff, local_source = cell
+            return trans * enter + exit_coeff * local_source, enter
 
-        exit_modes, means = lax.scan(step, incoming, (ordered_coefficients, in_ray_order(emissivity)))
-        theta, phi = jnp.moveaxis(in_ray_order(means), -1, 0)
-        # The azimuth-averaged Cartesian coherency tensor is diag(H, H, Z).
-        horizontal = 0.25 * ((mu_sq * theta + phi) @ weights)
-        vertical = 0.5 * (((1 - mu_sq) * theta) @ weights)
-        return exit_modes, jnp.stack((horizontal, vertical), axis=-1)
+        exiting, entering = lax.scan(step, incoming, (*ordered_coefficients, in_ray_order(source)))
+        return exiting, in_ray_order(entering)
 
-    thermal = (0.5 * absorption * thermal_intensity)[:, None, None]
+    # The Rayleigh source is parameterized by (trace/3, (Z - H)/3), where the
+    # azimuth-averaged Cartesian coherency tensor is diag(H, H, Z). The
+    # unknowns include both thermal and scattering emission. They are source
+    # functions in thick cells and emissivities times ds in thin cells.
+    thermal = jnp.stack((thermal_intensity / 3, jnp.zeros_like(thermal_intensity)), axis=-1)
+    eye = jnp.eye(2, dtype=dtype)
+    angular_response = jnp.einsum("aij,ajk->aik", projection, phase)
+    mean_blocks = eye - jnp.einsum(
+        "da,aij->dij", source_scattering[:, None] * average_source, angular_response,
+    )
 
-    def scatter(moments):
-        horizontal, vertical = (1.5 * scattering[:, None] * moments).T
-        theta = horizontal[:, None] * mu_sq + vertical[:, None] * (1 - mu_sq)
-        phi = jnp.broadcast_to(horizontal[:, None], theta.shape)
-        return jnp.stack((theta, phi), axis=-1)
+    # In thick scattering-dominated cells, express q - omega P(mean) as a
+    # flux balance by multiplying by tau_normal/omega. The escape
+    # contribution uses tau_normal * beta = abs(mu) * (1 - transmission),
+    # so weak extinction derivatives remain separate from O(1) sources.
+    balanced = normalized & (scattering >= absorption) & (scattering > 0)
+    safe_scattering = jnp.where(balanced, scattering, 1)
+    absorption_loss = absorption * ds * (1 + jnp.where(balanced, absorption / safe_scattering, 0))
+    escape = abs_mu * extinguished
+    flux_blocks = (
+        absorption_loss[:, None, None] * eye + normal_tau[:, None, None] * defect
+        + jnp.einsum("da,aij->dij", escape, angular_response)
+    )
+    local = jnp.where(balanced[:, None, None], flux_blocks, mean_blocks)
+    inflow_coeff = jnp.where(balanced[:, None], escape, source_scattering[:, None] * mean)
+    thermal_coeff = jnp.where(balanced, absorption_loss, source_absorption)
+
+    def source(moments):
+        return jnp.einsum("aij,dj->dai", phase, moments)
+
+    def inflow(entering):
+        return jnp.einsum("aij,da,daj->di", projection, inflow_coeff, entering)
 
     def operator(moments):
-        _, response = sweep(scatter(moments), zero_boundary)
-        return moments - response
+        _, entering = sweep(source(moments), zero_boundary)
+        return jnp.einsum("dij,dj->di", local, moments) - inflow(entering)
 
-    _, rhs = sweep(thermal, boundary)
-    preconditioner = _local_preconditioner(scattering, coefficients[..., 3], mu_sq, weights)
+    _, entering = sweep(jnp.zeros((ds.size, mu.size, 2), dtype=dtype), boundary)
+    rhs = thermal_coeff[:, None] * thermal + inflow(entering)
+    preconditioner = _local_preconditioner(local)
     moments, residual = _solve_scattering_linear(operator, rhs, preconditioner, tol, maxiter)
-    exiting, _ = sweep(thermal + scatter(moments), boundary)
+    exiting, _ = sweep(source(moments), boundary)
     theta, phi = jnp.moveaxis(exiting, -1, 0)
     emergent = jnp.stack((theta + phi, theta - phi), axis=-1)
     emergent *= jnp.where(jnp.isfinite(residual) & (residual <= tol), 1, jnp.nan)

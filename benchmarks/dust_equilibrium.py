@@ -24,11 +24,13 @@ _C = 299792458.0
 _CELL_M = 1.1e14
 _SHAPE = (5, 6, 7)
 _RADMC_REVISION = "669afb6063f8052c9d0f8a95e590a96afc3563a5"
-# Rounded numerical coefficients in the pinned RADMC-3D bplanck function.
+_CAMERA_RTOL = 1e-5
+_EQUILIBRIUM_CONTRAST_RTOL = 0.06
+# Rounded coefficients from rtglobal_module.f90::bplanck, converted to SI.
 _RADMC_PLANCK_PREFACTOR_SI = 1.47455e-50
 _RADMC_PHOTON_TEMPERATURE_PER_HZ = 4.7989e-11
-# The pinned dustkappa reader converts its wavelength table with
-# 2.9979e14 um/s. The camera converts wavelengths using the exact c.
+# dust_module.f90::read_dustkappa_file uses 2.9979e14 um/s.
+# camera_module.f90::set_camera_frequencies uses exact c.
 _RADMC_OPACITY_LIGHT_SPEED = 299790000.0
 
 
@@ -254,12 +256,80 @@ def _independent_temperature(paths, angular_weights, density, frequency, weights
 
 
 def _image_peak_error(actual, reference, scale):
-    peak = np.max(np.abs(scale), axis=(1, 2))
-    return np.max(np.abs(actual - reference), axis=(1, 2)) / peak
+    peak = np.max(np.abs(scale), axis=(-2, -1))
+    return np.max(np.abs(actual - reference), axis=(-2, -1)) / peak
+
+
+def _closed_form_camera(density, opacity, source, background, *, radmc_thin_step=False):
+    """Sum cell contributions weighted by their foreground transmission."""
+    tau = density * _CELL_M * opacity[:, None, None, None]
+    foreground = np.concatenate((
+        np.cumsum(tau[..., :0:-1], axis=-1)[..., ::-1], np.zeros_like(tau[..., :1]),
+    ), axis=-1)
+    emitted_fraction = -np.expm1(-tau)
+    contribution = emitted_fraction * (source - background[:, None, None, None])
+    if radmc_thin_step:
+        # The first-order camera uses tau for the source contribution below
+        # this cutoff, while retaining exp(-tau) for the incident intensity.
+        contribution += np.where(tau <= 1e-4, (tau - emitted_fraction) * source, 0.0)
+    return background[:, None, None] + np.sum(contribution * np.exp(-foreground), axis=-1)
+
+
+def _fixed_temperature_camera(density, frequency, opacity, external, bands, mc_temperature, mc_images):
+    def render(temperature, kappa, background):
+        return np.asarray(_continuum_map(density, temperature, frequency, kappa, background, bands))
+
+    raw_maps = np.stack([render(t, opacity, external) for t in mc_temperature])
+    source_scale = _RADMC_PLANCK_PREFACTOR_SI / (2 * _H / _C**2)
+    temperature_scale = (_H / _K) / _RADMC_PHOTON_TEMPERATURE_PER_HZ
+    planck_matched_maps = np.stack([
+        source_scale * render(t * temperature_scale, opacity, external / source_scale) for t in mc_temperature
+    ])
+    # The camera bands lie strictly inside the opacity table, where
+    # dust_module.f90::find_dust_kappa_interpol interpolates linearly in frequency.
+    table_frequency = (_RADMC_OPACITY_LIGHT_SPEED / _C) * frequency
+    band_frequency = frequency[bands]
+    if np.any((band_frequency <= table_frequency[0]) | (band_frequency >= table_frequency[-1])):
+        raise ValueError("The camera audit requires bands inside the original RADMC-3D opacity table")
+    vendor_opacity = opacity.copy()
+    vendor_opacity[bands] = np.interp(band_frequency, table_frequency, opacity)
+    vendor_matched_maps = np.stack([
+        source_scale * render(t * temperature_scale, vendor_opacity, external / source_scale)
+        for t in mc_temperature
+    ])
+
+    # Independent NumPy integral using unmodified cell temperatures and
+    # explicit Planck functions. The signed difference predicts the raw
+    # camera residual without any pixel values from RADMC-3D or JAXPolRT.
+    nu = band_frequency[:, None, None, None]
+    background = external[bands]
+    physical_formal = np.stack([
+        _closed_form_camera(density, opacity[bands], _planck(nu, t), background)
+        for t in mc_temperature
+    ])
+    vendor_formal = np.stack([
+        _closed_form_camera(
+            density, vendor_opacity[bands],
+            _RADMC_PLANCK_PREFACTOR_SI * nu**3 / np.expm1(_RADMC_PHOTON_TEMPERATURE_PER_HZ * nu / t),
+            background, radmc_thin_step=True,
+        ) for t in mc_temperature
+    ])
+    scales = mc_images - background[:, None, None]
+    errors = {
+        "unmatched_vendor_conventions": _image_peak_error(raw_maps, mc_images, scales),
+        "matching_planck_only": _image_peak_error(planck_matched_maps, mc_images, scales),
+        "matching_planck_and_opacity_lookup": _image_peak_error(vendor_matched_maps, mc_images, scales),
+        "exact_si_camera_integral": _image_peak_error(raw_maps, physical_formal, scales),
+        "vendor_camera_integral": _image_peak_error(vendor_formal, mc_images, scales),
+    }
+    observed_residual = raw_maps - mc_images
+    predicted_residual = physical_formal - vendor_formal
+    errors["predicted_signed_raw_residual"] = _image_peak_error(observed_residual, predicted_residual, scales)
+    return vendor_opacity[bands], errors, observed_residual, predicted_residual
 
 
 def benchmark(directory, density, frequency, spectral_weights, opacity, external, bands,
-              mc_temperature, mc_images, mc_seconds, photons, seeds):
+              mc_temperature, mc_images, mc_seconds, photons, seeds, *, strict_raw_camera=False):
     direction, weights = _angular_rule(6, 12)
     paths = cell_center_ray_paths(density.shape, _CELL_M, direction)
     coarse_direction, coarse_weights = _angular_rule(4, 8)
@@ -284,37 +354,11 @@ def benchmark(directory, density, frequency, spectral_weights, opacity, external
     map_jax = np.asarray(_continuum_map(density, fine.temperature_k, frequency, opacity, external, bands))
     map_mc = np.mean(mc_images, axis=0)
     contrast_mc = map_mc - external[bands, None, None]
-    mc_consistency_map = np.stack([
-        np.asarray(_continuum_map(density, t, frequency, opacity, external, bands)) for t in mc_temperature
-    ])
-    raytrace_error = np.max(np.stack([
-        _image_peak_error(control, expected, expected - external[bands, None, None])
-        for control, expected in zip(mc_consistency_map, mc_images, strict=True)
-    ]))
-    source_scale = _RADMC_PLANCK_PREFACTOR_SI / (2 * _H / _C**2)
-    temperature_scale = (_H / _K) / _RADMC_PHOTON_TEMPERATURE_PER_HZ
-    mc_matched_maps = [
-        source_scale * np.asarray(_continuum_map(
-            density, t * temperature_scale, frequency, opacity, external / source_scale, bands,
-        )) for t in mc_temperature
-    ]
-    matched_raytrace_error = np.max(np.stack([
-        _image_peak_error(control, expected, expected - external[bands, None, None])
-        for control, expected in zip(mc_matched_maps, mc_images, strict=True)
-    ]))
-    # The three camera bands are interior to the opacity table. Match the
-    # reader's frequency-axis conversion and linear lookup, as distinct
-    # from the unmodified physical-input comparison above.
-    vendor_opacity = np.interp(frequency, (_RADMC_OPACITY_LIGHT_SPEED / _C) * frequency, opacity)
-    vendor_matched_maps = [
-        source_scale * np.asarray(_continuum_map(
-            density, t * temperature_scale, frequency, vendor_opacity, external / source_scale, bands,
-        )) for t in mc_temperature
-    ]
-    full_match_raytrace_error = np.max(np.stack([
-        _image_peak_error(control, expected, expected - external[bands, None, None])
-        for control, expected in zip(vendor_matched_maps, mc_images, strict=True)
-    ]))
+    vendor_opacity, camera_errors, observed_residual, predicted_residual = _fixed_temperature_camera(
+        density, frequency, opacity, external, bands, mc_temperature, mc_images,
+    )
+    camera_pass = {name: bool(error.max() < _CAMERA_RTOL) for name, error in camera_errors.items()}
+    prediction_error = _image_peak_error(observed_residual, predicted_residual, predicted_residual)
 
     perturbation = np.array([0.69, -0.35])
     _, tangent = jax.jvp(coarse_model, (nominal,), (jnp.asarray(perturbation),))
@@ -373,36 +417,56 @@ def benchmark(directory, density, frequency, spectral_weights, opacity, external
             "radmc_mc_image_standard_error_rms_over_peak": (
                 np.sqrt(np.mean(image_noise**2, axis=(1, 2))) / contrast_peak
             ).tolist(),
-            "radmc_image_error_when_using_radmc_temperatures": float(raytrace_error),
-            "radmc_image_error_with_matching_planck_constants": float(matched_raytrace_error),
-            "radmc_image_error_with_matching_planck_and_opacity_lookup": float(full_match_raytrace_error),
-            "radmc_camera_opacity_relative_shift": (vendor_opacity[bands] / opacity[bands] - 1).tolist(),
-            "camera_crosscheck_at_1e-5": {
-                "unmatched_vendor_conventions": bool(raytrace_error < 1e-5),
-                "matching_planck_only": bool(matched_raytrace_error < 1e-5),
-                "matching_planck_and_opacity_lookup": bool(full_match_raytrace_error < 1e-5),
+            "radmc_image_error_when_using_radmc_temperatures": float(
+                camera_errors["unmatched_vendor_conventions"].max()
+            ),
+            "radmc_image_error_with_matching_planck_constants": float(camera_errors["matching_planck_only"].max()),
+            "radmc_image_error_with_matching_planck_and_opacity_lookup": float(
+                camera_errors["matching_planck_and_opacity_lookup"].max()
+            ),
+            "radmc_camera_opacity_relative_shift": (vendor_opacity / opacity[bands] - 1).tolist(),
+            "camera_max_error_over_contrast_peak_per_band": {
+                name: error.max(axis=0).tolist() for name, error in camera_errors.items()
             },
+            "camera_crosscheck_at_1e-5": camera_pass,
+            "unexplained_fraction_of_predicted_camera_residual_per_band": prediction_error.max(axis=0).tolist(),
             "surface_energy_budget": energy,
             "jax_temperature_seconds_first_call": fine_seconds, "radmc_three_runs_seconds": mc_seconds,
         },
+    }
+    historical_checks = {
+        "radmc_continuum_contrast_agreement": bool(
+            map_error.max() < _EQUILIBRIUM_CONTRAST_RTOL and camera_pass["unmatched_vendor_conventions"]
+        ),
     }
     checks = {
         "nontrivial_external_shielding": bool(np.ptp(fitted) > 0.8),
         "converged_energy_equilibrium": bool(fine.converged and np.max(fine.relative_energy_error) < 1e-8),
         "explicit_lambda_agreement": bool(coarse_reference_error < 2e-8 and gradient_error < 2e-5),
         "radmc_temperature_agreement": bool(temperature_error.max() < 0.30),
-        "radmc_continuum_contrast_agreement": bool(map_error.max() < 0.06 and raytrace_error < 1e-5),
-        "source_derived_vendor_camera_agreement": bool(full_match_raytrace_error < 1e-5),
+        "radmc_equilibrium_continuum_contrast_agreement": bool(map_error.max() < _EQUILIBRIUM_CONTRAST_RTOL),
+        "physical_camera_closed_form_agreement": camera_pass["exact_si_camera_integral"],
+        "source_derived_vendor_camera_agreement": (
+            camera_pass["matching_planck_and_opacity_lookup"] and camera_pass["vendor_camera_integral"]
+        ),
+        "source_derived_camera_residual_agreement": bool(
+            camera_pass["predicted_signed_raw_residual"] and prediction_error.max() < _CAMERA_RTOL
+        ),
         "surface_energy_balance": bool(max(abs(value["fractional_net_energy"]) for value in energy.values()) < 0.015),
     }
     report["checks"] = checks
+    report["historical_checks"] = historical_checks
     (directory / "dust_equilibrium_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     np.savez_compressed(directory / "dust_equilibrium_arrays.npz", density=density, frequency_hz=frequency,
                         kappa_abs_m2_kg=opacity, external_intensity_si=external, jax_temperature_k=fitted,
-                        radmc_temperature_k=mc_temperature, jax_images_si=map_jax, radmc_images_si=mc_images)
+                        radmc_temperature_k=mc_temperature, jax_images_si=map_jax, radmc_images_si=mc_images,
+                        fixed_temperature_camera_residual_si=observed_residual,
+                        predicted_fixed_temperature_camera_residual_si=predicted_residual)
     print(json.dumps(report, indent=2))
     if not all(checks.values()):
         raise SystemExit("M16 acceptance check failed")
+    if strict_raw_camera and not all(historical_checks.values()):
+        raise SystemExit("M16 historical raw camera acceptance check failed")
 
 
 def main():
@@ -410,6 +474,9 @@ def main():
     parser.add_argument("--radmc3d", default="radmc3d", help="RADMC-3D executable")
     parser.add_argument("--photons", type=int, default=1_500_000)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--strict-raw-camera", action="store_true", help="also enforce the original raw fixed-temperature camera gate",
+    )
     args = parser.parse_args()
     if args.photons < 1:
         raise ValueError("--photons must be positive")
@@ -427,7 +494,7 @@ def main():
     )
     mc_seconds = perf_counter() - mc_start
     benchmark(directory, density, frequency, spectral_weights, opacity, external, bands,
-              mc_temperature, mc_images, mc_seconds, args.photons, seeds)
+              mc_temperature, mc_images, mc_seconds, args.photons, seeds, strict_raw_camera=args.strict_raw_camera)
 
 
 if __name__ == "__main__":

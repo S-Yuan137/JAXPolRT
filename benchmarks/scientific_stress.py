@@ -11,11 +11,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
-from numpy.polynomial.legendre import leggauss
 from scipy.linalg import block_diag
 from scipy.special import wofz
 
 from rayleigh_slab import scattering_matrix
+from scattering_decimal_audit import benchmark as decimal_scattering_audit
+from scattering_decimal_audit import extreme_slab_inputs
 from jaxpolrt import (
     config_from_mapping,
     prepare_line_catalogs,
@@ -43,6 +44,7 @@ _STOKES_ATOL = 3e-12
 _STOKES_JVP_RTOL = 3e-8
 _SCATTERING_RTOL = 1e-6
 _SCATTERING_JVP_RTOL = 3e-5
+_VACUUM_LIMIT_RTOL = 3e-5
 
 
 def _relative(value, expected):
@@ -255,19 +257,32 @@ def _vacuum_nonlte_limit(directory):
     baseline, tangent = jax.jvp(model, (0.0,), (1.0,))
     adjoint = jax.grad(model)(0.0)
     probe = 1e-5
-    forward_response = (model(probe) - baseline) / probe
-    finite_error = _relative(forward_response, analytic_response)
+    steps = (probe, probe / 2, probe / 4)
+    responses = tuple((model(step) - baseline) / step for step in steps)
+    refinement = {
+        f"{step:g}": _relative(response, analytic_response)
+        for step, response in zip(steps, responses, strict=True)
+    }
+    # The radiative two-level balance has a unique smooth limit as density
+    # tends to zero from above. For D(h) = [I(h) - I(0)] / h, 2D(h/2) - D(h)
+    # cancels the leading O(h) contribution from opacity and collisions.
+    extrapolation = {
+        f"{step:g}": _relative(2 * fine - coarse, analytic_response)
+        for step, coarse, fine in zip(steps[:-1], responses[:-1], responses[1:], strict=True)
+    }
+    finite_error = refinement[f"{probe:g}"]
     tangent_error = _relative(tangent, analytic_response)
     adjoint_error = _relative(adjoint, analytic_response)
-    refinement = {}
-    for step in (probe, probe / 2, probe / 4):
-        response = (model(step) - baseline) / step
-        refinement[f"{step:g}"] = _relative(response, analytic_response)
+    vacuum_intensity = float(baseline)
     return {
         "density_scale_probe": probe, "analytic_inward_response_si": analytic_response,
+        "vacuum_intensity_si": vacuum_intensity,
         "one_sided_probe_relative_error": finite_error, "tangent_relative_error": tangent_error,
         "adjoint_relative_error": adjoint_error, "one_sided_step_refinement_relative_error": refinement,
-        "pass": max(finite_error, tangent_error, adjoint_error) < 3e-5,
+        "one_sided_extrapolation_relative_error": extrapolation,
+        "relative_error_tolerance": _VACUUM_LIMIT_RTOL,
+        "original_one_sided_gate_pass": max(finite_error, tangent_error, adjoint_error) < _VACUUM_LIMIT_RTOL,
+        "pass": vacuum_intensity == 0 and max(*extrapolation.values(), tangent_error, adjoint_error) < _VACUUM_LIMIT_RTOL,
     }
 
 
@@ -356,48 +371,89 @@ def _scatter_reference(mu, phase, length, absorption, scattering, thermal, incom
     return np.column_stack((exiting.sum(axis=-1), exiting[:, 0] - exiting[:, 1]))
 
 
+def _measure_scattering(model, reference, gradient):
+    camera = lambda p: model(p).emergent
+    output, tangent = jax.jvp(camera, (0.0,), (1.0,))
+    cotangent = gradient / np.linalg.norm(gradient)
+    adjoint = jax.vjp(camera, 0.0)[1](cotangent)[0]
+    metrics = _metrics(output, reference, tangent, gradient, adjoint, 1.0, cotangent)
+    metrics["relative_linear_residual"] = float(model(0.0).relative_residual)
+    metrics["independent_directional_response_norm"] = float(np.linalg.norm(gradient))
+    metrics["computed_directional_response_norm"] = float(np.linalg.norm(tangent))
+    metrics["adjoint_projection"] = float(adjoint)
+    metrics["pass"] = (
+        metrics["forward_error"] < _SCATTERING_RTOL and metrics["relative_linear_residual"] < 1e-10
+        and max(metrics["tangent_relative_error"], metrics["adjoint_relative_error"]) < _SCATTERING_JVP_RTOL
+    )
+    return metrics
+
+
 def _scattering_stress():
-    mu, weights = leggauss(8)
+    mu, weights, length, _, _, thermal, low, high, _ = extreme_slab_inputs()
     phase = scattering_matrix(mu, weights)
-    length = np.linspace(0.08, 0.19, 9)
-    thermal = np.linspace(0.7, 2.1, length.size)
-    low = np.column_stack((0.4 + 0.15 * mu, 0.02 * (1 - mu**2)))
-    high = np.column_stack((0.11 - 0.025 * mu, -0.008 * (1 - mu**2)))
     incident = np.where(mu[:, None] > 0, low, high)
     incoming = (0.5 * np.column_stack((incident.sum(axis=-1), (incident[:, 0] - incident[:, 1])))).ravel()
     variation = np.linspace(0.5, 1.6, length.size)
     atomic = np.eye(length.size)[length.size // 2]
+    h = 1e-25
 
     @jax.jit
-    def solve(parameter, total, albedo):
-        extinction = total * variation / (length @ variation)
-        absorption = extinction * (1 - albedo)
-        scattering = extinction * albedo + parameter * atomic * extinction
-        return solve_rayleigh_slab(mu, weights, length, absorption, scattering, thermal, incident_low=low, incident_high=high)
+    def solve(parameter, absorption, scattering, direction):
+        return solve_rayleigh_slab(
+            mu, weights, length, absorption, scattering + parameter * direction, thermal,
+            incident_low=low, incident_high=high,
+        )
 
     result = {}
     for total, albedo in ((1e-9, 0.0), (0.4, 0.0), (3.0, 0.6), (1e2, 0.9999), (1e5, 1 - 1e-10)):
-        model = lambda p: solve(p, total, albedo).emergent
         extinction = total * variation / (length @ variation)
         absorption, scattering = extinction * (1 - albedo), extinction * albedo
+        direction = atomic * extinction
+        model = lambda p: solve(p, absorption, scattering, direction)
         reference = _scatter_reference(mu, phase, length, absorption, scattering, thermal, incoming)
-        h = 1e-25
         gradient = _scatter_reference(
             mu, phase, length, absorption, scattering + (1j * h) * atomic * extinction, thermal, incoming,
         ).imag / h
-        output, tangent = jax.jvp(model, (0.0,), (1.0,))
-        cotangent = gradient / np.linalg.norm(gradient)
-        adjoint = jax.vjp(model, 0.0)[1](cotangent)[0]
-        metrics = _metrics(output, reference, tangent, gradient, adjoint, 1.0, cotangent)
-        metrics["relative_linear_residual"] = float(solve(0.0, total, albedo).relative_residual)
-        metrics["independent_directional_response_norm"] = float(np.linalg.norm(gradient))
-        metrics["computed_directional_response_norm"] = float(np.linalg.norm(tangent))
-        metrics["adjoint_projection"] = float(adjoint)
-        metrics["pass"] = (
-            metrics["forward_error"] < _SCATTERING_RTOL and metrics["relative_linear_residual"] < 1e-10
-            and max(metrics["tangent_relative_error"], metrics["adjoint_relative_error"]) < _SCATTERING_JVP_RTOL
-        )
+        metrics = _measure_scattering(model, reference, gradient)
+        if total == 1e5:
+            # Retain the dense complex-step check at its original thresholds.
+            # Compare that derivative to the independent 76-digit counterpart
+            # to quantify the FP64 reference uncertainty in the weak mode.
+            high_precision = decimal_scattering_audit(fp64_reference_tangent=gradient)
+            metrics["original_fp64_reference_gate_pass"] = metrics["pass"]
+            metrics["decimal_reference"] = high_precision
+            metrics["pass"] = (
+                metrics["forward_error"] < _SCATTERING_RTOL and metrics["relative_linear_residual"] < 1e-10
+                and high_precision["pass"]
+            )
         result[f"tau={total:g},albedo={albedo:.11g}"] = metrics
+
+    # One column exercises both source representations, their transition,
+    # zero length and an additive material perturbation of a vacuum cell.
+    fields = np.array([
+        [0.0, 0.3, 1.0, 0.7, 0.13, 0.9, 2.0],
+        [0.1, 0.0, 0.5, 0.0, 20.0, 0.3, 2.0],
+        [0.4, 0.0, 0.5, 2.0, 1.0, 0.995, 2.0],
+        [1.0, 0.7, 1.2, 1.8, 2.3, 0.7, 1.5],
+    ])
+    direction = np.array([
+        [0.2, -0.1, 0.45, -0.2, 0.18, 0.0, 0.15],
+        [-0.04, 0.3, -0.31, 0.27, 1.1, 0.21, 0.14],
+        [0.13, 0.17, 0.19, -0.12, -0.2, 0.3, -0.11],
+        [0.1, -0.05, 0.29, 0.15, 0.64, -0.11, -0.26],
+    ])
+
+    @jax.jit
+    def mixed_model(parameter):
+        return solve_rayleigh_slab(
+            mu, weights, *(fields + parameter * direction), incident_low=low, incident_high=high,
+        )
+
+    reference = _scatter_reference(mu, phase, *fields, incoming)
+    gradient = _scatter_reference(mu, phase, *(fields + (1j * h) * direction), incoming).imag / h
+    mixed = _measure_scattering(mixed_model, reference, gradient)
+    mixed["normal_optical_depths"] = (fields[0] * (fields[1] + fields[2])).tolist()
+    result["mixed_vacuum_and_flux_balance_cells"] = mixed
     return result
 
 
@@ -457,6 +513,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--strict", action="store_true", help="return nonzero if any stress case fails")
+    parser.add_argument(
+        "--strict-historical", action="store_true",
+        help="also require the original finite-probe and FP64 derivative gates",
+    )
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
     try:
@@ -483,7 +543,13 @@ def main():
         for name, case in entries.items() if isinstance(case, dict) and not case.get("pass", True)
     ]
     failures.extend(name for name, case in report.items() if isinstance(case, dict) and case.get("pass") is False)
-    if args.strict and failures:
+    if args.strict_historical:
+        for name, case in [("nonlte_vacuum_limit", report["nonlte_vacuum_limit"]), *report["scattering"].items()]:
+            failures.extend(
+                f"{name}:{gate}" for gate, passed in case.items()
+                if gate.startswith("original_") and passed is False
+            )
+    if (args.strict or args.strict_historical) and failures:
         raise SystemExit("Stress failures: " + ", ".join(failures))
 
 

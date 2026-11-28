@@ -25,6 +25,7 @@ jobs:
       - run: python -m pytest -q
         env:
           JAX_ENABLE_X64: '1'
+      - run: python benchmarks/scattering_decimal_audit.py --strict
   scientific-stress:
     if: github.event_name == 'workflow_dispatch' && inputs.strict_stress
     runs-on: ubuntu-latest

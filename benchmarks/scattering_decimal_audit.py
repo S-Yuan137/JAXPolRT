@@ -6,9 +6,7 @@ import json
 from pathlib import Path
 
 import jax
-import jax.numpy as jnp
 import numpy as np
-from numpy.polynomial.legendre import leggauss
 
 from jaxpolrt import solve_rayleigh_slab
 
@@ -31,19 +29,29 @@ def _dense_decimal(matrix, rhs):
     return [row[-1] for row in augmented]
 
 
-def benchmark():
-    mu, weights = leggauss(8)
+def extreme_slab_inputs():
+    # Preserve the exact binary ordinates from the original leggauss(8)
+    # fixture. Quadrature roundoff measurably affects this weak response.
+    positive_mu = np.array([0.18343464249564978, 0.525532409916329, 0.7966664774136267, 0.9602898564975362])
+    positive_weights = np.array([0.36268378337836166, 0.3137066458778869, 0.22238103445337443, 0.10122853629037706])
+    mu = np.concatenate((-positive_mu[::-1], positive_mu))
+    weights = np.concatenate((positive_weights[::-1], positive_weights))
     lengths = np.linspace(0.08, 0.19, 9)
     thermal = np.linspace(0.7, 2.1, lengths.size)
     low = np.column_stack((0.4 + 0.15 * mu, 0.02 * (1 - mu**2)))
     high = np.column_stack((0.11 - 0.025 * mu, -0.008 * (1 - mu**2)))
-    incident = np.where(mu[:, None] > 0, low, high)
     variation = np.linspace(0.5, 1.6, lengths.size)
     extinction = 1e5 * variation / (lengths @ variation)
     albedo = 1 - 1e-10
     absorption = extinction * (1 - albedo)
     scattering = extinction * albedo
     direction = np.eye(lengths.size)[lengths.size // 2] * extinction
+    return mu, weights, lengths, absorption, scattering, thermal, low, high, direction
+
+
+def benchmark(*, fp64_reference_tangent=None):
+    mu, weights, lengths, absorption, scattering, thermal, low, high, direction = extreme_slab_inputs()
+    incident = np.where(mu[:, None] > 0, low, high)
 
     def decimal_solve(perturbation):
         # Decimal(float) preserves each exact binary input. Thus the oracle
@@ -133,9 +141,9 @@ def benchmark():
     forward_error = float(np.linalg.norm(observed - truth) / np.linalg.norm(truth))
     tangent_error = float(np.linalg.norm(tangent - exact_response) / norm)
     adjoint_error = float(abs(adjoint - norm) / norm)
-    return {
+    report = {
         "jax": jax.__version__, "backend": jax.default_backend(), "decimal_digits": 76,
-        "nominal_total_tau": 1e5, "scattering_albedo": albedo,
+        "nominal_total_tau": 1e5, "scattering_albedo": 1 - 1e-10,
         "moment_operator_condition_2": float(np.linalg.cond(matrix)),
         "physical_linear_residual": float(result.relative_residual),
         "forward_relative_error": forward_error,
@@ -143,8 +151,16 @@ def benchmark():
         "tangent_absolute_error": float(np.linalg.norm(tangent - exact_response)),
         "tangent_relative_error": tangent_error, "adjoint_relative_error": adjoint_error,
         "exact_adjoint_projection": float(norm), "computed_adjoint_projection": float(adjoint),
-        "pass": forward_error < 1e-6 and max(tangent_error, adjoint_error) < 3e-5,
+        "pass": (
+            forward_error < 1e-6 and float(result.relative_residual) < 1e-10
+            and max(tangent_error, adjoint_error) < 3e-5
+        ),
     }
+    if fp64_reference_tangent is not None:
+        report["fp64_reference_error_relative_to_decimal"] = float(
+            np.linalg.norm(fp64_reference_tangent - exact_response) / norm
+        )
+    return report
 
 
 def main():
@@ -154,7 +170,11 @@ def main():
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
     report = benchmark()
-    text = json.dumps(report, indent=2, allow_nan=False) + "\n"
+    results = {
+        key: str(value) if isinstance(value, float) and not np.isfinite(value) else value
+        for key, value in report.items()
+    }
+    text = json.dumps(results, indent=2, allow_nan=False) + "\n"
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(text, encoding="utf-8")

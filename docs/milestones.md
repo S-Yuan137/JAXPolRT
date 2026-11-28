@@ -286,7 +286,7 @@ M16 solves non-gray dust energy balance with deterministic angular transport on 
 
 The local energy residual reaches $4.31\times10^{-9}$. The integrated surface energy deficit is 1.32%. Splitting every voxel into eight reduces that deficit to 0.322% and changes the averaged temperature by at most 0.085 K. An independent explicit Lambda matrix and nonlinear solve match the temperature and directional derivative at the same discretization to $1.22\times10^{-9}$ and $6.06\times10^{-9}$ relative. [Spatial convergence](dust_equilibrium_spatial_report.json)
 
-With the RADMC-3D temperatures held fixed, the raw camera check fails its historical $10^{-5}$ gate by giving $3.66\times10^{-4}$ of contrast peak. Matching its source-derived Planck constants alone still gives $1.35\times10^{-5}$. Including the source-derived opacity frequency lookup gives $1.61\times10^{-13}$. All three values remain in the report. The inputs and outputs of RADMC-3D are retained. [Reproduction driver](../benchmarks/dust_equilibrium.py)
+With the RADMC-3D temperatures held fixed, the raw camera check fails its historical $10^{-5}$ gate with an error of $3.66\times10^{-4}$ of contrast peak. Matching only its source-derived Planck constants gives $1.35\times10^{-5}$. Including the source-derived opacity frequency lookup gives $1.61\times10^{-13}$. An independent closed-form integral predicts the signed pixelwise residual up to $1.64\times10^{-13}$ of contrast peak. The original RADMC-3D inputs and outputs are retained. Add `--strict-raw-camera` to reproduce the historical gate failure. [Reproduction driver](../benchmarks/dust_equilibrium.py)
 
 ```sh
 python benchmarks/dust_equilibrium.py --radmc3d /path/to/radmc3d \

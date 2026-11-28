@@ -76,6 +76,7 @@
   "nonlte_vacuum_limit": {
     "density_scale_probe": 1e-05,
     "analytic_inward_response_si": 6.930627931851081e-17,
+    "vacuum_intensity_si": 0.0,
     "one_sided_probe_relative_error": 3.2218923433687795e-05,
     "tangent_relative_error": 1.9977614752859987e-12,
     "adjoint_relative_error": 1.9977614752859987e-12,
@@ -84,58 +85,103 @@
       "5e-06": 1.610978563173399e-05,
       "2.5e-06": 8.054973047074054e-06
     },
-    "pass": false
+    "one_sided_extrapolation_relative_error": {
+      "1e-05": 6.478297801812479e-10,
+      "5e-06": 1.6046241411843377e-10
+    },
+    "relative_error_tolerance": 3e-05,
+    "original_one_sided_gate_pass": false,
+    "pass": true
   },
   "scattering": {
     "tau=1e-09,albedo=0": {
       "forward_error": 2.059791826603748e-16,
-      "tangent_relative_error": 5.358750420030876e-16,
+      "tangent_relative_error": 8.672472978357332e-16,
       "adjoint_relative_error": 1.80909609910422e-16,
-      "relative_linear_residual": 3.755010319641456e-17,
+      "relative_linear_residual": 2.5460209564405864e-16,
       "independent_directional_response_norm": 1.4288568835608856e-10,
       "computed_directional_response_norm": 1.4288568835608862e-10,
       "adjoint_projection": 1.4288568835608862e-10,
       "pass": true
     },
     "tau=0.4,albedo=0": {
-      "forward_error": 2.2905837745271125e-16,
-      "tangent_relative_error": 2.931013768280146e-16,
-      "adjoint_relative_error": 7.29515010522211e-16,
-      "relative_linear_residual": 3.087428530017784e-17,
+      "forward_error": 1.4757730856586834e-16,
+      "tangent_relative_error": 2.4683886972903e-16,
+      "adjoint_relative_error": 0.0,
+      "relative_linear_residual": 7.302341891850705e-17,
       "independent_directional_response_norm": 0.07609322691183706,
       "computed_directional_response_norm": 0.07609322691183706,
-      "adjoint_projection": 0.07609322691183704,
+      "adjoint_projection": 0.07609322691183709,
       "pass": true
     },
     "tau=3,albedo=0.6": {
-      "forward_error": 4.986564625304119e-13,
-      "tangent_relative_error": 2.4923003116017275e-12,
-      "adjoint_relative_error": 6.289646142207445e-13,
-      "relative_linear_residual": 2.2904958612962107e-12,
+      "forward_error": 4.587232651668253e-13,
+      "tangent_relative_error": 5.4568688345013444e-11,
+      "adjoint_relative_error": 7.42319559939879e-12,
+      "relative_linear_residual": 8.175644595649052e-13,
       "independent_directional_response_norm": 0.061868849428553925,
-      "computed_directional_response_norm": 0.061868849428516705,
-      "adjoint_projection": 0.061868849428515,
+      "computed_directional_response_norm": 0.06186884942666117,
+      "adjoint_projection": 0.061868849429013176,
       "pass": true
     },
     "tau=100,albedo=0.9999": {
-      "forward_error": 1.1503977159522163e-11,
-      "tangent_relative_error": 4.452404557043942e-06,
-      "adjoint_relative_error": 1.8353768006655976e-06,
-      "relative_linear_residual": 4.865895910670311e-12,
+      "forward_error": 1.9681236643127913e-12,
+      "tangent_relative_error": 4.608994495827882e-09,
+      "adjoint_relative_error": 3.0543959411412667e-10,
+      "relative_linear_residual": 9.380640816027593e-12,
       "independent_directional_response_norm": 1.1327985325940136e-06,
-      "computed_directional_response_norm": 1.1327964644834193e-06,
-      "adjoint_projection": 1.1327964534818668e-06,
+      "computed_directional_response_norm": 1.1327985287326792e-06,
+      "adjoint_projection": 1.1327985322480118e-06,
       "pass": true
     },
     "tau=100000,albedo=0.9999999999": {
-      "forward_error": 3.664782467600659e-12,
-      "tangent_relative_error": 0.1418103234980911,
-      "adjoint_relative_error": 3.969235802166891,
-      "relative_linear_residual": 2.8037136525636343e-12,
+      "forward_error": 1.7511017240146557e-11,
+      "tangent_relative_error": 0.41405876392836605,
+      "adjoint_relative_error": 0.4140588523810075,
+      "relative_linear_residual": 9.336041592194316e-12,
       "independent_directional_response_norm": 8.443432986113283e-13,
-      "computed_directional_response_norm": 9.640797989492378e-13,
-      "adjoint_projection": 4.1957409487791034e-12,
-      "pass": false
+      "computed_directional_response_norm": 4.94735556431394e-13,
+      "adjoint_projection": 4.947354813727275e-13,
+      "pass": true,
+      "original_fp64_reference_gate_pass": false,
+      "decimal_reference": {
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "decimal_digits": 76,
+        "nominal_total_tau": 100000.0,
+        "scattering_albedo": 0.9999999999,
+        "moment_operator_condition_2": 157673.43440824474,
+        "physical_linear_residual": 9.336041592194316e-12,
+        "forward_relative_error": 1.0522914372692482e-11,
+        "exact_tangent_norm": 4.947354814793626e-13,
+        "computed_tangent_norm": 4.94735556431394e-13,
+        "tangent_absolute_error": 1.4542106007711817e-18,
+        "tangent_relative_error": 2.9393699364815878e-06,
+        "adjoint_relative_error": 2.855668754757142e-11,
+        "exact_adjoint_projection": 4.947354814793626e-13,
+        "computed_adjoint_projection": 4.947354814934906e-13,
+        "pass": true,
+        "fp64_reference_error_relative_to_decimal": 0.7066560424940527
+      }
+    },
+    "mixed_vacuum_and_flux_balance_cells": {
+      "forward_error": 1.7571478723781543e-13,
+      "tangent_relative_error": 7.959623446943346e-11,
+      "adjoint_relative_error": 3.260380492228667e-11,
+      "relative_linear_residual": 8.315590426221066e-14,
+      "independent_directional_response_norm": 0.5923812840748189,
+      "computed_directional_response_norm": 0.5923812840855149,
+      "adjoint_projection": 0.5923812840941327,
+      "pass": true,
+      "normal_optical_depths": [
+        0.0,
+        0.0,
+        1.0,
+        1.4,
+        2.73,
+        1.1655,
+        8.0
+      ]
     }
   },
   "general_stokes_tau": {
@@ -181,10 +227,10 @@
     }
   },
   "timings": {
-    "compile_seconds": 0.46613514899945585,
-    "first_execution_seconds": 0.005048995000834111,
-    "median_execution_seconds": 0.0005506510024133604,
-    "process_peak_rss_kib": 519512,
+    "compile_seconds": 0.4641360200000122,
+    "first_execution_seconds": 0.008226220999972611,
+    "median_execution_seconds": 0.0014873769999894648,
+    "process_peak_rss_kib": 583072,
     "rss_scope": "cumulative process high-water RSS including SciPy, compilation, and every stress case"
   }
 }

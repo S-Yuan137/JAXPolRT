@@ -69,6 +69,7 @@ def _write_octree(path, number_density, temperature, magnetic_field, velocity, a
 def run_polaris_oh(
     executable, gas, zeeman, workdir, *, number_density, temperature, magnetic_field, velocity,
     cell_length_m, microturbulence_m_s, velocity_max_m_s, channels, abundance=1.0, background_k=2.725,
+    background_fraction_quv=(0.0, 0.0, 0.0),
 ):
     """Return frequency, IQUV specific intensity and scalar optical depth.
 
@@ -87,6 +88,7 @@ def run_polaris_oh(
     including the transmitted blackbody background, and optical depth have
     shapes (2, nchan, nx, ny, 4) and (2, nchan, nx, ny). Stokes values use
     W m^-2 Hz^-1 sr^-1, +Q along +x, and POLARIS's V sign.
+    The optional background fractions use the same detector basis.
     """
     path = shutil.which(str(executable))
     if path is None:
@@ -107,6 +109,10 @@ def run_polaris_oh(
     magnetic_field, velocity = (np.broadcast_to(vector, density.shape + (3,)) for vector in (magnetic_field, velocity))
     if n < 5 and np.any(velocity[..., 2]):
         raise ValueError("POLARIS needs at least five LOS cells to interpolate a nonzero velocity")
+    fraction = np.asarray(background_fraction_quv, dtype=float)
+    if fraction.shape != (3,) or not np.isfinite(fraction).all() or np.linalg.norm(fraction) > 1:
+        raise ValueError("background_fraction_quv must be a physical fractional polarization vector")
+    background_polarization = " ".join(str(value) for value in fraction)
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="polaris-oh-", dir=workdir))
@@ -134,7 +140,7 @@ def run_polaris_oh(
 <turbulent_velocity> {np.sqrt(2) * microturbulence_m_s}
 <axis1> 1 0 0
 <axis2> 0 1 0
-<source_background nr_photons = "1"> 1 {background_k} 0 0 0 0 0
+<source_background nr_photons = "1"> 1 {background_k} {background_polarization} 0 0
 <gas_species> "{gas}" 1 -1{zeeman_argument}
 {detectors}
 </task>

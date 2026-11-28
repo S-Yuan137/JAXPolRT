@@ -16,9 +16,10 @@ import tempfile
 from astropy.io import fits
 import jax
 import numpy as np
+from scipy.constants import h, k
 from scipy.special import wofz
 
-from jaxpolrt import planck_nu, render_zeeman_triplet
+from jaxpolrt import lte_line_integrated_extinction, planck_nu, render_zeeman_triplet
 
 
 # Constants from POLARIS src/Typedefs.hpp and the neutral-hydrogen catalogs.
@@ -39,6 +40,7 @@ TEMPERATURE = 80.0
 FIELD = float(np.float32(3e-7))  # POLARIS octree cells store float32 values.
 DISTANCE = 3.08567758149e18
 CHANNELS = 65
+CATALOG_AREA_RTOL = 1e-8
 
 
 def _check_catalog(path, expected):
@@ -61,6 +63,7 @@ def _run_polaris(executable, gas, zeeman, directory, field):
 
     command_file = directory / "setup.cmd"
     output = directory / "results"
+    zeeman_argument = "" if zeeman is None else f' "{zeeman}"'
     command_file.write_text(f'''<task> 1
 <cmd> CMD_LINE_EMISSION
 <path_grid> "{grid}"
@@ -75,7 +78,7 @@ def _run_polaris(executable, gas, zeeman, directory, field):
 <axis1> 1 0 0
 <axis2> 0 1 0
 <source_background nr_photons = "1"> 0 2.725 0 0 0 0 0
-<gas_species> "{gas}" 1 1 "{zeeman}"
+<gas_species> "{gas}" 1 1{zeeman_argument}
 <detector_line nr_pixel = "2" vel_channels = "{CHANNELS}"> 1 1 1 6000 0 0 {DISTANCE}
 </task>
 ''')
@@ -86,14 +89,14 @@ def _run_polaris(executable, gas, zeeman, directory, field):
         )
     spectrum = output / "data" / "line_spectrum_species_0001_line_0001.fits.gz"
     if result.returncode or not spectrum.is_file():
-        raise RuntimeError(f"POLARIS did not produce the Zeeman spectrum. See {log}")
+        raise RuntimeError(f"POLARIS did not produce the H I spectrum. See {log}")
 
     with fits.open(spectrum) as hdus:
         header = hdus[0].header
         data = np.asarray(hdus[0].data, dtype=float)
     if (
         data.shape != (5, 1, CHANNELS) or not np.isfinite(data).all()
-        or not header["ZEEMAN"] or header["FREQ"] != REST_FREQUENCY
+        or bool(header["ZEEMAN"]) != (zeeman is not None) or header["FREQ"] != REST_FREQUENCY
     ):
         raise RuntimeError(f"Unexpected spectrum in {spectrum}")
 
@@ -167,6 +170,78 @@ def _compare(velocity, observed, observed_tau, field):
     return report, actual_iv
 
 
+def _catalog_audit(executable, gas, zeeman, directory, split):
+    """Compare the two archived catalog weights with the hyperfine multiplicities."""
+    scalar = _run_polaris(executable, gas, None, directory / "scalar", FIELD)
+    zero_field = _run_polaris(executable, gas, zeeman, directory / "zero_field", 0.0)
+    velocity, observed, _ = split
+    np.testing.assert_array_equal(velocity, scalar[0])
+    np.testing.assert_array_equal(velocity, zero_field[0])
+    detuning = -REST_FREQUENCY * (velocity / C)
+    channels = np.argsort(detuning)
+    column = NUMBER_DENSITY * CUBE_SIZE
+    prefactor = EINSTEIN_A * (C / REST_FREQUENCY)**2 * column / (8 * np.pi)
+
+    def lte_area(lower_weight, gap_k):
+        boltzmann = np.exp(-gap_k / TEMPERATURE)
+        partition = lower_weight + 3 * boltzmann
+        return float(prefactor * 3 * -np.expm1(-gap_k / TEMPERATURE) / partition)
+
+    catalog_gap_k = UPPER_ENERGY / KB
+    physical_gap_k = h * REST_FREQUENCY / k
+    catalog_scalar_area = lte_area(3, catalog_gap_k)
+    physical_area = lte_area(1, physical_gap_k)
+    # Under the pinned split LTE path the lower state's lone sublevel
+    # retains its catalog g=3. Its B_lu is 1/3 of the major-level value,
+    # and each upper sublevel retains the full major B_ul. Summing the
+    # three branches therefore recovers the same population factor as the
+    # catalog scalar case, with the split camera angular factor of two.
+    predictions = {"pinned_scalar": catalog_scalar_area, "pinned_split_finite_field": 2 * catalog_scalar_area,
+                   "pinned_split_zero_field": 2 * catalog_scalar_area}
+    measured = {
+        name: float(np.trapezoid(case[2][channels], detuning[channels]))
+        for name, case in zip(predictions, (scalar, split, zero_field), strict=True)
+    }
+    errors = {name: abs(measured[name] / expected - 1) for name, expected in predictions.items()}
+    gaussian_width = REST_FREQUENCY / C * np.sqrt(KB * TEMPERATURE / MASS)
+    physical_extinction = lte_line_integrated_extinction(
+        NUMBER_DENSITY, TEMPERATURE, [0.0, physical_gap_k], [1.0, 3.0], 1, 0, REST_FREQUENCY, EINSTEIN_A,
+    )
+    physical_stokes = np.asarray(render_zeeman_triplet(
+        (REST_FREQUENCY + detuning)[:, None], None, gaussian_width, physical_extinction, [0, 0, FIELD],
+        -ZEEMAN, TEMPERATURE, CUBE_SIZE, detuning_hz=detuning[:, None],
+    ))[:, [0, 3]]
+    observed_iv = observed[:, [0, 3]]
+    normalized_iv_error = np.max(np.abs(physical_stokes - observed_iv), axis=0) / np.max(np.abs(observed_iv), axis=0)
+    jax_area_error = abs(float(physical_extinction) * CUBE_SIZE / physical_area - 1)
+    report = {
+        "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+        "jax_version": jax.__version__,
+        "temperature_k": TEMPERATURE,
+        "column_m2": column,
+        "physical_hyperfine_f_lower_upper": [0, 1],
+        "physical_g_lower_upper": [1, 3],
+        "pinned_g_lower_upper": [3, 3],
+        "pinned_resolved_sublevels_lower_upper": [1, 3],
+        "pinned_catalog_gap_k": catalog_gap_k,
+        "physical_rest_frequency_gap_k": physical_gap_k,
+        "predicted_physical_integrated_opacity_hz": physical_area,
+        "pinned_scalar_to_physical_area_holding_gap_fixed": catalog_scalar_area / lte_area(1, catalog_gap_k),
+        "predicted_pinned_integrated_opacity_hz": predictions,
+        "measured_pinned_integrated_opacity_hz": measured,
+        "measured_pinned_vs_physical_opacity_ratio": {name: area / physical_area for name, area in measured.items()},
+        "measured_pinned_vs_source_prediction_relative_error": errors,
+        "pinned_split_finite_field_to_scalar_ratio": measured["pinned_split_finite_field"] / measured["pinned_scalar"],
+        "pinned_split_zero_field_to_scalar_ratio": measured["pinned_split_zero_field"] / measured["pinned_scalar"],
+        "physical_jax_integrated_opacity_relative_error": jax_area_error,
+        "same_column_physical_jax_vs_raw_polaris_peak_error_iv": normalized_iv_error.tolist(),
+        "pinned_area_relative_tolerance": CATALOG_AREA_RTOL,
+        "checks": {"pinned_depth_areas_match_source": max(errors.values()) < CATALOG_AREA_RTOL,
+                   "physical_jax_opacity_matches_einstein_area": jax_area_error < CATALOG_AREA_RTOL},
+    }
+    return report
+
+
 def _plot_comparison(path, velocity, observed, model):
     import matplotlib
 
@@ -238,6 +313,7 @@ def main():
     parser.add_argument("--zeeman", type=Path, required=True, help="Official input/gas/h1_zeeman.dat")
     parser.add_argument("--workdir", type=Path, required=True, help="Parent directory for run files")
     parser.add_argument("--plot", type=Path, help="Save an optional figure of the positive-field comparison")
+    parser.add_argument("--catalog-audit", action="store_true", help="Also verify physical and pinned H I opacity areas")
     args = parser.parse_args()
 
     executable = shutil.which(args.polaris)
@@ -268,6 +344,13 @@ def main():
     if args.plot is not None:
         _plot_comparison(args.plot, positive[0], positive[1][:, [0, 3]], positive_model)
         report["plot"] = str(args.plot.resolve())
+    if args.catalog_audit:
+        catalog = _catalog_audit(str(Path(executable).resolve()), gas, zeeman, directory, positive)
+        catalog_path = args.workdir / "polaris_hi_catalog_report.json"
+        catalog_path.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8")
+        report["catalog_audit"] = catalog
+        if not all(catalog["checks"].values()):
+            raise SystemExit(f"The H I catalog audit failed. See {catalog_path}")
     print(json.dumps(report, indent=2))
 
 
