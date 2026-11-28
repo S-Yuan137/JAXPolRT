@@ -87,7 +87,7 @@ Set `[observation] output_contrast = true` to write direct native contrast for a
 
 ### Equilibrium temperatures and populations
 
-For dust at a steady radiative equilibrium, `solve_dust_equilibrium` takes an SI absorption spectrum, frequency quadrature weights in Hz and an incident spectrum in SI specific intensity. Opacity and density must use the same material mass basis. The open-boundary illumination is isotropic. Optional deposited heat is specified in W/kg. The solver uses the Cartesian cell-centre paths to find $J_\nu$ and solves $4\pi\int\kappa_\nu[B_\nu(T_d)-J_\nu]d\nu$ equal to the prescribed deposited heat per unit mass. It returns cell temperatures, radiation and the local energy residual. Independently refine the spatial, angular and frequency quadratures. The heating calculation covers absorption and thermal emission.
+For dust at a steady radiative equilibrium, `solve_dust_equilibrium` takes an SI absorption spectrum, frequency quadrature weights in Hz and an incident spectrum in SI specific intensity. Opacity and density must use the same material mass basis. Supply a scalar or `(frequency,)` for isotropic open-boundary illumination, or `(frequency, angle)` for direction-dependent illumination. Optional deposited heat is specified in W/kg. The solver uses the Cartesian cell-centre paths to find $J_\nu$ and solves $4\pi\int\kappa_\nu[B_\nu(T_d)-J_\nu]d\nu$ equal to the prescribed deposited heat per unit mass. It returns cell temperatures, radiation and the local energy residual. Independently refine the spatial, angular and frequency quadratures. The heating calculation covers absorption and thermal emission.
 
 ```python
 from jaxpolrt import cell_center_ray_paths, render_forward, solve_dust_equilibrium
@@ -121,6 +121,41 @@ populations = (molecule_number_m3[:, None] * levels.fractions)[None, None, :, :]
 catalogs = prepare_line_catalogs(config)
 images = render_forward(config, {**fields, "co_populations_m3": populations}, line_catalogs=catalogs)
 ```
+
+## Illumination sources
+
+Diffuse external illumination and discrete stars are two inputs to the radiation field. `solve_dust_equilibrium` accepts externally specified directional specific intensities as `(frequency, angle)`. Each angle index follows the photon propagation direction supplied to `cell_center_ray_paths`. The paths run backward from the voxel to the upstream face. The intensity at a given angle is the same at every boundary entry point. Use weights in steradians and resolve the angular width of an incident beam in the quadrature. At a single frequency, the Cartesian Rayleigh solver accepts the same directional intensities as an `(angle,)` array for `incident_intensity`.
+
+`prepare_point_source_paths` takes source positions in world XYZ metres. Pass `grid_origin_m` for the lower corner of a translated grid. A source can sit inside or outside the box. For each source and cell centre the module uses the full geometric distance $r$, and accumulates the optical depth only along the intervening path inside the grid. With spectral luminosity $L_\nu$ in W/Hz and extinction in m$^{-1}$, the direct flux from one star is
+
+$$
+F_\nu=\frac{L_\nu}{4\pi r^2}\,e^{-\tau_\nu},\qquad
+J_{\nu,\mathrm{direct}}=\frac{1}{4\pi}\sum_{s}F_{\nu,s}.
+$$
+
+The stellar emission is steady, isotropic and unpolarized. At a voxel the direct field arrives from each source along its own direction. Use one position per cluster member, with blackbody luminosities or spectra sampled from a user-specified table on the same frequency grid. The point approximation assumes the stellar photosphere is unresolved at the target. `point_source_flux` preserves the source axis for scattering. `point_source_mean_intensity` returns the direct angle average. Input extinction includes all loss from the direct beam. Use FP64 for radiometry and prepare the paths outside JIT. Luminosity and extinction are differentiable at fixed geometry. A point exactly at a voxel centre is singular and must be treated as a resolved source.
+
+```python
+import jax
+from jaxpolrt import (
+    blackbody_spectral_luminosity, cell_center_ray_paths, point_source_flux,
+    prepare_point_source_paths, rayleigh_point_source_moments, solve_rayleigh_cartesian,
+)
+
+jax.config.update("jax_enable_x64", True)
+geometry = prepare_point_source_paths(density.shape, cell_size_m, stellar_positions_m)
+luminosity = blackbody_spectral_luminosity(frequency_hz, stellar_temperature_k, stellar_radius_m)
+direct_flux = point_source_flux(luminosity, absorption_m_inv + scattering_m_inv, geometry)
+stellar_moments = rayleigh_point_source_moments(direct_flux, geometry.directions)
+paths = cell_center_ray_paths(density.shape, cell_size_m, propagation_directions)
+solution = solve_rayleigh_cartesian(
+    absorption_m_inv[band], scattering_m_inv[band], thermal_intensity[band],
+    propagation_directions, solid_angle_weights, paths,
+    incident_intensity=diffuse_intensity[band], direct_moments=stellar_moments[band],
+)
+```
+
+Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Direct unresolved stellar flux in camera pixels and source tables in TOML/CLI belong to the next illumination milestone. Dust properties stay explicit inputs. [Milestone table](milestones.md#forward-roadmap)
 
 ## Native array inputs
 

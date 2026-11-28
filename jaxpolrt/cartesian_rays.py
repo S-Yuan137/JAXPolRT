@@ -29,9 +29,9 @@ def _grid(shape, cell_size):
 
 
 def trace_cartesian_rays(
-    shape, cell_size, origins, directions, *, periodic_axes=(False, False, False)
+    shape, cell_size, origins, directions, *, periodic_axes=(False, False, False), max_distance=None,
 ) -> RayPaths:
-    """Trace rays backwards from targets to the nearest upstream boundary.
+    """Trace rays backwards from targets to the upstream boundary or endpoint.
 
     The grid occupies [0, shape * cell_size] in (x, y, z) coordinates.
     Origins are inside or on its faces, and directions point towards the
@@ -40,6 +40,9 @@ def trace_cartesian_rays(
 
     Axes marked periodic wrap until a ray reaches a nonperiodic face.
     Every ray must have a nonzero component along a nonperiodic axis.
+    Optional max_distance gives a nonnegative distance in metres, broadcast
+    over the ray batch axes. Such rays stop at that distance or the first
+    nonperiodic face, whichever comes first.
     Returned segments run from the origin toward the far boundary. They
     are stored in a trailing segment axis and padded with zero length and
     index zero. Flat indices correspond to an (nx, ny, nz) array in C order.
@@ -95,6 +98,11 @@ def trace_cartesian_rays(
     with np.errstate(over="ignore"):
         np.divide(exit_distance, speed, out=exit_times, where=exit_axis)
     ray_end = exit_times.min(axis=-1)
+    if max_distance is not None:
+        bound = np.broadcast_to(np.asarray(max_distance, dtype=np.float64), batch_shape).reshape(-1)
+        if not np.all(np.isfinite(bound) & (bound >= 0)):
+            raise ValueError("max_distance must contain finite nonnegative distances")
+        ray_end = np.minimum(ray_end, bound)
     if not np.all(np.isfinite(ray_end)):
         raise ValueError("nonperiodic exit distance must be finite")
     with np.errstate(over="ignore"):

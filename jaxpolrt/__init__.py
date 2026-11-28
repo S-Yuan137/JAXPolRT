@@ -18,6 +18,13 @@ from .dust import (
 from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
 from .forward import observer_axes, observer_projection, prepare_forward_camera, render_forward, view_product_prefix
+from .illumination import (
+    PointSourcePaths,
+    blackbody_spectral_luminosity,
+    point_source_flux,
+    point_source_mean_intensity,
+    prepare_point_source_paths,
+)
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -39,7 +46,7 @@ from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
 from .parameters import forward_parameters
 from .projection import prepare_conservative_projection, project_column
-from .rayleigh_cartesian import render_rayleigh_cartesian, solve_rayleigh_cartesian
+from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .rayleigh_slab import solve_rayleigh_slab
 from .scattering import rayleigh_scattering_emissivity
 from .stokes import formal_solve, propagate_cell, propagation_matrix, rotate_stokes
@@ -49,9 +56,11 @@ from .zeeman import render_zeeman_triplet, weak_zeeman_emissivity, zeeman_triple
 
 __all__ = [
     "RayPaths",
+    "PointSourcePaths",
     "ForwardConfig",
     "apply_spectral_channels",
     "baselines_in_wavelengths",
+    "blackbody_spectral_luminosity",
     "cell_center_ray_paths",
     "convolve_stokes_beam",
     "config_from_mapping",
@@ -74,15 +83,19 @@ __all__ = [
     "observer_projection",
     "planck_nu",
     "planck_nu_difference",
+    "point_source_flux",
+    "point_source_mean_intensity",
     "population_line_coefficients",
     "prepare_conservative_projection",
     "prepare_forward_camera",
     "prepare_line_catalogs",
     "prepare_oblique_camera",
+    "prepare_point_source_paths",
     "project_column",
     "propagate_cell",
     "propagation_matrix",
     "radio_frequency_offset",
+    "rayleigh_point_source_moments",
     "rayleigh_scattering_emissivity",
     "render_forward",
     "render_gaussian_line",

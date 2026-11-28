@@ -45,10 +45,13 @@ def solve_dust_equilibrium(
     Supply positive frequencies and frequency integration weights in Hz,
     nonnegative dust absorption opacities in m²/kg and a three-dimensional
     density grid in kg/m³ on the same mass basis. At least one opacity must
-    contribute to the quadrature. The incident spectrum in W m⁻² Hz⁻¹ sr⁻¹
-    is isotropic at the open boundaries and broadcasts to the frequency
-    axis. Nonnegative deposited heat, in W/kg, and positive initial
-    temperatures broadcast to the density grid.
+    contribute to the quadrature. Incident specific intensity in W m⁻²
+    Hz⁻¹ sr⁻¹ can be scalar, isotropic with shape (frequency,), or sampled
+    with shape (frequency, angle). In the sampled case each angle uses
+    the incoming photon direction, opposite the outward ray from the
+    cell centre to the boundary. The value is uniform along the boundary
+    for a given angle. Nonnegative deposited heat, in W/kg, and positive
+    initial temperatures broadcast to the density grid.
 
     Prepare open cell-centre paths with cell_center_ray_paths. They have
     axes (angle, flattened XYZ cell, segment) and begin at the target.
@@ -93,11 +96,17 @@ def solve_dust_equilibrium(
     if frequency_batch_size < 1 or max_iterations < 1 or linear_max_iterations < 1:
         raise ValueError("batch size and iteration limits must be positive")
 
-    incident = jnp.broadcast_to(incident, frequency.shape)
     shape, n_cells = density.shape, density.size
     initial = jnp.broadcast_to(initial, shape).reshape(n_cells)
     heat = jnp.broadcast_to(heat, shape).reshape(n_cells)
     weights = weights / weights.sum()
+    if incident.ndim < 2:
+        incident_mean = jnp.broadcast_to(incident, frequency.shape)
+        incident = incident_mean[:, None]
+    elif incident.shape == (frequency.size, weights.size):
+        incident_mean = incident @ weights
+    else:
+        raise ValueError("incident_intensity must broadcast to (frequency,) or have shape (frequency, angle)")
     quadrature = (4 * jnp.pi) * bandwidth * opacity
     absorbing_bands = (frequency > 0) & (quadrature > 0)
     thermal_coupling = jnp.any(absorbing_bands)
@@ -126,22 +135,22 @@ def solve_dust_equilibrium(
         # B - J is the net exchange with the external boundary and with
         # each source cell. Factoring the transmissions avoids subtracting
         # two almost equal absolute intensities in an opaque cell.
-        cooling = jnp.exp(-kappa * total) * (local[..., 0] - background)
+        cooling = jnp.exp(-kappa * total) * (local[..., 0] - background[:, None])
         exchange = jnp.sum(response * (local - source[indices]), axis=-1)
         return weights @ (cooling + exchange)
 
     def mean_per_frequency(inputs):
         kappa, background, source = inputs
         response = jnp.exp(-kappa * front) * -jnp.expm1(-kappa * columns)
-        return weights @ (jnp.exp(-kappa * total) * background + jnp.sum(response * source[indices], axis=-1))
+        transmitted = jnp.exp(-kappa * total) * background[:, None]
+        return weights @ (transmitted + jnp.sum(response * source[indices], axis=-1))
 
     def thermal(log_temperature):
         return planck_nu(frequency[:, None], jnp.exp(log_temperature)[None, :])
 
-    scale = lax.stop_gradient(jnp.maximum(
-        tiny, jnp.maximum(jnp.max(heat), jnp.maximum(quadrature @ incident, jnp.max(quadrature @ thermal(jnp.log(initial)))),
-        ),
-    ))
+    boundary_power = quadrature @ incident_mean
+    initial_power = jnp.max(quadrature @ thermal(jnp.log(initial)))
+    scale = lax.stop_gradient(jnp.maximum(tiny, jnp.maximum(jnp.max(heat), jnp.maximum(boundary_power, initial_power))))
 
     def energy(log_temperature):
         source = thermal(log_temperature)
@@ -219,11 +228,11 @@ def solve_dust_equilibrium(
         zero = jnp.zeros(shape, dtype=dtype)
         # Only transparent bands can be illuminated on this branch. Their
         # open-boundary intensity propagates uniformly through the grid.
-        mean = jnp.broadcast_to(incident.reshape((-1, 1, 1, 1)), (frequency.size, *shape))
+        mean = jnp.broadcast_to(incident_mean.reshape((-1, 1, 1, 1)), (frequency.size, *shape))
         valid = _convergence_multiplier(thermal_coupling, dtype)
         return DustEquilibriumSolution(
             zero * valid, mean * valid, zero * valid, zero,
             jnp.asarray(0, dtype=jnp.int32), lax.stop_gradient(thermal_coupling),
         )
 
-    return lax.cond(jnp.any(absorbing_bands & (incident != 0)) | jnp.any(heat != 0), illuminated, dark)
+    return lax.cond(jnp.any(absorbing_bands & (incident_mean != 0)) | jnp.any(heat != 0), illuminated, dark)

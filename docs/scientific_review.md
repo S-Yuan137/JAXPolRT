@@ -47,11 +47,11 @@ An investigated transport sweep that generates and consumes geometry by directio
 | Process | Current physical scope | Inputs or missing couplings |
 | --- | --- | --- |
 | Dust emission and dichroic absorption | Ordered finite-depth IQUV, including line-window coupling | Grain optical properties and alignment are prescribed |
-| Dust equilibrium | Non-gray absorption and thermal re-emission on a Cartesian grid with isotropic open-boundary illumination | No scattering in the heating solve, stochastic heating or self-consistent alignment |
+| Dust equilibrium | Non-gray absorption and thermal re-emission on a Cartesian grid with direction-dependent open-boundary illumination | No scattering in the heating solve, stochastic heating or self-consistent alignment |
 | Normal and anomalous Zeeman | LTE isotropic magnetic sublevels, overlapping anomalous components and optional dispersion | No magnetic-sublevel statistical-equilibrium solve |
 | Local molecular excitation | Finite local escape-probability closure with collisional and blackbody rates | No intercell radiation exchange |
 | Non-local molecular excitation | Plane-parallel, stratified scalar multilevel CO with two-sided line radiation | No general 3D non-local solver, dust in excitation, line overlap or maser saturation |
-| Rayleigh scattering | Self-consistent polarized slab and Cartesian moments | Scalar extinction and the stated boundary conditions, no general aligned-grain Mueller transport |
+| Rayleigh scattering | Self-consistent polarized slab and Cartesian moments, with unpolarized directional boundaries and attenuated direct point sources in Cartesian geometry | Scalar extinction, prescribed dust properties and Rayleigh phase function |
 | Oblique observation | Exact voxel ray segments and conservative finite-pixel column integrals | Material derivatives at fixed geometry, subpixel Stokes requires quadrature convergence |
 | Instrument operators | Gaussian beam, finite spectral channels and scalar primary-beam complex Stokes visibilities | No full antenna Jones calibration or noise likelihood |
 

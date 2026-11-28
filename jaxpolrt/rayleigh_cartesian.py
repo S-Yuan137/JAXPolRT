@@ -50,7 +50,7 @@ def _material_fields(absorption, scattering, thermal_intensity, *auxiliary):
     return fields, dtype
 
 
-def _path_integrals(indices, lengths, extinction):
+def _path_integrals(indices, lengths, extinction, *, include_boundary=False):
     if indices.shape != lengths.shape or lengths.ndim == 0:
         raise ValueError("path indices and lengths must have matching shapes and a segment axis")
     if not jnp.issubdtype(indices.dtype, jnp.integer):
@@ -62,11 +62,30 @@ def _path_integrals(indices, lengths, extinction):
         (jnp.zeros_like(tau[..., :1]), jnp.cumsum(tau[..., :-1], axis=-1)), axis=-1
     )
     mean, _ = _exponential_integrals(tau)
-    return indices, jnp.exp(-near_depth) * lengths * mean
+    integrals = jnp.exp(-near_depth) * lengths * mean
+    transmission = jnp.exp(-jnp.sum(tau, axis=-1)) if include_boundary else None
+    return indices, integrals, transmission
 
 
 def _integrate(indices, integrals, source):
     return jnp.sum(integrals[..., None] * source[indices], axis=-2)
+
+
+def rayleigh_point_source_moments(flux: ArrayLike, directions: ArrayLike) -> Array:
+    """Project direct, unpolarized stellar flux into mean Rayleigh coherency.
+
+    Directions are unit photon propagation vectors, ordered (source, x, y, z, 3).
+    Flux is the attenuated specific flux in W m^-2 Hz^-1 with corresponding last
+    axes (source, x, y, z) and optional leading axes such as frequency. Each
+    beam integrates to its flux over solid angle. The result sums over sources
+    and has last axes (x, y, z, 6), in the solver's packed moment basis.
+    """
+    flux, directions = jnp.asarray(flux), jnp.asarray(directions)
+    if directions.ndim != 5 or directions.shape[-1] != 3 or flux.shape[-4:] != directions.shape[:-1]:
+        raise ValueError("requires flux (..., source, x, y, z) and directions (source, x, y, z, 3)")
+    x, y, z = jnp.moveaxis(directions, -1, 0)
+    projector = jnp.stack((y * y + z * z, x * x + z * z, x * x + y * y, -x * y, -x * z, -y * z), axis=-1)
+    return jnp.einsum("...sxyz,sxyzc->...xyzc", flux / (8 * jnp.pi), projector)
 
 
 def solve_rayleigh_cartesian(
@@ -77,6 +96,8 @@ def solve_rayleigh_cartesian(
     weights: ArrayLike,
     paths,
     *,
+    incident_intensity: ArrayLike | None = None,
+    direct_moments: ArrayLike | None = None,
     tol: float | None = None,
     maxiter: int = 32,
 ) -> RayleighCartesianResult:
@@ -93,7 +114,13 @@ def solve_rayleigh_cartesian(
     n_segments) with C-order flattened XYZ indices and lengths in metres.
     Each ray traces from its voxel centre towards the incoming boundary,
     opposite to its propagation direction. List segments near to far and
-    pad with zero lengths. Incident radiation at the boundary is zero.
+    pad with zero lengths. Optional unpolarized incident_intensity in W m^-2
+    Hz^-1 sr^-1 broadcasts to (n_directions,) and is spatially uniform for
+    each direction. The default is vacuum irradiation. Optional
+    direct_moments in the packed basis below add an unscattered field already
+    attenuated to each cell centre, such as rayleigh_point_source_moments(...).
+    Supply the same extinction used for the diffuse solve when constructing
+    these direct moments. Include each component of the illumination once.
 
     The result's moments have shape (nx, ny, nz, 6), ordered xx, yy, zz,
     xy, xz, yz. They represent the angular mean of the global transverse
@@ -109,8 +136,11 @@ def solve_rayleigh_cartesian(
     """
     directions, angular_weights = jnp.asarray(directions), jnp.asarray(weights)
     lengths = jnp.asarray(paths.length)
+    incident = None if incident_intensity is None else jnp.asarray(incident_intensity)
+    direct = None if direct_moments is None else jnp.asarray(direct_moments)
     (absorption, scattering, thermal), dtype = _material_fields(
-        absorption, scattering, thermal_intensity, directions, angular_weights, lengths
+        absorption, scattering, thermal_intensity, directions, angular_weights, lengths,
+        *(value for value in (incident, direct) if value is not None),
     )
     if tol is None:
         tol = 1e-10 if dtype == jnp.float64 else 1e-6
@@ -122,8 +152,9 @@ def solve_rayleigh_cartesian(
     if lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells):
         raise ValueError("paths must contain one ray per voxel and direction")
 
-    indices, integrals = _path_integrals(
-        jnp.asarray(paths.cell_index), lengths.astype(dtype), (absorption + scattering).ravel()
+    indices, integrals, transmission = _path_integrals(
+        jnp.asarray(paths.cell_index), lengths.astype(dtype), (absorption + scattering).ravel(),
+        include_boundary=incident is not None,
     )
     directions = directions.astype(dtype)
     angular_weights = angular_weights.astype(dtype) / (4 * jnp.pi)
@@ -143,6 +174,13 @@ def solve_rayleigh_cartesian(
         return accumulated + source * factor, None
 
     rhs, _ = lax.scan(gather_thermal, zeros, (indices, integrals, thermal_projection))
+    if incident is not None:
+        incident = jnp.broadcast_to(incident.astype(dtype), directions.shape[:1])
+        rhs += (transmission * incident[:, None]).T @ thermal_projection
+    if direct is not None:
+        if direct.shape[-1:] != (6,):
+            raise ValueError("direct_moments must have six packed coherency components")
+        rhs += jnp.broadcast_to(direct.astype(dtype), (*shape, 6)).reshape(cells, 6)
 
     def operator(moments):
         source = scattering * moments
@@ -176,6 +214,8 @@ def render_rayleigh_cartesian(
     moments: ArrayLike,
     direction: ArrayLike,
     paths,
+    *,
+    incident_intensity: ArrayLike | None = None,
 ) -> Array:
     """Render camera rays from the converged global coherency moments.
 
@@ -185,20 +225,27 @@ def render_rayleigh_cartesian(
     Output has the leading ray shape followed by (I, Q, U, V). Positive Q
     is along projected +x, with +y used if +x is parallel to the ray. The
     positive-U reference is rotated toward direction cross this first axis.
-    The LTE Rayleigh model produces zero circular polarization.
+    The LTE Rayleigh model produces zero circular polarization. Optional
+    unpolarized incident_intensity in W m^-2 Hz^-1 sr^-1 broadcasts to the
+    ray axes and is attenuated from the far boundary. A ray that misses the
+    grid transmits this input without attenuation. Direct unresolved stellar
+    flux at the detector is not part of this diffuse camera calculation.
     """
     moments, direction, lengths = (
         jnp.asarray(value) for value in (moments, direction, paths.length)
     )
+    incident = None if incident_intensity is None else jnp.asarray(incident_intensity)
     (absorption, scattering, thermal), dtype = _material_fields(
-        absorption, scattering, thermal_intensity, moments, direction, lengths
+        absorption, scattering, thermal_intensity, moments, direction, lengths,
+        *((incident,) if incident is not None else ()),
     )
     if moments.shape != (*absorption.shape, 6):
         raise ValueError("moments must have shape (nx, ny, nz, 6) matching the material grid")
     if direction.shape != (3,):
         raise ValueError("camera direction must be one unit vector with shape (3,)")
-    indices, integrals = _path_integrals(
-        jnp.asarray(paths.cell_index), lengths.astype(dtype), (absorption + scattering).ravel()
+    indices, integrals, transmission = _path_integrals(
+        jnp.asarray(paths.cell_index), lengths.astype(dtype), (absorption + scattering).ravel(),
+        include_boundary=incident is not None,
     )
     source = 1.5 * scattering.ravel()[:, None] * moments.reshape(-1, 6).astype(dtype)
     coherency = _unpack(_integrate(indices, integrals, source))
@@ -213,6 +260,8 @@ def render_rayleigh_cartesian(
     basis = jnp.stack((first, jnp.cross(direction, first)), axis=-1)
     camera = basis.T @ coherency @ basis
     intensity = camera[..., 0, 0] + camera[..., 1, 1] + thermal_intensity
+    if incident is not None:
+        intensity += transmission * jnp.broadcast_to(incident.astype(dtype), lengths.shape[:-1])
     q = camera[..., 0, 0] - camera[..., 1, 1]
     u = camera[..., 0, 1] + camera[..., 1, 0]
     stokes = jnp.stack((intensity, q, u, jnp.zeros_like(intensity)), axis=-1)
