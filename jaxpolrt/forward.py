@@ -13,9 +13,11 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 import numpy as np
 
+from .cartesian_rays import _grid
 from .config import _OBSERVER_AXES, _opposite_axis
 from .coupled import render_lte_contrast
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust, render_thermal_dust_contrast
+from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
 from .line_model import prepare_cloud_line, render_cloud_line
 from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
@@ -63,6 +65,33 @@ def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike
     )
     projection = prepare_conservative_projection(camera) if oblique.column_density else None
     return _ForwardCamera(camera, projection, oblique)
+
+
+def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, ArrayLike], *, camera=None):
+    """Load source/optical models and prepare fixed stellar and boundary paths outside JIT."""
+    if config.illumination is None:
+        return None
+    if "density" not in fields:
+        raise ValueError("fields require density in kg m^-3")
+    shape, spacing = _grid(np.shape(fields["density"]), _cell_size_value(config, fields))
+    observation = config.observation
+    if observation.oblique is not None:
+        if camera is None:
+            camera = prepare_forward_camera(config, fields)
+        if camera.camera.grid_shape != shape or camera.settings != observation.oblique or not np.array_equal(
+            camera.camera.cell_size_m, spacing,
+        ):
+            raise ValueError("prepare_forward_camera must match the illumination observation and grid")
+        cameras = (camera.camera,)
+    else:
+        cameras = []
+        for los_axis in observation.los_axes or (observation.los_axis,):
+            axes, sign = _view(None, los_axis)
+            cameras.append(prepare_oblique_camera(
+                shape, spacing, -sign * np.eye(3)[axes[2]], sky_up=np.eye(3)[axes[1]],
+                pixel_size_m=spacing[list(axes[:2])], image_shape=tuple(shape[i] for i in axes[:2]), subpixels=1,
+            ))
+    return _prepare_illumination(config.illumination, observation, fields, shape, spacing, cameras)
 
 
 def _view(view: str | None, los_axis: str | None = None) -> tuple[tuple[int, int, int], int]:
@@ -461,7 +490,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
 
 def render_forward(
-    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, parameters=None,
+    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None, parameters=None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -502,6 +531,9 @@ def render_forward(
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
+    For configured illumination, pass prepare_forward_illumination as
+    illumination. Rebuild it after changing source locations, the grid,
+    angular quadrature or boundary sampling layout.
     Pass the continuous PyTree from forward_parameters(config) to trace
     model and instrument parameters. Scene-field overrides still take
     precedence when both provide a value.
@@ -542,6 +574,37 @@ def render_forward(
     cell_size = jnp.broadcast_to(cell_size, (3,))
     static = config
     config = _bind_parameters(config, parameters)
+    illumination_products, illuminated_views = {}, ()
+    if static.illumination is not None:
+        if (illumination is None or illumination.model != static.illumination or illumination.shape != shape
+                or illumination.observation != static.observation):
+            raise ValueError("prepare_forward_illumination must match the configuration and density grid")
+        supplied_size = _cell_size_value(static, fields)
+        if not isinstance(supplied_size, Tracer) and not np.array_equal(
+            np.broadcast_to(supplied_size, (3,)), illumination.spacing,
+        ):
+            raise ValueError("rebuild illumination geometry after changing cell_size_m")
+        positions = fields.get("illumination_source_positions_m")
+        if positions is not None and not isinstance(positions, Tracer) and not np.array_equal(
+            np.atleast_2d(positions), illumination.positions,
+        ):
+            raise ValueError("rebuild illumination geometry after changing source positions")
+        illumination_products, illuminated_views = _render_illumination(config.illumination, fields, density, illumination)
+    elif illumination is not None:
+        raise ValueError("prepared illumination requires a configured illumination model")
+
+    def add_illumination(products, index):
+        if not illuminated_views:
+            return
+        view = illuminated_views[index].copy()
+        contrast = view["illumination_contrast_iquv"]
+        beam = _beam(config.observation, products["pixel_size_m"])
+        if beam is not None:
+            view["illumination_beam_iquv"] = convolve_stokes_beam(contrast, beam)
+        if not config.observation.output_contrast:
+            del view["illumination_contrast_iquv"]
+        products.update(view)
+
     dust = static.dust
     polarized_opacity = 0.0
     if dust is not None and static.observation.dust_frequencies_hz is not None:
@@ -566,7 +629,7 @@ def render_forward(
             variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
 
     prepared = []
-    outputs = {}
+    outputs = illumination_products
     for line, catalog in zip(config.lines, line_catalogs, strict=True):
         name = line.name
         gas_temperature = fields.get("gas_temperature_k", fields.get("temperature_k", line.temperature_k))
@@ -581,12 +644,15 @@ def render_forward(
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
 
     if oblique is not None:
-        outputs.update(_render_oblique(config, fields, density, velocity, field, variance, prepared, camera))
+        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, camera)
+        add_illumination(products, 0)
+        outputs.update(products)
         return outputs
 
     views = config.observation.los_axes or (config.observation.los_axis,)
-    for los_axis in views:
+    for index, los_axis in enumerate(views):
         products = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, los_axis)
+        add_illumination(products, index)
         prefix = view_product_prefix(los_axis) if len(views) > 1 else ""
         outputs.update({prefix + key: value for key, value in products.items()})
     return outputs

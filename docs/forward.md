@@ -155,7 +155,65 @@ solution = solve_rayleigh_cartesian(
 )
 ```
 
-Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Direct unresolved stellar flux in camera pixels and source tables in TOML/CLI belong to the next illumination milestone. Dust properties stay explicit inputs. [Milestone table](milestones.md#forward-roadmap)
+Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Dust properties stay explicit inputs. [Milestone table](milestones.md#forward-roadmap)
+
+### Illumination from TOML and model files
+
+Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or thermal polarized dust calculation. The frequencies and material opacities in this section define the illumination continuum. JAXPolRT uses the density from the scene and user-supplied scalar absorption and scattering coefficients with a Rayleigh phase function. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
+
+```toml
+[input]
+format = "npz"
+path = "data/cloud.npz"
+cell_size_m = 1e14
+
+[illumination]
+frequencies_hz = [3.52697e11, 6.66205e11]
+optical_model = "models/dust_optics.npz"
+source_model = "models/stars.toml"
+boundary = "models/cloud_boundary.npz"
+temperature_k = 12.0
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/illumination.npz"
+```
+
+An external source file contains named `[sources.<name>]` tables. The main TOML can also define `[illumination.sources.<name>]` inline. Inline keys override fields of the same named source. Model paths are relative to the file declaring them. For example, `spectra/member_2.npz` below is relative to `models/stars.toml`.
+
+```toml
+[sources.member_1]
+position_m = [1.2e14, 1.6e14, 2.1e14]
+temperature_k = 5700.0
+radius_m = 7e8
+
+[sources.member_2]
+position_m = [-8e14, 5e14, 9e14]
+spectrum = "spectra/member_2.npz"
+```
+
+Supply each source's spectrum through `temperature_k` and `radius_m`, an NPZ `spectrum`, or `spectral_luminosity_w_hz` sampled on the configured bands in order. Positions use world XYZ metres. Set `grid_origin_m` to identify the lower corner of a translated grid.
+
+| File | Required arrays |
+| --- | --- |
+| `optical_model` | `frequency_hz`, `kappa_abs_m2_kg`, `kappa_sca_m2_kg`, all one-dimensional. Opacities use the same mass basis as density. Instead of the file, set `kappa_abs_m2_kg` and `kappa_sca_m2_kg` as scalar or per-band values in TOML. |
+| Stellar `spectrum` | One-dimensional `frequency_hz` and `spectral_luminosity_w_hz`. |
+| `boundary` | One-dimensional `frequency_hz` and `specific_intensity` in W m$^{-2}$ Hz$^{-1}$ sr$^{-1}$, shaped `(frequency, 6, nu, nv)`. |
+
+File frequencies must strictly increase and cover every requested band. The reader interpolates linearly. The six boundary faces are ordered `-x,+x,-y,+y,-z,+z`. For each face, $u,v$ follow the two remaining world axes in XYZ order. Samples are nodes evenly spaced from 0 to 1 on each face, with bilinear interpolation and singleton axes held constant. For a directional beam, set `boundary_direction` to its unit photon propagation vector in world XYZ and `boundary_half_angle_deg` to the cone half-angle. The solver samples the beam only on ordinates inside the cone. The default six ordinates are the Cartesian axes and their opposites. For narrow beams or strongly anisotropic scattering, supply `directions` and `weights_sr` with weights summing to $4\pi$, and refine the quadrature to check angular convergence. The boundary field covers the cloud faces. Camera subrays that miss the box receive zero from this field.
+
+```sh
+jaxpolrt forward --config forward.toml \
+  --set illumination.sources.member_1.temperature_k=5900.0 \
+  --set 'run.output="products/illumination_5900k.npz"'
+```
+
+For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
+
+The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
 
 ## Native array inputs
 

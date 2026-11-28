@@ -14,7 +14,9 @@ import numpy as np
 
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
-from .forward import observer_axes, prepare_forward_camera, render_forward, view_product_prefix
+from .forward import observer_axes, prepare_forward_camera, prepare_forward_illumination, render_forward, view_product_prefix
+from .illumination_forward import ILLUMINATION_FIELDS
+from .illumination_input import illumination_file_paths
 from .line_model import prepare_line_catalogs
 
 
@@ -83,17 +85,21 @@ def load_forward_fields(config: ForwardConfig) -> dict:
     if not isinstance(source, np.lib.npyio.NpzFile):
         raise ValueError("input.format=npz requires a NumPy .npz archive")
     line_fields = tuple(f"{line.name}_{suffix}" for line in config.lines for suffix in _LINE_INPUT_SUFFIXES)
+    source_fields = ILLUMINATION_FIELDS if config.illumination is not None else ()
     with source:
-        fields = {name: source[name] for name in (*_INPUT_FIELDS, *line_fields) if name in source}
+        fields = {name: source[name] for name in (*_INPUT_FIELDS, *line_fields, *source_fields) if name in source}
     for name, array in fields.items():
         if array.dtype.kind not in "fiu" or not np.all(np.isfinite(array)):
             raise ValueError(f"NPZ field {name!r} must be finite and real")
         nonnegative = name in ("density", "velocity_variance_m2_s2") or name.endswith(
             ("_abundance_per_h2", "_micro_sigma_m_s", "_populations_m3"),
         )
+        nonnegative = nonnegative or (name in source_fields and name != "illumination_source_positions_m")
         if nonnegative and np.any(array < 0):
             raise ValueError(f"NPZ {name} must be nonnegative")
-        positive = name == "cell_size_m" or name.endswith(("temperature_k", "_escape_length_m"))
+        positive = name == "cell_size_m" or (
+            name != "illumination_temperature_k" and name.endswith(("temperature_k", "_escape_length_m"))
+        )
         if positive and np.any(array <= 0):
             raise ValueError(f"NPZ field {name!r} must be positive")
         if name.endswith("_boundary_iquv"):
@@ -129,8 +135,10 @@ def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = Non
 def _run_scene(config, fields=None, *, parameters=None):
     fields = load_forward_fields(config) if fields is None else fields
     camera = prepare_forward_camera(config, fields)
+    illumination = prepare_forward_illumination(config, fields, camera=camera)
     products = render_forward(
-        config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera, parameters=parameters,
+        config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera, illumination=illumination,
+        parameters=parameters,
     )
     return products, camera
 
@@ -152,6 +160,21 @@ def _product_metadata(config, axes):
     observed = {}
     coupled_products = set()
     observation = config.observation
+    if config.illumination is not None:
+        band = ("frequency",)
+        image = ((*band, "x", "y", "stokes"), _INTENSITY_UNIT)
+        for component in ("iquv", "direct_iquv", "diffuse_iquv", "boundary_iquv"):
+            camera_products[f"illumination_{component}"] = image
+        if observation.output_contrast:
+            observed["illumination_contrast_iquv"] = image
+        if observation.beam_fwhm_arcsec is not None:
+            observed["illumination_beam_iquv"] = image
+        scene_products.update({
+            "illumination_frequency_hz": (band, "Hz"),
+            "illumination_direct_mean_intensity": ((*band, "world_x", "world_y", "world_z"), _INTENSITY_UNIT),
+            "illumination_relative_residual": (band, "1"),
+            "illumination_converged": (band, "1"),
+        })
     if observation.output_contrast and standalone_dust:
         observed["dust_contrast_iquv"] = camera_products["dust_iquv"]
     coupled_zeeman = config.zeeman is not None and config.zeeman.dust_kappa_i_m2_kg is not None
@@ -242,7 +265,7 @@ def _metadata(config, arrays, input_digest, catalogs, camera):
         basis = camera.camera.basis
         view = {"los_direction": (-basis[2]).tolist(), "camera_axes_in_world": basis.tolist()}
         observer = {**view, "views": [{**view, "product_prefix": ""}]}
-    return {
+    metadata = {
         "schema_version": 1,
         "config": config_to_mapping(config),
         **observer,
@@ -256,6 +279,12 @@ def _metadata(config, arrays, input_digest, catalogs, camera):
         "jax_version": jax.__version__,
         "jax_backend": jax.default_backend(),
     }
+    if config.illumination is not None:
+        metadata["illumination_files"] = {
+            str(path): {"path": str(path), "sha256": _file_sha256(path)}
+            for path in illumination_file_paths(config.illumination)
+        }
+    return metadata
 
 
 def _file_sha256(path):
@@ -322,12 +351,20 @@ def main(argv=None):
             paths = (line.catalog, line.zeeman_catalog)
             if any(path is not None and resolved_output == path.resolve() for path in paths):
                 raise ValueError(f"run.output must differ from the catalog paths for lines.{line.name}")
+        if config.illumination is not None and any(
+            resolved_output == path.resolve() for path in illumination_file_paths(config.illumination)
+        ):
+            raise ValueError("run.output must differ from the illumination model files")
         if output.exists() and not config.run.overwrite:
             raise FileExistsError(f"{output} exists. Set run.overwrite=true to replace it.")
         jax.config.update("jax_enable_x64", config.run.precision == "float64")
         input_digest = _file_sha256(config.input.path)
         catalogs = _catalog_metadata(config)
         products, camera = _run_scene(config)
+        if config.illumination is not None:
+            failed = np.count_nonzero(~np.asarray(products["illumination_converged"]))
+            if failed:
+                raise ValueError(f"illumination scattering failed in {failed} bands")
         for line in config.lines:
             if line.mode == "escape_probability":
                 failed = np.count_nonzero(~np.asarray(products[f"line_{line.name}_excitation_converged"]))

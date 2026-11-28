@@ -75,6 +75,16 @@ def _ray_entries(plane, half_extent, los):
     return hit, np.clip(origin, 0, 2 * half_extent)
 
 
+def _subpixel_planes(x_edges, y_edges, pixel, subpixels, basis):
+    sample = (np.arange(subpixels) + 0.5) / subpixels
+    sky_x = x_edges[:-1, None] + pixel[0] * sample
+    sky_y = y_edges[:-1, None] + pixel[1] * sample
+    return (
+        sky_x[:, None, :, None, None] * basis[0]
+        + sky_y[None, :, None, :, None] * basis[1]
+    ).reshape(-1, 3)
+
+
 def prepare_oblique_camera(
     shape, cell_size, los_direction, *, sky_up=None, pixel_size_m=None, image_shape=None, subpixels=2,
 ) -> ObliqueCamera:
@@ -142,13 +152,7 @@ def prepare_oblique_camera(
         y_edges = (np.arange(ny + 1) - ny / 2) * py
     if not (np.all(np.isfinite(x_edges)) and np.all(np.isfinite(y_edges))):
         raise ValueError("pixel edges must be finite")
-    sample = (np.arange(subpixels) + 0.5) / subpixels
-    sky_x = x_edges[:-1, None] + px * sample
-    sky_y = y_edges[:-1, None] + py * sample
-    plane = (
-        sky_x[:, None, :, None, None] * basis[0]
-        + sky_y[None, :, None, :, None] * basis[1]
-    ).reshape(-1, 3)
+    plane = _subpixel_planes(x_edges, y_edges, pixel, subpixels, basis)
     hit, origins = _ray_entries(plane, extent / 2, los)
     traces = trace_cartesian_rays(shape, spacing, origins, -np.asarray(los_direction, dtype=np.float64))
     path_shape = (nx, ny, subpixels**2, traces.length.shape[-1])

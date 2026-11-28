@@ -20,6 +20,7 @@ _OBSERVATION = (
     "dust_frequencies_hz", "line_velocity_min_m_s", "line_velocity_max_m_s",
     "beam_fwhm_arcsec", "beam_position_angle_deg", "distance_m", "receiver_velocity_edges_m_s",
 )
+_ILLUMINATION = ("kappa_abs_m2_kg", "kappa_sca_m2_kg", "temperature_k")
 
 
 def _continuous(section, names):
@@ -60,12 +61,15 @@ def forward_parameters(config: ForwardConfig) -> dict:
     if config.observation.beam_fwhm_arcsec is None:
         for name in ("beam_position_angle_deg", "distance_m"):
             observation.pop(name, None)
-    return {
+    result = {
         "dust": dust,
         "zeeman": zeeman,
         "lines": {line.name: _line_parameters(line) for line in config.lines},
         "observation": observation,
     }
+    if config.illumination is not None:
+        result["illumination"] = _continuous(config.illumination, _ILLUMINATION)
+    return result
 
 
 def _updates(values, allowed, label):
@@ -87,6 +91,7 @@ def _bind_parameters(config, values):
     dust = _updates(updates.get("dust", {}), defaults["dust"], "parameters.dust")
     zeeman = _updates(updates.get("zeeman", {}), defaults["zeeman"], "parameters.zeeman")
     observation = _updates(updates.get("observation", {}), defaults["observation"], "parameters.observation")
+    illumination = _updates(updates.get("illumination", {}), defaults.get("illumination", {}), "parameters.illumination")
     models = _updates(updates.get("lines", {}), defaults["lines"], "parameters.lines")
     lines = []
     for line in config.lines:
@@ -106,4 +111,5 @@ def _bind_parameters(config, values):
         zeeman=replace(config.zeeman, **zeeman) if zeeman else config.zeeman,
         lines=tuple(lines),
         observation=replace(config.observation, **observation),
+        illumination=replace(config.illumination, **illumination) if illumination else config.illumination,
     )

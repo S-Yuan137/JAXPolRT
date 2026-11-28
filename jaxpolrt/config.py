@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
-from math import isfinite
+from math import hypot, isclose, isfinite, pi
 from numbers import Integral, Real
 from pathlib import Path
 import re
@@ -48,6 +48,37 @@ class DustConfig:
     temperature_k: float | None = None
     alignment: float = 1.0
     background_temperature_k: float = 0.0
+
+
+@dataclass(frozen=True)
+class PointSourceConfig:
+    """A resolved unpolarized stellar source at fixed world coordinates."""
+
+    name: str
+    position_m: tuple[float, float, float]
+    temperature_k: float | None = None
+    radius_m: float | None = None
+    spectrum: Path | None = None
+    spectral_luminosity_w_hz: tuple[float, ...] | None = None
+
+
+@dataclass(frozen=True)
+class IlluminationConfig:
+    """Bands, prescribed dust optics and sources for the Rayleigh continuum."""
+
+    frequencies_hz: tuple[float, ...]
+    kappa_abs_m2_kg: ScalarOrVector | None = None
+    kappa_sca_m2_kg: ScalarOrVector | None = None
+    temperature_k: float = 0.0
+    optical_model: Path | None = None
+    boundary: Path | None = None
+    boundary_direction: tuple[float, float, float] | None = None
+    boundary_half_angle_deg: float | None = None
+    source_model: Path | None = None
+    sources: tuple[PointSourceConfig, ...] = ()
+    grid_origin_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    directions: tuple[tuple[float, float, float], ...] | None = None
+    weights_sr: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -161,6 +192,7 @@ class ForwardConfig:
     run: RunConfig
     schema_version: int = _SCHEMA_VERSION
     lines: tuple[LineConfig, ...] = ()
+    illumination: IlluminationConfig | None = None
 
 
 def _table(value, name):
@@ -300,6 +332,120 @@ def _dust_config(values, frequencies):
     )
 
 
+def _xyz(value, name):
+    vector = _vector(value, name)
+    if len(vector) != 3:
+        raise ValueError(f"{name} must be an XYZ triplet")
+    return vector
+
+
+def _unit_xyz(value, name):
+    vector = _xyz(value, name)
+    if not isclose(hypot(*vector), 1.0, rel_tol=1e-10):
+        raise ValueError(f"{name} must contain unit XYZ vectors")
+    return vector
+
+
+def _point_source_tables(values, base):
+    tables = {}
+    for name, raw in _table(values, "illumination.sources").items():
+        if not _LINE_NAME.fullmatch(name):
+            raise ValueError(f"invalid illumination source name {name!r}. Use letters, digits and underscores")
+        section = f"illumination.sources.{name}"
+        source = _table(raw, section)
+        unknown = set(source) - (PointSourceConfig.__dataclass_fields__.keys() - {"name"})
+        if unknown:
+            raise ValueError(f"unknown configuration key {section}.{min(unknown)}")
+        if "spectrum" in source:
+            source["spectrum"] = _path(source["spectrum"], f"{section}.spectrum", base)
+        tables[name] = source
+    return tables
+
+
+def _point_source_config(name, source, bands):
+    section = f"illumination.sources.{name}"
+    position = _xyz(_required(source, section, "position_m"), f"{section}.position_m")
+    spectrum = source.get("spectrum")
+    luminosity = source.get("spectral_luminosity_w_hz")
+    temperature = _optional_number(source, section, "temperature_k", positive=True)
+    radius = _optional_number(source, section, "radius_m", positive=True)
+    if luminosity is not None:
+        luminosity = _vector(luminosity, f"{section}.spectral_luminosity_w_hz", minimum=0)
+        if len(luminosity) != bands:
+            raise ValueError(f"{section}.spectral_luminosity_w_hz must have one value per illumination frequency")
+    blackbody = temperature is not None or radius is not None
+    if sum((spectrum is not None, luminosity is not None, blackbody)) != 1 or (
+        blackbody and (temperature is None or radius is None)
+    ):
+        raise ValueError(f"{section} requires temperature_k and radius_m, a spectrum path, or a luminosity vector")
+    return PointSourceConfig(name, position, temperature, radius, spectrum, luminosity)
+
+
+def _illumination_config(values, base):
+    section = "illumination"
+    frequency = _vector(_required(values, section, "frequencies_hz"), f"{section}.frequencies_hz", positive=True)
+    if len(frequency) != len(set(frequency)):
+        raise ValueError("illumination.frequencies_hz must contain distinct frequencies")
+    optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
+    opacities = {}
+    for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
+        value = values.get(key)
+        if optical_model is not None and value is not None:
+            raise ValueError(f"illumination.{key} cannot be combined with illumination.optical_model")
+        if optical_model is None:
+            value = _scalar_or_vector(0 if value is None else value, f"{section}.{key}", minimum=0)
+            if isinstance(value, tuple) and len(value) != len(frequency):
+                raise ValueError(f"illumination.{key} must be scalar or have one value per illumination frequency")
+        opacities[key] = value
+
+    directions, weights = (values.get(key) for key in ("directions", "weights_sr"))
+    if (directions is None) != (weights is None):
+        raise ValueError("illumination.directions and illumination.weights_sr must be supplied together")
+    if directions is not None:
+        if isinstance(directions, (str, bytes, Mapping)) or not isinstance(directions, Iterable):
+            raise ValueError("illumination.directions must be a sequence of unit XYZ vectors")
+        directions = tuple(_unit_xyz(direction, "illumination.directions") for direction in directions)
+        weights = _vector(weights, "illumination.weights_sr", positive=True)
+        if len(directions) != len(weights):
+            raise ValueError("illumination.directions requires one unit XYZ vector per solid-angle weight")
+        if not isclose(sum(weights), 4 * pi, rel_tol=1e-10):
+            raise ValueError("illumination.weights_sr must sum to 4*pi steradians")
+
+    boundary_direction = values.get("boundary_direction")
+    boundary_angle = _optional_number(values, section, "boundary_half_angle_deg", positive=True)
+    if (boundary_direction is None) != (boundary_angle is None):
+        raise ValueError("illumination.boundary_direction and illumination.boundary_half_angle_deg must be supplied together")
+    if boundary_direction is not None:
+        boundary_direction = _unit_xyz(boundary_direction, "illumination.boundary_direction")
+        if boundary_angle > 180:
+            raise ValueError("illumination.boundary_half_angle_deg must be at most 180")
+
+    source_model = _path(values.get("source_model"), f"{section}.source_model", base)
+    tables = {}
+    if source_model is not None:
+        with source_model.open("rb") as stream:
+            model = tomllib.load(stream)
+        if set(model) != {"sources"}:
+            raise ValueError(f"illumination.source_model {source_model} must contain a single top-level sources table")
+        tables = _point_source_tables(model["sources"], source_model.parent)
+    for name, overrides in _point_source_tables(values.get("sources", {}), base).items():
+        tables.setdefault(name, {}).update(overrides)
+    return IlluminationConfig(
+        frequencies_hz=frequency,
+        temperature_k=_number(values.get("temperature_k", 0), f"{section}.temperature_k", minimum=0),
+        optical_model=optical_model,
+        boundary=_path(values.get("boundary"), f"{section}.boundary", base),
+        boundary_direction=boundary_direction,
+        boundary_half_angle_deg=boundary_angle,
+        source_model=source_model,
+        sources=tuple(_point_source_config(name, source, len(frequency)) for name, source in tables.items()),
+        grid_origin_m=_xyz(values.get("grid_origin_m", (0, 0, 0)), f"{section}.grid_origin_m"),
+        directions=directions,
+        weights_sr=weights,
+        **opacities,
+    )
+
+
 def _line_dust_opacities(values, section, dust):
     intensity = _optional_number(values, section, "dust_kappa_i_m2_kg", minimum=0)
     polarized = _number(values.get("dust_kappa_p_m2_kg", 0), f"{section}.dust_kappa_p_m2_kg")
@@ -421,7 +567,7 @@ def _observation_config(values, dust, zeeman, named_lines):
     los_axis, los_axes, legacy_view = (values.get(key) for key in ("los_axis", "los_axes", "view"))
     oblique = values.get("oblique")
     oblique = None if oblique is None or oblique is False else _oblique_config(oblique)
-    if oblique is not None:
+    if oblique is not None or any(value is not None and value is not False for value in (los_axis, los_axes, legacy_view)):
         los_axis, los_axes, legacy_view = (
             None if value is False else value for value in (los_axis, los_axes, legacy_view)
         )
@@ -567,12 +713,14 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     dust_setting, zeeman_setting, line_setting = (mapping.get(key) for key in ("dust", "zeeman", "lines"))
     has_dust = dust_setting is not None and dust_setting is not False
     has_zeeman = zeeman_setting is not None and zeeman_setting is not False
+    illumination_setting = mapping.get("illumination")
+    has_illumination = illumination_setting is not None and illumination_setting is not False
     named_settings = {} if line_setting is None or line_setting is False else _table(line_setting, "lines")
     for name in named_settings:
         _validate_line_name(name)
     line_tables = {name: settings for name, settings in named_settings.items() if settings is not False}
-    if not (has_dust or has_zeeman or line_tables):
-        raise ValueError("a dust, zeeman or lines section is required")
+    if not (has_dust or has_zeeman or line_tables or has_illumination):
+        raise ValueError("a dust, zeeman, lines or illumination section is required")
     for name in line_tables:
         for suffix in ("beam", "boundary", "contrast", "receiver", "rest"):
             conflict = f"{name}_{suffix}"
@@ -607,6 +755,10 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         ),
         schema_version=version,
         lines=lines,
+        illumination=(
+            _illumination_config(_section(mapping, "illumination", IlluminationConfig), base)
+            if has_illumination else None
+        ),
     )
 
 
@@ -673,4 +825,9 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         models[name] = line
     if models:
         result["lines"] = models
+    if result["illumination"] is None:
+        result.pop("illumination")
+    else:
+        illumination = result["illumination"]
+        illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

@@ -17,7 +17,10 @@ from .dust import (
 )
 from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
-from .forward import observer_axes, observer_projection, prepare_forward_camera, render_forward, view_product_prefix
+from .forward import (
+    observer_axes, observer_projection, prepare_forward_camera, prepare_forward_illumination,
+    render_forward, view_product_prefix,
+)
 from .illumination import (
     PointSourcePaths,
     blackbody_spectral_luminosity,
@@ -88,6 +91,7 @@ __all__ = [
     "population_line_coefficients",
     "prepare_conservative_projection",
     "prepare_forward_camera",
+    "prepare_forward_illumination",
     "prepare_line_catalogs",
     "prepare_oblique_camera",
     "prepare_point_source_paths",
