@@ -15,7 +15,11 @@ _SCHEMA_VERSION = 1
 _OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*")
 _LINE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _OBSERVER_AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
-_LINE_MODES = ("lte", "populations", "escape_probability", "triplet", "zeeman")
+_ANOMALOUS_LINE_MODES = ("zeeman", "zeeman_populations", "zeeman_escape_probability")
+_POLARIZED_LINE_MODES = ("triplet", *_ANOMALOUS_LINE_MODES)
+_LOCAL_LINE_MODES = ("escape_probability", "zeeman_escape_probability")
+_PRESCRIBED_POPULATION_MODES = ("populations", "zeeman_populations")
+_LINE_MODES = ("lte", "populations", "escape_probability", *_POLARIZED_LINE_MODES)
 _SAMPLING_KEYS = ("line_velocity_min_m_s", "line_velocity_max_m_s", "line_channels")
 ScalarOrVector = float | tuple[float, ...]
 
@@ -130,6 +134,7 @@ class LineConfig:
     damping: str | None = None
     dust_kappa_i_m2_kg: float | None = None
     dust_kappa_p_m2_kg: float = 0.0
+    excitation_radiation: str = "blackbody"
 
 
 @dataclass(frozen=True)
@@ -647,27 +652,27 @@ def _line_config(name, settings, observation, base, dust):
     levels = values.get("levels")
     dispersion = values.get("dispersion")
     damping = values.get("damping")
-    if mode in ("triplet", "zeeman"):
+    if mode in _POLARIZED_LINE_MODES:
         _required(values, section, "zeeman_catalog")
-        if levels is not None:
-            raise ValueError(f"{section}.levels applies to scalar LAMDA line models")
-    else:
-        if zeeman_catalog is not None:
-            raise ValueError(f"{section}.zeeman_catalog requires triplet or zeeman mode")
-        if levels is not None:
-            levels = _integer(levels, f"{section}.levels", minimum=2)
-    if mode == "zeeman":
+    elif zeeman_catalog is not None:
+        raise ValueError(f"{section}.zeeman_catalog requires a polarized line mode")
+    if levels is not None:
+        if mode in _POLARIZED_LINE_MODES and mode not in _LOCAL_LINE_MODES:
+            raise ValueError(f"{section}.levels applies to scalar LAMDA lines and zeeman_escape_probability")
+        levels = _integer(levels, f"{section}.levels", minimum=2)
+    if mode in _ANOMALOUS_LINE_MODES:
         dispersion = _boolean(True if dispersion is None else dispersion, f"{section}.dispersion")
         damping = _choice("natural" if damping is None else damping, f"{section}.damping", ("natural", "none"))
     elif dispersion is not None or damping is not None:
-        raise ValueError(f"{section}.dispersion and damping apply to zeeman mode")
+        raise ValueError(f"{section}.dispersion and damping apply to anomalous Zeeman modes")
 
     abundance = _optional_number(values, section, "abundance_per_h2", minimum=0)
-    if mode == "populations" and abundance is not None:
+    if mode in _PRESCRIBED_POPULATION_MODES and abundance is not None:
         raise ValueError(f"{section}.abundance_per_h2 is supplied by the external level populations")
     length = _optional_number(values, section, "escape_length_m", positive=True)
     colliders = ()
-    if mode == "escape_probability":
+    radiation = values.get("excitation_radiation")
+    if mode in _LOCAL_LINE_MODES:
         _required(values, section, "escape_length_m")
         fractions = _table(_required(values, section, "collider_fractions"), f"{section}.collider_fractions")
         if any(not re.fullmatch(r"[1-9][0-9]*", key) for key in fractions):
@@ -676,8 +681,12 @@ def _line_config(name, settings, observation, base, dust):
             (int(key), _number(value, f"{section}.collider_fractions.{key}", minimum=0))
             for key, value in fractions.items()
         )
-    elif length is not None or values.get("collider_fractions") is not None:
-        raise ValueError(f"{section}.escape_length_m and collider_fractions apply to escape_probability mode")
+    elif length is not None or values.get("collider_fractions") is not None or radiation is not None:
+        raise ValueError(f"{section}.escape_length_m, collider_fractions and excitation_radiation apply to local excitation modes")
+    radiation = _choice(
+        "blackbody" if radiation is None else radiation, f"{section}.excitation_radiation",
+        ("blackbody", "prescribed", "illumination"),
+    )
 
     lower, upper, channels = _velocity_sampling(
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
@@ -697,6 +706,7 @@ def _line_config(name, settings, observation, base, dust):
         ),
         dust_kappa_i_m2_kg=dust_intensity,
         dust_kappa_p_m2_kg=dust_polarized,
+        excitation_radiation=radiation,
     )
 
 
@@ -736,6 +746,9 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
     dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
     lines = tuple(_line_config(name, settings, observation, base, dust) for name, settings in line_tables.items())
+    for line in lines:
+        if line.excitation_radiation == "illumination" and not has_illumination:
+            raise ValueError(f"lines.{line.name}.excitation_radiation requires an illumination section")
     zeeman = _zeeman_config(_section(mapping, "zeeman", ZeemanConfig), dust) if has_zeeman else None
     if has_dust and observation.dust_frequencies_hz is None and not any(
         line is not None and line.dust_kappa_i_m2_kg is not None for line in (zeeman, *lines)
@@ -820,8 +833,10 @@ def config_to_mapping(config: ForwardConfig) -> dict:
     for line in result.pop("lines"):
         name = line.pop("name")
         fractions = line.pop("collider_fractions")
-        if line["mode"] == "escape_probability":
+        if line["mode"] in _LOCAL_LINE_MODES:
             line["collider_fractions"] = {str(partner): fraction for partner, fraction in fractions}
+        if line["excitation_radiation"] == "blackbody":
+            line.pop("excitation_radiation")
         models[name] = line
     if models:
         result["lines"] = models

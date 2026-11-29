@@ -12,7 +12,10 @@ from typing import Mapping
 import jax
 import numpy as np
 
-from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
+from .config import (
+    ForwardConfig, _ANOMALOUS_LINE_MODES, _LOCAL_LINE_MODES, _POLARIZED_LINE_MODES,
+    config_from_mapping, config_to_mapping, load_config,
+)
 from .corefinder import load_corefinder
 from .forward import observer_axes, prepare_forward_camera, prepare_forward_illumination, render_forward, view_product_prefix
 from .illumination_forward import ILLUMINATION_FIELDS
@@ -26,7 +29,7 @@ _INPUT_FIELDS = (
 )
 _LINE_INPUT_SUFFIXES = (
     "temperature_k", "abundance_per_h2", "micro_sigma_m_s", "escape_length_m",
-    "populations_m3", "boundary_iquv",
+    "populations_m3", "boundary_iquv", "excitation_mean_intensity",
 )
 _INTENSITY_UNIT = "W m^-2 Hz^-1 sr^-1"
 _PRODUCTS = {
@@ -69,7 +72,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
     if inputs.format == "corefinder":
         polarizing_dust = standalone_dust and np.any(np.asarray(config.dust.kappa_p_m2_kg) != 0)
         polarizing_dust = polarizing_dust or any(model.dust_kappa_p_m2_kg != 0 for _, model in coupled)
-        polarized_lines = config.zeeman is not None or any(line.mode in ("triplet", "zeeman") for line in config.lines)
+        polarized_lines = config.zeeman is not None or any(line.mode in _POLARIZED_LINE_MODES for line in config.lines)
         return load_corefinder(
             inputs.path,
             density_unit_kg_m3=inputs.density_unit_kg_m3,
@@ -92,7 +95,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
         if array.dtype.kind not in "fiu" or not np.all(np.isfinite(array)):
             raise ValueError(f"NPZ field {name!r} must be finite and real")
         nonnegative = name in ("density", "velocity_variance_m2_s2") or name.endswith(
-            ("_abundance_per_h2", "_micro_sigma_m_s", "_populations_m3"),
+            ("_abundance_per_h2", "_micro_sigma_m_s", "_populations_m3", "_excitation_mean_intensity"),
         )
         nonnegative = nonnegative or (name in source_fields and name != "illumination_source_positions_m")
         if nonnegative and np.any(array < 0):
@@ -172,6 +175,7 @@ def _product_metadata(config, axes):
         scene_products.update({
             "illumination_frequency_hz": (band, "Hz"),
             "illumination_direct_mean_intensity": ((*band, "world_x", "world_y", "world_z"), _INTENSITY_UNIT),
+            "illumination_mean_intensity": ((*band, "world_x", "world_y", "world_z"), _INTENSITY_UNIT),
             "illumination_relative_residual": (band, "1"),
             "illumination_converged": (band, "1"),
         })
@@ -191,7 +195,7 @@ def _product_metadata(config, axes):
         observed["zeeman_receiver_iquv"] = (("receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT)
     for line in config.lines:
         prefix = f"line_{line.name}_"
-        transition = () if line.mode == "zeeman" else ("transition",)
+        transition = () if line.mode in _ANOMALOUS_LINE_MODES else ("transition",)
         frequency = (*transition, "channel")
         iquv = ((*frequency, "x", "y", "stokes"), _INTENSITY_UNIT)
         camera_products.update({
@@ -213,7 +217,7 @@ def _product_metadata(config, axes):
             observed[prefix + "receiver_iquv"] = (
                 (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
             )
-        if line.mode == "escape_probability":
+        if line.mode in _LOCAL_LINE_MODES:
             xyz = ("world_x", "world_y", "world_z")
             scene_products.update({
                 prefix + "population_fraction": ((*xyz, "level"), "1"),
@@ -221,6 +225,11 @@ def _product_metadata(config, axes):
                 prefix + "excitation_iterations": (xyz, "1"),
                 prefix + "excitation_relative_balance_error": (xyz, "1"),
             })
+            if line.mode in _ANOMALOUS_LINE_MODES or line.excitation_radiation != "blackbody":
+                scene_products.update({
+                    prefix + "excitation_transition_ids": (("excitation_transition",), "1"),
+                    prefix + "excitation_rest_frequency_hz": (("excitation_transition",), "Hz"),
+                })
     metadata = {name: {"axes": dims, "unit": unit} for name, (dims, unit) in scene_products.items()}
     camera_products.update(observed)
     for axis in axes:
@@ -366,7 +375,7 @@ def main(argv=None):
             if failed:
                 raise ValueError(f"illumination scattering failed in {failed} bands")
         for line in config.lines:
-            if line.mode == "escape_probability":
+            if line.mode in _LOCAL_LINE_MODES:
                 failed = np.count_nonzero(~np.asarray(products[f"line_{line.name}_excitation_converged"]))
                 if failed:
                     raise ValueError(f"lines.{line.name} excitation failed in {failed} cells")

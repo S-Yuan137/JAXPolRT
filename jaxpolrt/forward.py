@@ -14,7 +14,7 @@ from jax.typing import ArrayLike
 import numpy as np
 
 from .cartesian_rays import _grid
-from .config import _OBSERVER_AXES, _opposite_axis
+from .config import _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
 from .coupled import render_lte_contrast
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust, render_thermal_dust_contrast
 from .illumination_forward import _prepare_illumination, _render_illumination
@@ -575,6 +575,7 @@ def render_forward(
     static = config
     config = _bind_parameters(config, parameters)
     illumination_products, illuminated_views = {}, ()
+    pumping = None
     if static.illumination is not None:
         if (illumination is None or illumination.model != static.illumination or illumination.shape != shape
                 or illumination.observation != static.observation):
@@ -589,7 +590,12 @@ def render_forward(
             np.atleast_2d(positions), illumination.positions,
         ):
             raise ValueError("rebuild illumination geometry after changing source positions")
-        illumination_products, illuminated_views = _render_illumination(config.illumination, fields, density, illumination)
+        include_mean = any(line.excitation_radiation == "illumination" for line in config.lines)
+        illumination_products, illuminated_views = _render_illumination(
+            config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
+        )
+        if include_mean:
+            pumping = static.illumination.frequencies_hz, illumination_products["illumination_mean_intensity"]
     elif illumination is not None:
         raise ValueError("prepared illumination requires a configured illumination model")
 
@@ -612,7 +618,7 @@ def render_forward(
     if not isinstance(polarized_opacity, tuple):
         polarized_opacity = (polarized_opacity,)
     needs_field = static.zeeman is not None or any(
-        line.mode in ("triplet", "zeeman") or line.dust_kappa_p_m2_kg != 0 for line in static.lines
+        line.mode in _POLARIZED_LINE_MODES or line.dust_kappa_p_m2_kg != 0 for line in static.lines
     )
     if parameters is not None and dust is not None and "magnetic_field" in fields:
         # Keep the prescribed orientation when differentiating an opacity
@@ -636,10 +642,10 @@ def render_forward(
         temperature = _scalar_field(fields, f"{name}_temperature_k", gas_temperature, shape, dtype)
         micro = _scalar_field(fields, f"{name}_micro_sigma_m_s", line.micro_sigma_m_s, shape, dtype)
         abundance = (
-            None if line.mode == "populations"
+            None if line.mode in _PRESCRIBED_POPULATION_MODES
             else _scalar_field(fields, f"{name}_abundance_per_h2", line.abundance_per_h2, shape, dtype)
         )
-        state = prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype)
+        state = prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping)
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
 

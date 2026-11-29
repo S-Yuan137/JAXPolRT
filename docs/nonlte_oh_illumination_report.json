@@ -1,0 +1,73 @@
+{
+  "jax_version": "0.12.1",
+  "catalog_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "gas_catalog_sha256": "39791e80be6c061cf888c9920710193cfa582519f3df77657f4218f7a5346b23",
+  "zeeman_catalog_sha256": "1be5c2c84feee9ee539d24a685561434c386832aa2735597df1453dcdf1d8d8e",
+  "cells": 2,
+  "levels": 8,
+  "retained_transition_ids": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "continuum_frequencies_hz": [
+    2520000000000.0,
+    1500000000.0,
+    5900000000.0,
+    2490000000000.0,
+    6200000000.0,
+    1800000000.0
+  ],
+  "hydrogen_density_m3": [
+    8000000000.0,
+    20000000000.0
+  ],
+  "kinetic_temperature_k": [
+    16.0,
+    21.0
+  ],
+  "dust_temperature_k": [
+    12.0,
+    14.0
+  ],
+  "oh_abundance_per_h2": 1e-07,
+  "escape_length_m": 800000000000000.0,
+  "all_excitation_converged": true,
+  "excitation_relative_residual_by_cell": [
+    1.6595945113110623e-12,
+    1.8132304792411971e-12
+  ],
+  "line_center_optical_depth_1667_by_cell": [
+    0.04265514668608694,
+    0.14144776856234711
+  ],
+  "max_retained_transition_optical_depth": 13.077534366950992,
+  "stokes_peak_iquv_si": [
+    3.4871128408297696e-21,
+    2.2444735646060323e-25,
+    3.531409788951098e-25,
+    5.400054164955146e-23
+  ],
+  "continuum_mean_intensity_max_relative_error": 1.1171293267893503e-15,
+  "population_max_absolute_error": 5.551115123125783e-16,
+  "population_max_relative_error": 3.6268375305981634e-12,
+  "population_jvp_peak_relative_error": 8.589097316207359e-12,
+  "population_projected_vjp_relative_error": 7.225447646634347e-13,
+  "stokes_peak_relative_errors_iquv": [
+    6.472257298796628e-16,
+    2.9255136165744635e-14,
+    2.932101571505525e-14,
+    3.700593244724403e-15
+  ]
+}

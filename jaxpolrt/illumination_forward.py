@@ -140,7 +140,7 @@ def _diffuse_camera(view, absorption, scattering, thermal, moments, incident, ba
     return tuple(value.reshape(-1, 4)[:count].reshape(nx, ny, 4) for value in (absolute, contrast))
 
 
-def _render_illumination(model, fields, density, prepared):
+def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
 
@@ -201,6 +201,9 @@ def _render_illumination(model, fields, density, prepared):
             alpha, sigma, thermal, directions, weights, paths,
             incident_intensity=incoming, direct_moments=direct_moments,
         )
+        # The trace of the angular coherency is the scalar angle-averaged
+        # Stokes I, including the direct radiation already in the moments.
+        mean_intensity = solution.moments[..., :3].sum(axis=-1) if include_mean_intensity else None
         views = []
         for view in prepared.views:
             incident = None if faces is None or not view.boundary_active else sample_boundary_intensity(faces, view.boundary)
@@ -218,13 +221,17 @@ def _render_illumination(model, fields, density, prepared):
                 "illumination_boundary_iquv": background,
                 "illumination_contrast_iquv": contrast + direct,
             })
-        return direct_mean, solution.relative_residual, solution.converged, tuple(views)
+        return direct_mean, mean_intensity, solution.relative_residual, solution.converged, tuple(views)
 
-    mean, residual, converged, views = lax.map(checkpoint(band), (frequency, absorption, scattering, luminosity, boundary))
+    direct_mean, mean, residual, converged, views = lax.map(
+        checkpoint(band), (frequency, absorption, scattering, luminosity, boundary),
+    )
     scene = {
         "illumination_frequency_hz": frequency,
-        "illumination_direct_mean_intensity": mean,
+        "illumination_direct_mean_intensity": direct_mean,
         "illumination_relative_residual": residual,
         "illumination_converged": converged,
     }
+    if include_mean_intensity:
+        scene["illumination_mean_intensity"] = mean
     return scene, views

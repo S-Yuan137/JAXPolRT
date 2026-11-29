@@ -88,9 +88,11 @@ python benchmarks/anomalous_cn.py --gas /path/to/POLARIS/input/gas/cn.dat \
 
 The CN example uses the catalog's 113.488142 and 113.490985 GHz transitions. It checks a finite-depth two-component velocity blend in oblique fields and independently integrates 16 rays drawn from the CATS fixture. The model assumes isotropic magnetic sublevel populations and LTE. [Spectrum and comparison plots](docs/anomalous_cn_diagnostics.png) · [Numerical report and scope](docs/milestones.md#anomalous-cn-zeeman-transfer)
 
+For non-LTE polarized lines, choose `zeeman_populations` or `zeeman_escape_probability` in a named TOML line group. The latter can use the propagated continuum in the local rate balance. `zeeman_population_pattern_coefficients(...)` exposes the independent spontaneous emissivity and propagation matrix to JAX callers. [OH and CN TOML examples](docs/forward.md#non-lte-polarized-spectra)
+
 ## Non-LTE CO excitation and imaging
 
-`downward_collision_rates(...)` interpolates tabulated de-excitation rates for one collision partner. `solve_escape_probability(...)` solves local multilevel statistical equilibrium with collisions, an isotropic blackbody bath and trapping over a supplied velocity-coherent length. It returns level fractions and a convergence flag for each cell. The solver differentiates the converged equations implicitly. Its radiation closure is local.
+`downward_collision_rates(...)` interpolates tabulated de-excitation rates for one collision partner. `solve_escape_probability(...)` solves local multilevel statistical equilibrium with collisions and trapping over a supplied velocity-coherent length. It accepts a blackbody bath or transition-resolved photon occupations. It returns level fractions and a convergence flag for each cell and differentiates the converged equations implicitly.
 
 `population_line_coefficients(...)` computes the frequency-integrated scalar absorption and spontaneous emissivity from either solved or externally supplied level populations in m⁻³. `render_gaussian_spectrum(...)` propagates these coefficients with Doppler shifts and a boundary intensity. Provide channels and line centers as Hz offsets from the same reference frequency to retain narrow profile structure. It batches the frequency axis and recomputes each block in the reverse pass.
 

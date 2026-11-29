@@ -34,6 +34,17 @@ def _checked_linear_solution(matvec, solution, rhs, tolerance):
     return solution * _convergence_multiplier(valid, solution.dtype)
 
 
+def _blackbody_occupation(line_temperature, bath):
+    """Photon occupation from broadcast-compatible hν/k and bath temperatures."""
+    # At hν/kT > 1000 the occupation is below the FP64 range. Mask those
+    # temperatures before dividing, including an exactly zero background.
+    populated = (bath > 0) & (bath >= line_temperature / 1000)
+    safe_bath = jnp.where(populated, bath, 1)
+    x = jnp.where(populated, line_temperature / safe_bath, 1)
+    # Negative exponents preserve the occupation derivative in the Wien tail.
+    return jnp.where(populated, jnp.exp(-x) / -jnp.expm1(-x), 0)
+
+
 def downward_collision_rates(
     temperature_k: ArrayLike,
     collider_density_m3: ArrayLike,
@@ -85,6 +96,7 @@ def solve_escape_probability(
     temperature_k: ArrayLike,
     background_temperature_k: ArrayLike = 2.725,
     *,
+    background_occupation: ArrayLike | None = None,
     tolerance: float = 2e-6,
     max_iterations: int = 100,
     linear_tolerance: float | None = None,
@@ -98,11 +110,16 @@ def solve_escape_probability(
     The other cell quantities broadcast over the leading axes.
 
     Uses beta = (1 - exp(-tau)) / tau at line-center optical depth through
-    the supplied escape length, and an isotropic Planck background. The
+    the supplied escape length, and an isotropic Planck background by
+    default. To prescribe angle-averaged photon occupations in the same
+    radiative-transition order, pass background_occupation. It replaces
+    the Planck background and broadcasts to (..., n_transitions). Both
+    upward and downward radiative rates are weighted by beta. The
     length represents a local velocity-coherent column. It is independent
     of the observer's ray path. The approximation omits intercell radiative
     coupling, overlap and maser feedback. Inverted or unconverged cells
     return NaN fractions and optical depths, with the diagnostics retained.
+    A negative or nonfinite prescribed occupation also invalidates its cell.
 
     Tolerance controls the relative fractional population change. The
     returned relative_balance_error compares the rate imbalance to the
@@ -126,22 +143,31 @@ def solve_escape_probability(
     n_levels = energies.size
     if down.shape[-2:] != (n_levels, n_levels):
         raise ValueError("collision_down_s must end in (n_levels, n_levels)")
-    cells = tuple(
-        jnp.asarray(value)
-        for value in (
-            molecule_density_m3, escape_length_m, sigma_velocity_m_s,
-            temperature_k, background_temperature_k,
-        )
+    cells = tuple(jnp.asarray(value) for value in (
+        molecule_density_m3, escape_length_m, sigma_velocity_m_s, temperature_k,
+    ))
+    if background_occupation is None:
+        radiation = jnp.asarray(background_temperature_k)
+        radiation_shape, transition_shape = radiation.shape, ()
+    else:
+        radiation = jnp.atleast_1d(jnp.asarray(background_occupation))
+        if not (jnp.issubdtype(radiation.dtype, jnp.floating) or jnp.issubdtype(radiation.dtype, jnp.integer)):
+            raise ValueError("background_occupation must be real-valued")
+        if radiation.shape[-1] not in (1, upper.size):
+            raise ValueError("background_occupation must be scalar or end in the radiative-transition axis")
+        radiation_shape, transition_shape = radiation.shape[:-1], (upper.size,)
+    dtype = jnp.promote_types(
+        jnp.result_type(energies, weights, frequency, einstein_a, down, *cells, radiation, 0.0), jnp.float32,
     )
-    dtype = jnp.promote_types(jnp.result_type(energies, weights, frequency, einstein_a, down, *cells, 0.0), jnp.float32)
     if linear_tolerance is None:
         linear_tolerance = max(tolerance, 50 * jnp.finfo(dtype).eps)
-    shape = jnp.broadcast_shapes(down.shape[:-2], *(value.shape for value in cells))
+    shape = jnp.broadcast_shapes(down.shape[:-2], radiation_shape, *(value.shape for value in cells))
     count = prod(shape)
     down = jnp.broadcast_to(down.astype(dtype), (*shape, n_levels, n_levels)).reshape(count, n_levels, n_levels)
-    density, length, sigma, temperature, background = (
+    density, length, sigma, temperature = (
         jnp.broadcast_to(value.astype(dtype), shape).reshape(count) for value in cells
     )
+    background = jnp.broadcast_to(radiation.astype(dtype), (*shape, *transition_shape)).reshape(count, *transition_shape)
     energies, weights, frequency, einstein_a = (
         value.astype(dtype) for value in (energies, weights, frequency, einstein_a)
     )
@@ -152,15 +178,14 @@ def solve_escape_probability(
     line_temperature = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * frequency
     opacity_per_column = einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi * jnp.sqrt(2 * jnp.pi))
 
-    def solve_cell(collision, n_molecule, escape_length, width, kinetic, bath):
+    def solve_cell(collision, n_molecule, escape_length, width, kinetic, local_background):
         collision = collision + collision.T * ratio_matrix * jnp.exp(-energy_step / kinetic)
-        # At hν/kT > 1000 the occupation is below the FP64 range. Mask those
-        # temperatures before dividing, including an exactly zero background.
-        populated_bath = (bath > 0) & (bath >= line_temperature / 1000)
-        safe_bath = jnp.where(populated_bath, bath, 1)
-        x = jnp.where(populated_bath, line_temperature / safe_bath, 1)
-        # Negative exponents preserve the occupation derivative in the Wien tail.
-        photon = jnp.where(populated_bath, jnp.exp(-x) / -jnp.expm1(-x), 0)
+        if background_occupation is None:
+            photon = _blackbody_occupation(line_temperature, local_background)
+            valid_occupation = True
+        else:
+            photon = local_background
+            valid_occupation = jnp.all(jnp.isfinite(photon) & (photon >= 0))
         spontaneous = einstein_a * (1 + photon)
         stimulated = einstein_a * ratio * photon
         depth_factor = opacity_per_column * (n_molecule * escape_length / width)
@@ -228,6 +253,7 @@ def solve_escape_probability(
         turnover = incoming + outgoing
         floor = jnp.finfo(dtype).eps * jnp.max(turnover) + jnp.finfo(dtype).tiny
         balance = jnp.max(jnp.abs(incoming - outgoing) / jnp.maximum(turnover, floor))
+        balance = jnp.where(valid_occupation, balance, jnp.inf)
         balance_tolerance = jnp.maximum(5 * tolerance, 50 * jnp.finfo(dtype).eps)
         converged = (
             (update_error <= tolerance) & (balance <= balance_tolerance)

@@ -1,6 +1,6 @@
 """Differentiable polarized radiative transfer in JAX."""
 
-from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients
+from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
 from .catalogs import load_anomalous_catalog, load_lamda_catalog
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
@@ -126,5 +126,6 @@ __all__ = [
     "weak_zeeman_emissivity",
     "weak_zeeman_fit",
     "zeeman_pattern_coefficients",
+    "zeeman_population_pattern_coefficients",
     "zeeman_triplet_coefficients",
 ]

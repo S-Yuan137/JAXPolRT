@@ -1,4 +1,4 @@
-"""Finite-depth LTE Stokes transfer for overlapping anomalous Zeeman lines."""
+"""Stokes coefficients and finite-depth transfer for anomalous Zeeman lines."""
 
 from jax import Array
 import jax.numpy as jnp
@@ -56,6 +56,24 @@ def _project_profile(z, field, shifts, weights, width):
     ), axis=-1)
 
 
+def _pattern_profiles(frequency, line_frequency, sigma, field, shifts, weights, damping, relative, *amplitudes):
+    if field.shape[-1:] != (3,):
+        raise ValueError("magnetic_field must end in (Bx, By, Bz)")
+    if shifts.ndim != 3 or shifts.shape[1] != 3 or min(shifts.shape) == 0 or shifts.shape != weights.shape:
+        raise ValueError("component shifts and weights must have shape (n_lines, 3, n_components)")
+    n_lines = shifts.shape[0]
+    if any(value.ndim and value.shape[-1] not in (1, n_lines)
+           for value in (line_frequency, sigma, damping, *amplitudes)):
+        raise ValueError("line-dependent inputs must be scalar or end in the line axis")
+
+    dtype = sigma.dtype
+    width = jnp.sqrt(jnp.asarray(2, dtype=dtype)) * sigma
+    detuning = line_frequency if relative else frequency[..., None] - line_frequency
+    z = (detuning + 1j * damping) / width
+    frequency_profile = _project_profile(z, field, shifts, weights, width)
+    return frequency_profile, jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=dtype)) * sigma
+
+
 def _lte_pattern_terms(
     frequency_hz, center_hz, sigma_hz, integrated_extinction, magnetic_field,
     component_shifts_hz_t, component_weights, temperature_k, damping_hz, detuning_hz,
@@ -69,20 +87,10 @@ def _lte_pattern_terms(
     frequency, line_frequency, sigma, extinction, field, shifts, weights, temperature, damping = (
         value.astype(dtype) for value in values
     )
-    if field.shape[-1:] != (3,):
-        raise ValueError("magnetic_field must end in (Bx, By, Bz)")
-    if shifts.ndim != 3 or shifts.shape[1] != 3 or min(shifts.shape) == 0 or shifts.shape != weights.shape:
-        raise ValueError("component shifts and weights must have shape (n_lines, 3, n_components)")
-    n_lines = shifts.shape[0]
-    if any(value.ndim and value.shape[-1] not in (1, n_lines)
-           for value in (line_frequency, sigma, extinction, damping)):
-        raise ValueError("line-dependent inputs must be scalar or end in the line axis")
-
-    width = jnp.sqrt(jnp.asarray(2, dtype=dtype)) * sigma
-    detuning = frequency[..., None] - line_frequency if detuning_hz is None else line_frequency
-    z = (detuning + 1j * damping) / width
-    frequency_profile = _project_profile(z, field, shifts, weights, width)
-    gain = extinction / (jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=dtype)) * sigma)
+    frequency_profile, normalization = _pattern_profiles(
+        frequency, line_frequency, sigma, field, shifts, weights, damping, detuning_hz is not None, extinction,
+    )
+    gain = extinction / normalization
     coefficients = jnp.sum(frequency_profile * gain[..., None], axis=-2)
     eta = coefficients.real
     rho = coefficients[..., 1:].imag
@@ -135,6 +143,58 @@ def zeeman_pattern_coefficients(
     emissivity = source[..., None] * eta
     matrix = propagation_matrix(eta, rho)
     return jnp.broadcast_to(matrix, (*emissivity.shape[:-1], 4, 4)), emissivity
+
+
+def zeeman_population_pattern_coefficients(
+    frequency_hz: ArrayLike,
+    center_hz: ArrayLike | None,
+    sigma_hz: ArrayLike,
+    integrated_extinction: ArrayLike,
+    integrated_emissivity: ArrayLike,
+    magnetic_field: ArrayLike,
+    component_shifts_hz_t: ArrayLike,
+    component_weights: ArrayLike,
+    *,
+    damping_hz: ArrayLike = 0.0,
+    dispersion: bool = True,
+    detuning_hz: ArrayLike | None = None,
+) -> tuple[Array, Array]:
+    """Return Stokes propagation matrix and spontaneous emissivity from populations.
+
+    Each transition supplies the integrated extinction in Hz m^-1 (including
+    stimulated emission) and integrated spontaneous emissivity in W m^-3 sr^-1,
+    for example from ``population_line_coefficients``. These arrays are scalar
+    or end in the line axis. The component patterns, sample axes, relative
+    detuning and Stokes conventions match ``zeeman_pattern_coefficients``.
+
+    Magnetic sublevels within each parent level have statistical populations
+    and no coherences. Both emission and extinction therefore share the real
+    projected dipole profile. Only the extinction amplitude weights the
+    imaginary dispersive profile. The coefficients of overlapping transitions
+    are summed in each cell. The output emissivity per Hz is well defined even
+    when the stimulated emission cancels absorption exactly. Signed extinction
+    gives coefficients for linear transfer with prescribed populations.
+    """
+    line_frequency = _line_frequency_input(center_hz, detuning_hz)
+    values = tuple(jnp.asarray(value) for value in (
+        frequency_hz, line_frequency, sigma_hz, integrated_extinction, integrated_emissivity,
+        magnetic_field, component_shifts_hz_t, component_weights, damping_hz,
+    ))
+    dtype = jnp.promote_types(jnp.result_type(*values, 0.0), jnp.float32)
+    frequency, line_frequency, sigma, extinction, emission, field, shifts, weights, damping = (
+        value.astype(dtype) for value in values
+    )
+    profile, normalization = _pattern_profiles(
+        frequency, line_frequency, sigma, field, shifts, weights, damping, detuning_hz is not None,
+        extinction, emission,
+    )
+    coefficients = jnp.sum(profile * (extinction / normalization)[..., None], axis=-2)
+    eta = coefficients.real
+    rho = coefficients[..., 1:].imag if dispersion else jnp.zeros_like(eta[..., 1:])
+    emissivity = jnp.sum(profile.real * (emission / normalization)[..., None], axis=-2)
+    matrix = propagation_matrix(eta, rho)
+    shape = jnp.broadcast_shapes(frequency.shape, matrix.shape[:-2], emissivity.shape[:-1])
+    return jnp.broadcast_to(matrix, (*shape, 4, 4)), jnp.broadcast_to(emissivity, (*shape, 4))
 
 
 def render_zeeman_pattern(

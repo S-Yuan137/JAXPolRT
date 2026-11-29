@@ -16,7 +16,7 @@ The forward interface accepts a continuous parameter PyTree with opacities, alig
 
 The test compares the PyTree path with the existing configuration path and checks a physical directional derivative and its adjoint. It includes the full forward and instrument calculation. Additive perturbations of individual cells, zero field and vacuum are also audited. A vacuum perturbation that creates material is distinct from holding an empty cell fixed during a multiplicative density change. [Stress driver](../benchmarks/scientific_stress.py)
 
-For named local excitation, an empty cell's emissivity derivative uses the zero-density fractional-population limit. Radiative balance fixes populations within a radiatively connected group. Leading-order collisional exchange fixes relative populations of disconnected radiative groups. If that limiting problem is still indeterminate, the result is invalidated. Displayed vacuum fractions remain zero, while coefficients use the limiting fractions before multiplication by number density.
+For named local excitation, an empty cell's emissivity derivative uses the zero-density fractional-population limit. Radiative balance fixes populations within a radiatively connected group when that group's rate matrix has a unique stationary population. Leading-order collisional exchange fixes relative populations of disconnected radiative groups. An exactly dark vacuum can have several terminal states within a single connected group. The current limit solver flags this case as unconverged when the radiative balance is singular. Displayed vacuum fractions remain zero, while valid coefficients use the limiting fractions before multiplication by number density.
 
 ## Independent opacity normalization
 
@@ -48,8 +48,8 @@ An investigated transport sweep that generates and consumes geometry by directio
 | --- | --- | --- |
 | Dust emission and dichroic absorption | Ordered finite-depth IQUV, including line-window coupling | Grain optical properties and alignment are prescribed |
 | Dust equilibrium | Non-gray absorption and thermal re-emission on a Cartesian grid with direction-dependent open-boundary illumination | No scattering in the heating solve, stochastic heating or self-consistent alignment |
-| Normal and anomalous Zeeman | LTE isotropic magnetic sublevels, overlapping anomalous components and optional dispersion | No magnetic-sublevel statistical-equilibrium solve |
-| Local molecular excitation | Finite local escape-probability closure with collisional and blackbody rates | No intercell radiation exchange |
+| Normal and anomalous Zeeman | LTE and non-LTE parent-level populations, statistical magnetic-sublevel populations, overlapping anomalous components and optional dispersion | Magnetic-sublevel alignment, coherences and maser saturation remain outside the model |
+| Local molecular excitation | Finite local escape-probability closure with collisions and a blackbody, prescribed mean intensity or propagated continuum | Molecular line radiation exchange between cells is covered by the separate non-local slab solver |
 | Non-local molecular excitation | Plane-parallel, stratified scalar multilevel CO with two-sided line radiation | No general 3D non-local solver, dust in excitation, line overlap or maser saturation |
 | Rayleigh scattering | Self-consistent polarized slab and Cartesian moments, with unpolarized directional boundaries and attenuated direct point sources in Cartesian geometry | Scalar extinction, prescribed dust properties and Rayleigh phase function |
 | Oblique observation | Exact voxel ray segments and conservative finite-pixel column integrals | Material derivatives at fixed geometry, subpixel Stokes requires quadrature convergence |

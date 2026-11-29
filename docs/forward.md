@@ -61,8 +61,10 @@ Each named model supplies `catalog` as a file path and `transitions` as a list o
 | `escape_probability` | LAMDA gas data and local finite-column excitation. Supply the abundance, `escape_length_m` and `collider_fractions`, a table that maps LAMDA partner IDs to number fractions relative to H₂. An input such as `{ "2" = 0.95, "3" = 0.05 }` selects para- and ortho-H₂ in the example CO catalog. Population convergence is reported per cell. |
 | `triplet` | POLARIS gas and `zeeman_catalog` splitting data for Gaussian triplets with equal upper and lower Landé factors, such as the OH main lines. Each transition has its own spectral window. |
 | `zeeman` | POLARIS gas and `zeeman_catalog` splitting data. Combine the selected LTE transitions in one window with the first selected rest frequency as its origin. The default includes magneto-optical dispersion and natural Lorentz damping. Use `dispersion = false` or `damping = "none"` to control these terms. |
+| `zeeman_populations` | Use supplied level number densities with the overlapping polarized transfer of `zeeman`. Both gas and Zeeman catalogs are required. |
+| `zeeman_escape_probability` | Solve local finite-column excitation using the gas catalog's collision rates, then use those populations for overlapping polarized transfer. Supply the same excitation settings as for `escape_probability` and a Zeeman catalog. |
 
-For scalar LAMDA models, use `levels` to retain a subset of the lowest catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. Each line group has its own propagation calculation, with optional thermal dust at the line frequency. Overlapping transitions within a `zeeman` group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
+For scalar LAMDA models and `zeeman_escape_probability`, use `levels` to retain the first catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. Each line group has its own propagation calculation, with optional thermal dust at the line frequency. Overlapping transitions within an anomalous Zeeman group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
 
 This command inspects the example with only OH enabled. The named `--set` overrides accept the same TOML literals as the rest of the workflow. Omit `--print-config` to render once the input and catalog paths point to your files.
 
@@ -76,6 +78,97 @@ jaxpolrt forward --config examples/multiline_forward.toml \
 ```
 
 Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
+
+### Non-LTE polarized spectra
+
+Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.
+
+```toml
+[input]
+format = "npz"
+path = "cloud_cn.npz"
+cell_size_m = 1e14
+
+[lines.cn]
+mode = "zeeman_populations"
+catalog = "catalogs/cn.dat"
+zeeman_catalog = "catalogs/cn_zeeman.dat"
+transitions = [14, 15]
+temperature_k = 10.0
+micro_sigma_m_s = 180.0
+line_velocity_min_m_s = -10000.0
+line_velocity_max_m_s = 10000.0
+line_channels = 257
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/cn_nonlte.npz"
+```
+
+Run with `jaxpolrt forward --config cn_nonlte.toml`.
+
+This `oh_nonlte.toml` solves local OH excitation with illumination. It retains the four ground-state levels in the collision-enabled `oh@hfs.dat` gas catalog and observes transition 3. Supply `density`, `velocity` and `magnetic_field` in `cloud_oh.npz`. The example selects para-H₂ and ortho-H₂ with catalog IDs 2 and 3. Choose the escape length for the local velocity-coherent gas, in metres. The example boundary file supplies a radio continuum on the configured bands. A source model or other illumination input can also supply the continuum. [Illumination file formats](#illumination-from-toml-and-model-files)
+
+```toml
+[input]
+format = "npz"
+path = "cloud_oh.npz"
+cell_size_m = 1e14
+
+[lines.oh]
+mode = "zeeman_escape_probability"
+catalog = "catalogs/oh@hfs.dat"
+zeeman_catalog = "catalogs/oh@hfs_zeeman.dat"
+transitions = [3]
+levels = 4
+abundance_per_h2 = 1e-7
+temperature_k = 10.0
+micro_sigma_m_s = 80.0
+escape_length_m = 1e14
+collider_fractions = { "2" = 0.75, "3" = 0.25 }
+excitation_radiation = "illumination"
+background_temperature_k = 2.725
+line_velocity_min_m_s = -500.0
+line_velocity_max_m_s = 500.0
+line_channels = 257
+
+[illumination]
+frequencies_hz = [1.612231e9, 1.665402e9, 1.667359e9, 1.720530e9]
+boundary = "models/radio_continuum.npz"
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/oh_nonlte.npz"
+```
+
+The gas catalog supplies the statistical weights, upper and lower levels, Einstein A values and, for local excitation, the collision tables in the retained level ordering. Use a gas catalog with the same level and transition IDs as its Zeeman catalog. The pinned OH file includes collisional data. The pinned CN file is spectroscopy-only and supports the prescribed-population example above.
+
+| `excitation_radiation` | Continuum field in the local rate balance |
+| --- | --- |
+| `blackbody` | Default. Use the Planck occupation at `background_temperature_k` at each retained radiative transition. |
+| `prescribed` | Read `<name>_excitation_mean_intensity` from the scene NPZ or Python arrays in W m⁻² Hz⁻¹ sr⁻¹, with shape `(..., ntransition)`. Entries follow all retained radiative rows in the gas catalog's order. A scalar or trailing singleton gives the same intensity at all of those frequencies. |
+| `illumination` | Use the total scalar `illumination_mean_intensity`, including direct, scattered, thermal and boundary contributions. Interpolate the continuum at the rest frequencies of all retained radiative transitions. Configure bands spanning those frequencies and resolve their continuum variation. For four-level OH, the supplied bands cover all four ground-state transitions. Retaining higher OH levels can also require far-infrared bands. |
+
+Each choice supplies the incident field for the local scalar population balance, including its finite-column escape factor. The rate model treats magnetic sublevels within an energy level as statistically populated. Given those level densities, the camera evaluates spontaneous emissivity, net extinction including stimulated emission, and dispersion separately. It propagates the resulting affine Stokes equation through each ordered cell. Emissivity can remain finite at zero net extinction. The current excitation closure covers a local column, with three-dimensional exchange of molecular line radiation scheduled for M20. [Forward roadmap](milestones.md#forward-roadmap)
+
+The camera boundary is independent of the selected rate-balance field. Use `background_temperature_k` for a camera blackbody or `<name>_boundary_iquv` in the scene NPZ for prescribed incident Stokes. Supply these arrays in the camera basis. An overlapping group accepts an IQUV vector or `(nchannel, 4)` array. Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
+
+```sh
+jaxpolrt forward --config oh_nonlte.toml --print-config
+jaxpolrt forward --config oh_nonlte.toml \
+  --set 'lines.oh.excitation_radiation="prescribed"' \
+  --set 'illumination=false' \
+  --set 'input.path="cloud_oh_with_mean_intensity.npz"' \
+  --set 'run.output="products/oh_nonlte_prescribed.npz"'
+```
+
+For the first command, omit `--print-config` to render with the configured illumination. The second command expects `oh_excitation_mean_intensity` in the replacement NPZ. Catalogs, illumination files, inputs and outputs use paths relative to the TOML file. The same fields and model settings apply to `run_forward` in Python.
 
 ### Line and dust transfer at the same frequencies
 
@@ -213,7 +306,7 @@ jaxpolrt forward --config forward.toml \
 
 For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
 
-The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
+The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
 
 ## Native array inputs
 
@@ -246,7 +339,7 @@ File inputs and direct Python inputs use the same physical names once loaded. Na
 | `temperature_k`, `dust_temperature_k`, `gas_temperature_k` | Scalar or broadcastable to density | K. The model-specific field takes precedence over the shared field, then the scalar model configuration provides the fallback. |
 | `dust_alignment` | Scalar or broadcastable to density | Optional grain alignment in $[0,1]$. |
 
-For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `co_populations_m3` with shape `(..., nlevel)` in `populations` mode. The leading dimensions broadcast to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over that model's transition and channel axes. It overrides the radiometric boundary. The local escape solver still uses the configured isotropic blackbody for excitation.
+For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `<name>_populations_m3` with shape `(..., nlevel)` in `populations` or `zeeman_populations` mode, with leading dimensions broadcastable to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over the model's spectral axes. The rate balance uses the field selected by `excitation_radiation`. [Non-LTE configuration](#non-lte-polarized-spectra)
 
 Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
 
@@ -354,7 +447,7 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
 
 The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. For axis-aligned cameras, `los_axis` points into the cloud and `observer_side` points toward the observer. For an oblique camera, `los_direction` is a normalized world vector and the rows of `camera_axes_in_world` give the numeric photon basis. `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
 
-Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Direct contrast appears as `line_<name>_contrast_iquv`. Independent windows add a leading transition axis to the cube, contrast, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Vacuum cells have zero fractions, iterations and balance error, and are marked converged because they require no physical population solution. Check the convergence mask before interpreting that model's spectra.
+Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Direct contrast appears as `line_<name>_contrast_iquv`. Independent windows add a leading transition axis to the cube, contrast, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Converged vacuum cells report zero fractions, iterations and balance error. Check the convergence mask before interpreting that model's spectra.
 
 When there are several views, a key such as `view_pz__line_oh_iquv` denotes the `+z` depth direction and `view_mx__line_oh_iquv` denotes `-x`. A single view uses unprefixed keys. World-grid excitation is shared by the views and always has unprefixed keys. The `views` and `catalogs` metadata record the camera bases, model file paths and catalog checksums. Enabled observation products use `_beam_iquv` and `_receiver_iquv` suffixes. The receiver velocity edges are recorded as `receiver_velocity_edges_receding_m_s` with the same view prefix as the corresponding cube.
 
