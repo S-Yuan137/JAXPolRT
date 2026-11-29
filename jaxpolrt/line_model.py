@@ -10,8 +10,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
+from .cartesian_rays import RayPaths
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
-from .config import _ANOMALOUS_LINE_MODES, _LOCAL_LINE_MODES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES
+from .config import (
+    _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
+    _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
+)
 from .coupled import render_line_contrast, render_lte_contrast
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import _blackbody_occupation, _convergence_multiplier, downward_collision_rates, solve_escape_probability
@@ -21,6 +25,7 @@ from .molecular import (
     radio_frequency_offset,
     render_gaussian_line,
 )
+from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .stokes import _formal_solve_rays, propagation_matrix
 from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
@@ -89,7 +94,7 @@ def _prepare_catalog(line):
                 selection, catalog, upper, lower, rest, einstein_a, triplet_coefficient_hz_t=coefficient,
             )
         excitation = None
-        if line.mode in _LOCAL_LINE_MODES:
+        if line.mode in _EXCITATION_LINE_MODES:
             excitation = _load_excitation_catalog(line)
             if not set(line.transitions).issubset(excitation.transition_ids):
                 raise ValueError(f"lines.{line.name}: selected Zeeman transition is absent from retained levels")
@@ -190,6 +195,32 @@ def _excitation_occupation(line, catalog, fields, shape, dtype, illumination):
     return ((intensity / (2 * _PLANCK_CONSTANT)) / rest) * (_LIGHT_SPEED / rest)**2
 
 
+def _cloud_collision_rates(catalog, fractions, hydrogen, kinetic, dtype, *, vacuum_limit=False):
+    n_levels = catalog.energies_k.size
+    rates = jnp.zeros((*hydrogen.shape, n_levels, n_levels), dtype=dtype)
+    per_h2 = jnp.zeros_like(rates) if vacuum_limit else None
+    for partner in catalog.partners:
+        if partner.lamda_id not in fractions or not partner.upper.size:
+            continue
+        collider_fraction = fractions[partner.lamda_id]
+        collider_density = collider_fraction * hydrogen
+        coefficients = jnp.asarray(partner.downward_m3_s, dtype=dtype)
+        if partner.temperature_k.size == 1:
+            rates = rates.at[..., partner.upper, partner.lower].add(collider_density[..., None] * coefficients[:, 0])
+            if vacuum_limit:
+                per_h2 = per_h2.at[..., partner.upper, partner.lower].add(collider_fraction * coefficients[:, 0])
+        else:
+            temperatures = jnp.asarray(partner.temperature_k, dtype=dtype)
+            rates += downward_collision_rates(
+                kinetic, collider_density, temperatures, partner.upper, partner.lower, coefficients, n_levels=n_levels,
+            )
+            if vacuum_limit:
+                per_h2 += downward_collision_rates(
+                    kinetic, collider_fraction, temperatures, partner.upper, partner.lower, coefficients, n_levels=n_levels,
+                )
+    return rates, per_h2
+
+
 def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation):
     shape = molecule.shape
     if "velocity_variance_m2_s2" in fields:
@@ -251,31 +282,9 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     def solve_plane(inputs):
         h2, number, kinetic, escape_length, width, photon = inputs
         vacuum = h2 == 0
-        collisions = jnp.zeros((*h2.shape, n_levels, n_levels), dtype=dtype)
-        collision_per_h2 = jnp.zeros_like(collisions)
-        for partner in catalog.partners:
-            if partner.lamda_id not in fractions or not partner.upper.size:
-                continue
-            collider_density = fractions[partner.lamda_id] * h2
-            coefficients = jnp.asarray(partner.downward_m3_s, dtype=dtype)
-            if partner.temperature_k.size == 1:
-                rates = collider_density[..., None] * coefficients[:, 0]
-                collisions = collisions.at[..., partner.upper, partner.lower].add(rates)
-                collision_per_h2 = collision_per_h2.at[..., partner.upper, partner.lower].add(
-                    fractions[partner.lamda_id] * coefficients[:, 0],
-                )
-                continue
-            collisions += downward_collision_rates(
-                kinetic, collider_density,
-                jnp.asarray(partner.temperature_k, dtype=dtype), partner.upper, partner.lower,
-                coefficients, n_levels=n_levels,
-            )
-            if len(components) > 1:
-                collision_per_h2 += downward_collision_rates(
-                    kinetic, fractions[partner.lamda_id],
-                    jnp.asarray(partner.temperature_k, dtype=dtype), partner.upper, partner.lower,
-                    coefficients, n_levels=n_levels,
-                )
+        collisions, collision_per_h2 = _cloud_collision_rates(
+            catalog, fractions, h2, kinetic, dtype, vacuum_limit=len(components) > 1,
+        )
         # Keep the masked ordinary solve nonsingular in vacuum. Its
         # populations are replaced by the exact radiative/collisional
         # zero-density limit below.
@@ -319,7 +328,42 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     return molecule[..., None] * level_fractions, diagnostics
 
 
-def prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None):
+def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry):
+    settings = line.nonlocal_excitation
+    temperature = jnp.broadcast_to(temperature, hydrogen.shape)
+    width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
+    collisions, _ = _cloud_collision_rates(catalog, dict(line.collider_fractions), hydrogen, temperature, dtype)
+    paths = RayPaths(geometry.paths.cell_index, jnp.asarray(geometry.paths.length, dtype=dtype))
+    solution = solve_nonlocal_cartesian(
+        jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
+        catalog.upper, catalog.lower, jnp.asarray(catalog.frequency_hz, dtype=dtype),
+        jnp.asarray(catalog.einstein_a_s, dtype=dtype), collisions, molecule, width, temperature,
+        velocity_m_s=velocity, velocity_variance_m2_s2=variance,
+        channel_velocity_m_s=jnp.linspace(settings.velocity_min_m_s, settings.velocity_max_m_s, settings.channels, dtype=dtype),
+        directions=jnp.asarray(geometry.directions, dtype=dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
+        paths=paths, background_temperature_k=line.background_temperature_k,
+        tolerance=settings.tolerance, max_iterations=settings.max_iterations,
+        linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
+        ray_batch_size=settings.ray_batch_size, minimum_profile_coverage=settings.minimum_profile_coverage,
+    )
+    diagnostics = {
+        "population_fraction": solution.fractions,
+        "excitation_converged": solution.converged,
+        "excitation_iterations": solution.iterations,
+        "excitation_relative_balance_error": solution.relative_balance_error,
+        "excitation_transition_ids": jnp.asarray(catalog.transition_ids),
+        "excitation_rest_frequency_hz": jnp.asarray(catalog.frequency_hz, dtype=dtype),
+        "excitation_mean_photon_occupation": solution.mean_photon_occupation,
+        "excitation_minimum_profile_coverage": solution.minimum_profile_coverage,
+        "excitation_maximum_profile_coverage": solution.maximum_profile_coverage,
+    }
+    return molecule[..., None] * solution.fractions, diagnostics
+
+
+def prepare_cloud_line(
+    line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
+    nonlocal_geometry=None, velocity=None, variance=None,
+):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
         raise ValueError(f"lines.{line.name}: prepared catalog does not match the configured selection")
@@ -348,6 +392,14 @@ def prepare_cloud_line(line, catalog, fields, density, temperature, micro, abund
                 "excitation_transition_ids": jnp.asarray(properties.transition_ids),
                 "excitation_rest_frequency_hz": jnp.asarray(properties.frequency_hz, dtype=dtype),
             })
+    elif line.mode in _NONLOCAL_LINE_MODES:
+        if nonlocal_geometry is None:
+            raise ValueError(f"lines.{line.name}: non-local excitation geometry is required")
+        hydrogen = density / _MASS_PER_H2_KG
+        populations, diagnostics = _nonlocal_populations(
+            line, properties, hydrogen, hydrogen * abundance, temperature, micro, velocity, variance, dtype,
+            nonlocal_geometry,
+        )
     else:
         molecule_density = density * (abundance / _MASS_PER_H2_KG)
         energies = jnp.asarray(properties.energies_k, dtype=dtype)

@@ -18,7 +18,7 @@ from .dust import (
 from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
 from .forward import (
-    observer_axes, observer_projection, prepare_forward_camera, prepare_forward_illumination,
+    observer_axes, observer_projection, prepare_forward_camera, prepare_forward_illumination, prepare_nonlocal_geometry,
     render_forward, view_product_prefix,
 )
 from .illumination import (
@@ -45,6 +45,7 @@ from .molecular import (
     render_gaussian_line,
     render_gaussian_spectrum,
 )
+from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
 from .parameters import forward_parameters
@@ -93,6 +94,7 @@ __all__ = [
     "prepare_forward_camera",
     "prepare_forward_illumination",
     "prepare_line_catalogs",
+    "prepare_nonlocal_geometry",
     "prepare_oblique_camera",
     "prepare_point_source_paths",
     "project_column",
@@ -115,6 +117,7 @@ __all__ = [
     "solve_dust_equilibrium",
     "solve_escape_probability",
     "solve_nonlocal_slab",
+    "solve_nonlocal_cartesian",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",
     "spectral_channel_weights",

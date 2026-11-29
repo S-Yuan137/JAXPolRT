@@ -13,8 +13,8 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 import numpy as np
 
-from .cartesian_rays import _grid
-from .config import _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
+from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
+from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
 from .coupled import render_lte_contrast
 from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust, render_thermal_dust_contrast
 from .illumination_forward import _prepare_illumination, _render_illumination
@@ -28,7 +28,7 @@ from .stokes import propagation_matrix
 from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
 if TYPE_CHECKING:
-    from .config import ForwardConfig, ObliqueConfig
+    from .config import ForwardConfig, NonlocalExcitationConfig, ObliqueConfig
 
 
 _AXES = {"x": (1, 2, 0), "y": (2, 0, 1), "z": (0, 1, 2)}
@@ -40,6 +40,16 @@ class _ForwardCamera:
     camera: ObliqueCamera
     projection: ConservativeProjection | None
     settings: ObliqueConfig
+
+
+@dataclass(frozen=True, eq=False)
+class _NonlocalGeometry:
+    settings: NonlocalExcitationConfig
+    shape: tuple[int, int, int]
+    spacing: np.ndarray
+    directions: np.ndarray
+    weights: np.ndarray
+    paths: RayPaths
 
 
 def _cell_size_value(config, fields):
@@ -92,6 +102,42 @@ def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, Arr
                 pixel_size_m=spacing[list(axes[:2])], image_shape=tuple(shape[i] for i in axes[:2]), subpixels=1,
             ))
     return _prepare_illumination(config.illumination, observation, fields, shape, spacing, cameras)
+
+
+def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayLike]):
+    """Prepare fixed open-boundary paths for each configured non-local line group.
+
+    Supply the same SI fields and configuration as render_forward. Models
+    with identical angular rules share paths. Call outside JIT and reuse
+    until the cloud grid or excitation angular rule changes.
+    """
+    lines = tuple(line for line in config.lines if line.mode in _NONLOCAL_LINE_MODES)
+    if not lines:
+        return {}
+    if "density" not in fields:
+        raise ValueError("fields require density in kg m^-3")
+    shape, spacing = _grid(np.shape(fields["density"]), _cell_size_value(config, fields))
+    rules = {}
+    geometries = {}
+    for line in lines:
+        settings = line.nonlocal_excitation
+        key = (settings.polar_order, settings.azimuth_count, settings.directions, settings.weights_sr)
+        if key not in rules:
+            if settings.directions is None:
+                mu, mu_weights = np.polynomial.legendre.leggauss(settings.polar_order)
+                azimuth = np.arange(settings.azimuth_count) * (2 * np.pi / settings.azimuth_count)
+                radius = np.sqrt(1 - mu[:, None]**2)
+                directions = np.stack((
+                    radius * np.cos(azimuth), radius * np.sin(azimuth),
+                    np.broadcast_to(mu[:, None], (mu.size, azimuth.size)),
+                ), axis=-1).reshape(-1, 3)
+                weights = np.repeat(mu_weights, azimuth.size) * (2 * np.pi / azimuth.size)
+            else:
+                directions = np.asarray(settings.directions, dtype=np.float64)
+                weights = np.asarray(settings.weights_sr, dtype=np.float64)
+            rules[key] = directions, weights, cell_center_ray_paths(shape, spacing, directions)
+        geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *rules[key])
+    return geometries
 
 
 def _view(view: str | None, los_axis: str | None = None) -> tuple[tuple[int, int, int], int]:
@@ -490,7 +536,8 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
 
 def render_forward(
-    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None, parameters=None,
+    config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None,
+    nonlocal_geometry=None, parameters=None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -534,6 +581,9 @@ def render_forward(
     For configured illumination, pass prepare_forward_illumination as
     illumination. Rebuild it after changing source locations, the grid,
     angular quadrature or boundary sampling layout.
+    For non-local line excitation, pass the result of
+    prepare_nonlocal_geometry as nonlocal_geometry. Each line group shares
+    its converged world-grid populations across all camera views.
     Pass the continuous PyTree from forward_parameters(config) to trace
     model and instrument parameters. Scene-field overrides still take
     precedence when both provide a value.
@@ -634,6 +684,22 @@ def render_forward(
         if "velocity_variance_m2_s2" in fields:
             variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
 
+    geometry = {} if nonlocal_geometry is None else nonlocal_geometry
+    expected_geometry = {line.name for line in static.lines if line.mode in _NONLOCAL_LINE_MODES}
+    if set(geometry) != expected_geometry:
+        raise ValueError("supply nonlocal_geometry=prepare_nonlocal_geometry(config, fields) for the configured line models")
+    if expected_geometry:
+        supplied_size = _cell_size_value(static, fields)
+        for line in static.lines:
+            entry = geometry.get(line.name)
+            if entry is None:
+                continue
+            if (entry.shape != shape or entry.settings != line.nonlocal_excitation or
+                    (not isinstance(supplied_size, Tracer) and not np.array_equal(
+                        np.broadcast_to(supplied_size, (3,)), entry.spacing,
+                    ))):
+                raise ValueError(f"lines.{line.name}: rebuild non-local geometry after changing the grid or settings")
+
     prepared = []
     outputs = illumination_products
     for line, catalog in zip(config.lines, line_catalogs, strict=True):
@@ -645,7 +711,10 @@ def render_forward(
             None if line.mode in _PRESCRIBED_POPULATION_MODES
             else _scalar_field(fields, f"{name}_abundance_per_h2", line.abundance_per_h2, shape, dtype)
         )
-        state = prepare_cloud_line(line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping)
+        state = prepare_cloud_line(
+            line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
+            nonlocal_geometry=geometry.get(name), velocity=velocity, variance=variance,
+        )
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
 

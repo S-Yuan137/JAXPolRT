@@ -42,10 +42,11 @@ def forward_parameters(config: ForwardConfig) -> dict:
     """Return the continuous defaults as a PyTree of mappings and real leaves.
 
     Pass this PyTree, or a subset of its keys, as parameters= to the forward
-    API. Models, catalog selection, camera geometry, spectral counts and
-    kernel support remain static. Optional values set by scene fields can
-    be varied through fields instead. Keep the values in the physical
-    domain and hold their shapes and PyTree structure fixed under JIT.
+    API. Models, catalog selection, camera geometry, spectral counts,
+    non-local radiation grids and kernel support remain static. Optional
+    values set by scene fields can be varied through fields instead. Keep
+    the values in the physical domain and hold their shapes and PyTree
+    structure fixed under JIT.
     """
     dust = _continuous(config.dust, _DUST)
     zeeman = _continuous(config.zeeman, _ZEEMAN)

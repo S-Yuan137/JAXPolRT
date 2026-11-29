@@ -15,12 +15,15 @@ _SCHEMA_VERSION = 1
 _OVERRIDE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*")
 _LINE_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 _OBSERVER_AXES = ("+x", "-x", "+y", "-y", "+z", "-z")
-_ANOMALOUS_LINE_MODES = ("zeeman", "zeeman_populations", "zeeman_escape_probability")
+_ANOMALOUS_LINE_MODES = ("zeeman", "zeeman_populations", "zeeman_escape_probability", "zeeman_nonlocal")
 _POLARIZED_LINE_MODES = ("triplet", *_ANOMALOUS_LINE_MODES)
 _LOCAL_LINE_MODES = ("escape_probability", "zeeman_escape_probability")
+_NONLOCAL_LINE_MODES = ("nonlocal", "zeeman_nonlocal")
+_EXCITATION_LINE_MODES = (*_LOCAL_LINE_MODES, *_NONLOCAL_LINE_MODES)
 _PRESCRIBED_POPULATION_MODES = ("populations", "zeeman_populations")
-_LINE_MODES = ("lte", "populations", "escape_probability", *_POLARIZED_LINE_MODES)
+_LINE_MODES = ("lte", "populations", "escape_probability", "nonlocal", *_POLARIZED_LINE_MODES)
 _SAMPLING_KEYS = ("line_velocity_min_m_s", "line_velocity_max_m_s", "line_channels")
+_NONLOCAL_SAMPLING_KEYS = ("velocity_min_m_s", "velocity_max_m_s", "channels")
 ScalarOrVector = float | tuple[float, ...]
 
 
@@ -112,6 +115,25 @@ class ZeemanConfig:
 
 
 @dataclass(frozen=True)
+class NonlocalExcitationConfig:
+    """Static transport ordinates and convergence controls for a 3D line solve."""
+
+    velocity_min_m_s: float
+    velocity_max_m_s: float
+    channels: int
+    polar_order: int = 4
+    azimuth_count: int = 8
+    directions: tuple[tuple[float, float, float], ...] | None = None
+    weights_sr: tuple[float, ...] | None = None
+    ray_batch_size: int = 64
+    minimum_profile_coverage: float = 0.995
+    max_iterations: int = 500
+    tolerance: float | None = None
+    linear_max_iterations: int = 16
+    linear_tolerance: float | None = None
+
+
+@dataclass(frozen=True)
 class LineConfig:
     """Resolved model and channel grid for catalog-selected transitions."""
 
@@ -135,6 +157,7 @@ class LineConfig:
     dust_kappa_i_m2_kg: float | None = None
     dust_kappa_p_m2_kg: float = 0.0
     excitation_radiation: str = "blackbody"
+    nonlocal_excitation: NonlocalExcitationConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -386,6 +409,23 @@ def _point_source_config(name, source, bands):
     return PointSourceConfig(name, position, temperature, radius, spectrum, luminosity)
 
 
+def _angular_quadrature(values, section):
+    directions, weights = (values.get(key) for key in ("directions", "weights_sr"))
+    if (directions is None) != (weights is None):
+        raise ValueError(f"{section}.directions and {section}.weights_sr must be supplied together")
+    if directions is None:
+        return None, None
+    if isinstance(directions, (str, bytes, Mapping)) or not isinstance(directions, Iterable):
+        raise ValueError(f"{section}.directions must be a sequence of unit XYZ vectors")
+    directions = tuple(_unit_xyz(direction, f"{section}.directions") for direction in directions)
+    weights = _vector(weights, f"{section}.weights_sr", positive=True)
+    if len(directions) != len(weights):
+        raise ValueError(f"{section}.directions requires one unit XYZ vector per solid-angle weight")
+    if not isclose(sum(weights), 4 * pi, rel_tol=1e-10):
+        raise ValueError(f"{section}.weights_sr must sum to 4*pi steradians")
+    return directions, weights
+
+
 def _illumination_config(values, base):
     section = "illumination"
     frequency = _vector(_required(values, section, "frequencies_hz"), f"{section}.frequencies_hz", positive=True)
@@ -403,18 +443,7 @@ def _illumination_config(values, base):
                 raise ValueError(f"illumination.{key} must be scalar or have one value per illumination frequency")
         opacities[key] = value
 
-    directions, weights = (values.get(key) for key in ("directions", "weights_sr"))
-    if (directions is None) != (weights is None):
-        raise ValueError("illumination.directions and illumination.weights_sr must be supplied together")
-    if directions is not None:
-        if isinstance(directions, (str, bytes, Mapping)) or not isinstance(directions, Iterable):
-            raise ValueError("illumination.directions must be a sequence of unit XYZ vectors")
-        directions = tuple(_unit_xyz(direction, "illumination.directions") for direction in directions)
-        weights = _vector(weights, "illumination.weights_sr", positive=True)
-        if len(directions) != len(weights):
-            raise ValueError("illumination.directions requires one unit XYZ vector per solid-angle weight")
-        if not isclose(sum(weights), 4 * pi, rel_tol=1e-10):
-            raise ValueError("illumination.weights_sr must sum to 4*pi steradians")
+    directions, weights = _angular_quadrature(values, section)
 
     boundary_direction = values.get("boundary_direction")
     boundary_angle = _optional_number(values, section, "boundary_half_angle_deg", positive=True)
@@ -512,23 +541,44 @@ def _zeeman_config(values, dust):
     )
 
 
-def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False):
+def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False, keys=_SAMPLING_KEYS):
     lower, upper, count = (
         values.get(key) if values.get(key) is not None else default
-        for key, default in zip(_SAMPLING_KEYS, defaults, strict=True)
+        for key, default in zip(keys, defaults, strict=True)
     )
-    sampling = dict(zip(_SAMPLING_KEYS, (lower, upper, count), strict=True))
+    sampling = dict(zip(keys, (lower, upper, count), strict=True))
     if required:
-        for key in _SAMPLING_KEYS:
+        for key in keys:
             _required(sampling, section, key)
-    lower = _optional_number(sampling, section, _SAMPLING_KEYS[0])
-    upper = _optional_number(sampling, section, _SAMPLING_KEYS[1])
+    lower = _optional_number(sampling, section, keys[0])
+    upper = _optional_number(sampling, section, keys[1])
     if count is not None:
-        count = _integer(count, f"{section}.line_channels", minimum=2)
+        count = _integer(count, f"{section}.{keys[2]}", minimum=2)
     if (any(value is not None and abs(value) >= 299_792_458 for value in (lower, upper))
             or (lower is not None and upper is not None and lower >= upper)):
         raise ValueError(f"{section} line limits must be increasing and between -c and +c")
     return lower, upper, count
+
+
+def _nonlocal_excitation_config(settings, section):
+    values = _section({section: settings}, section, NonlocalExcitationConfig)
+    lower, upper, channels = _velocity_sampling(values, section, required=True, keys=_NONLOCAL_SAMPLING_KEYS)
+    directions, weights = _angular_quadrature(values, section)
+    coverage = _number(values.get("minimum_profile_coverage", 0.995), f"{section}.minimum_profile_coverage", minimum=0)
+    if coverage > 1:
+        raise ValueError(f"{section}.minimum_profile_coverage must be at most 1")
+    return NonlocalExcitationConfig(
+        velocity_min_m_s=lower, velocity_max_m_s=upper, channels=channels,
+        polar_order=_integer(values.get("polar_order", 4), f"{section}.polar_order", minimum=1),
+        azimuth_count=_integer(values.get("azimuth_count", 8), f"{section}.azimuth_count", minimum=1),
+        directions=directions, weights_sr=weights,
+        ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
+        minimum_profile_coverage=coverage,
+        max_iterations=_integer(values.get("max_iterations", 500), f"{section}.max_iterations", minimum=1),
+        tolerance=_optional_number(values, section, "tolerance", positive=True),
+        linear_max_iterations=_integer(values.get("linear_max_iterations", 16), f"{section}.linear_max_iterations", minimum=1),
+        linear_tolerance=_optional_number(values, section, "linear_tolerance", positive=True),
+    )
 
 
 def _oblique_config(settings):
@@ -657,8 +707,8 @@ def _line_config(name, settings, observation, base, dust):
     elif zeeman_catalog is not None:
         raise ValueError(f"{section}.zeeman_catalog requires a polarized line mode")
     if levels is not None:
-        if mode in _POLARIZED_LINE_MODES and mode not in _LOCAL_LINE_MODES:
-            raise ValueError(f"{section}.levels applies to scalar LAMDA lines and zeeman_escape_probability")
+        if mode in _POLARIZED_LINE_MODES and mode not in _EXCITATION_LINE_MODES:
+            raise ValueError(f"{section}.levels applies to scalar LAMDA lines and polarized excitation modes")
         levels = _integer(levels, f"{section}.levels", minimum=2)
     if mode in _ANOMALOUS_LINE_MODES:
         dispersion = _boolean(True if dispersion is None else dispersion, f"{section}.dispersion")
@@ -672,8 +722,7 @@ def _line_config(name, settings, observation, base, dust):
     length = _optional_number(values, section, "escape_length_m", positive=True)
     colliders = ()
     radiation = values.get("excitation_radiation")
-    if mode in _LOCAL_LINE_MODES:
-        _required(values, section, "escape_length_m")
+    if mode in _EXCITATION_LINE_MODES:
         fractions = _table(_required(values, section, "collider_fractions"), f"{section}.collider_fractions")
         if any(not re.fullmatch(r"[1-9][0-9]*", key) for key in fractions):
             raise ValueError(f"{section}.collider_fractions keys must be positive integer LAMDA partner IDs")
@@ -687,6 +736,22 @@ def _line_config(name, settings, observation, base, dust):
         "blackbody" if radiation is None else radiation, f"{section}.excitation_radiation",
         ("blackbody", "prescribed", "illumination"),
     )
+    nonlocal_settings = values.get("nonlocal_excitation")
+    if nonlocal_settings is False:
+        nonlocal_settings = None
+    nonlocal_excitation = None
+    if mode in _LOCAL_LINE_MODES:
+        _required(values, section, "escape_length_m")
+    if mode in _NONLOCAL_LINE_MODES:
+        if length is not None:
+            raise ValueError(f"{section}.escape_length_m applies to local excitation modes")
+        if radiation != "blackbody":
+            raise ValueError(f"{section}.excitation_radiation must be blackbody for non-local excitation")
+        if nonlocal_settings is None:
+            raise ValueError(f"{section}.nonlocal_excitation is required for {mode} mode")
+        nonlocal_excitation = _nonlocal_excitation_config(nonlocal_settings, f"{section}.nonlocal_excitation")
+    elif nonlocal_settings is not None:
+        raise ValueError(f"{section}.nonlocal_excitation applies to nonlocal and zeeman_nonlocal modes")
 
     lower, upper, channels = _velocity_sampling(
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
@@ -706,7 +771,7 @@ def _line_config(name, settings, observation, base, dust):
         ),
         dust_kappa_i_m2_kg=dust_intensity,
         dust_kappa_p_m2_kg=dust_polarized,
-        excitation_radiation=radiation,
+        excitation_radiation=radiation, nonlocal_excitation=nonlocal_excitation,
     )
 
 
@@ -833,10 +898,12 @@ def config_to_mapping(config: ForwardConfig) -> dict:
     for line in result.pop("lines"):
         name = line.pop("name")
         fractions = line.pop("collider_fractions")
-        if line["mode"] in _LOCAL_LINE_MODES:
+        if line["mode"] in _EXCITATION_LINE_MODES:
             line["collider_fractions"] = {str(partner): fraction for partner, fraction in fractions}
         if line["excitation_radiation"] == "blackbody":
             line.pop("excitation_radiation")
+        if line["nonlocal_excitation"] is None:
+            line.pop("nonlocal_excitation")
         models[name] = line
     if models:
         result["lines"] = models

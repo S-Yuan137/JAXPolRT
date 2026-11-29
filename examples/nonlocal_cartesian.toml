@@ -1,0 +1,37 @@
+# Generate both inputs with `python examples/nonlocal_cartesian_scene.py`.
+# Relative paths start at this config file. The tutorial rate table has two levels.
+[input]
+format = "npz"
+path = "../build/nonlocal_cartesian/cloud.npz"
+
+[lines.co]
+mode = "nonlocal"
+catalog = "../build/nonlocal_cartesian/co_tutorial.dat"
+levels = 2
+transitions = [1]
+abundance_per_h2 = 1e-4
+collider_fractions = { "1" = 1.0 }
+micro_sigma_m_s = 85.0
+background_temperature_k = 2.725
+
+[lines.co.nonlocal_excitation]
+# This grid integrates the full profile for the rate equations.
+velocity_min_m_s = -1100.0
+velocity_max_m_s = 1100.0
+channels = 89
+polar_order = 2
+azimuth_count = 6
+ray_batch_size = 8
+minimum_profile_coverage = 0.995
+
+[observation]
+los_axes = ["+z", "+x"]
+line_velocity_min_m_s = -800.0
+line_velocity_max_m_s = 800.0
+line_channels = 65
+output_contrast = true
+
+[run]
+precision = "float64"
+channel_batch_size = 8
+output = "../build/nonlocal_cartesian/products.npz"

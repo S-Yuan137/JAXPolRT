@@ -13,11 +13,14 @@ import jax
 import numpy as np
 
 from .config import (
-    ForwardConfig, _ANOMALOUS_LINE_MODES, _LOCAL_LINE_MODES, _POLARIZED_LINE_MODES,
+    ForwardConfig, _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _NONLOCAL_LINE_MODES, _POLARIZED_LINE_MODES,
     config_from_mapping, config_to_mapping, load_config,
 )
 from .corefinder import load_corefinder
-from .forward import observer_axes, prepare_forward_camera, prepare_forward_illumination, render_forward, view_product_prefix
+from .forward import (
+    observer_axes, prepare_forward_camera, prepare_forward_illumination, prepare_nonlocal_geometry,
+    render_forward, view_product_prefix,
+)
 from .illumination_forward import ILLUMINATION_FIELDS
 from .illumination_input import illumination_file_paths
 from .line_model import prepare_line_catalogs
@@ -141,7 +144,7 @@ def _run_scene(config, fields=None, *, parameters=None):
     illumination = prepare_forward_illumination(config, fields, camera=camera)
     products = render_forward(
         config, fields, line_catalogs=prepare_line_catalogs(config), camera=camera, illumination=illumination,
-        parameters=parameters,
+        nonlocal_geometry=prepare_nonlocal_geometry(config, fields), parameters=parameters,
     )
     return products, camera
 
@@ -217,18 +220,26 @@ def _product_metadata(config, axes):
             observed[prefix + "receiver_iquv"] = (
                 (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
             )
-        if line.mode in _LOCAL_LINE_MODES:
+        if line.mode in _EXCITATION_LINE_MODES:
             xyz = ("world_x", "world_y", "world_z")
+            nonlocal_mode = line.mode in _NONLOCAL_LINE_MODES
+            iteration_axes = () if nonlocal_mode else xyz
             scene_products.update({
                 prefix + "population_fraction": ((*xyz, "level"), "1"),
-                prefix + "excitation_converged": (xyz, "1"),
-                prefix + "excitation_iterations": (xyz, "1"),
+                prefix + "excitation_converged": (iteration_axes, "1"),
+                prefix + "excitation_iterations": (iteration_axes, "1"),
                 prefix + "excitation_relative_balance_error": (xyz, "1"),
             })
-            if line.mode in _ANOMALOUS_LINE_MODES or line.excitation_radiation != "blackbody":
+            if nonlocal_mode or line.mode in _ANOMALOUS_LINE_MODES or line.excitation_radiation != "blackbody":
                 scene_products.update({
                     prefix + "excitation_transition_ids": (("excitation_transition",), "1"),
                     prefix + "excitation_rest_frequency_hz": (("excitation_transition",), "Hz"),
+                })
+            if nonlocal_mode:
+                scene_products.update({
+                    prefix + "excitation_mean_photon_occupation": ((*xyz, "excitation_transition"), "1"),
+                    prefix + "excitation_minimum_profile_coverage": ((), "1"),
+                    prefix + "excitation_maximum_profile_coverage": ((), "1"),
                 })
     metadata = {name: {"axes": dims, "unit": unit} for name, (dims, unit) in scene_products.items()}
     camera_products.update(observed)
@@ -375,10 +386,30 @@ def main(argv=None):
             if failed:
                 raise ValueError(f"illumination scattering failed in {failed} bands")
         for line in config.lines:
-            if line.mode in _LOCAL_LINE_MODES:
-                failed = np.count_nonzero(~np.asarray(products[f"line_{line.name}_excitation_converged"]))
-                if failed:
-                    raise ValueError(f"lines.{line.name} excitation failed in {failed} cells")
+            if line.mode not in _EXCITATION_LINE_MODES:
+                continue
+            prefix = f"line_{line.name}_excitation_"
+            convergence = np.asarray(products[prefix + "converged"])
+            if convergence.all():
+                continue
+            if line.mode not in _NONLOCAL_LINE_MODES:
+                failed = np.count_nonzero(~convergence)
+                raise ValueError(f"lines.{line.name} excitation failed in {failed} cells")
+            minimum = float(products[prefix + "minimum_profile_coverage"])
+            maximum = float(products[prefix + "maximum_profile_coverage"])
+            threshold = line.nonlocal_excitation.minimum_profile_coverage
+            if not (0 < minimum and threshold <= minimum <= maximum <= 2 - threshold):
+                raise ValueError(
+                    f"lines.{line.name}: non-local excitation profile integrals range from {minimum:.6g} to {maximum:.6g}. "
+                    f"Expected {threshold:.6g} to {2 - threshold:.6g}. Widen the nonlocal_excitation velocity "
+                    "range for missing wings or increase its channels to resolve narrow lines."
+                )
+            residual = float(np.max(np.asarray(products[prefix + "relative_balance_error"])))
+            iterations = int(products[prefix + "iterations"])
+            raise ValueError(
+                f"lines.{line.name}: non-local excitation failed after {iterations} iterations "
+                f"(maximum relative balance error {residual:.6g}). Inspect the input and the solver settings."
+            )
         metadata = _metadata(config, products, input_digest, catalogs, camera)
         _save(output, products, metadata, overwrite=config.run.overwrite)
         print(f"Wrote {output}")

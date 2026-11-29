@@ -1,0 +1,278 @@
+"""Steady scalar molecular excitation with non-local Cartesian transport."""
+
+from operator import index
+from typing import NamedTuple
+
+from jax import Array, lax
+import jax.numpy as jnp
+from jax.scipy.sparse.linalg import gmres
+from jax.typing import ArrayLike
+
+from .cartesian_rays import RayPaths
+from .dust import _LIGHT_SPEED
+from .excitation import _checked_linear_solution, _convergence_multiplier
+from .nonlocal_excitation import _photon_background
+from .nonlocal_transport import cartesian_excitation_transport
+
+
+class NonlocalCartesianSolution(NamedTuple):
+    """XYZ populations, radiation and convergence diagnostics."""
+
+    fractions: Array
+    mean_photon_occupation: Array
+    iterations: Array
+    relative_balance_error: Array
+    converged: Array
+    minimum_profile_coverage: Array
+    maximum_profile_coverage: Array
+
+
+def solve_nonlocal_cartesian(
+    level_energies_k: ArrayLike,
+    level_weights: ArrayLike,
+    upper_level: ArrayLike,
+    lower_level: ArrayLike,
+    frequency_hz: ArrayLike,
+    einstein_a_s: ArrayLike,
+    collision_down_s: ArrayLike,
+    molecule_density_m3: ArrayLike,
+    sigma_velocity_m_s: ArrayLike,
+    temperature_k: ArrayLike,
+    *,
+    velocity_m_s: ArrayLike = 0.0,
+    velocity_variance_m2_s2: ArrayLike | None = None,
+    channel_velocity_m_s: ArrayLike,
+    directions: ArrayLike,
+    angle_weights: ArrayLike,
+    paths: RayPaths,
+    background_temperature_k: ArrayLike = 2.725,
+    tolerance: float | None = None,
+    max_iterations: int = 500,
+    linear_tolerance: float | None = None,
+    linear_max_iterations: int = 16,
+    ray_batch_size: int = 64,
+    minimum_profile_coverage: float = 0.995,
+) -> NonlocalCartesianSolution:
+    """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
+
+    ``molecule_density_m3`` defines the grid shape. ``collision_down_s``
+    broadcasts to the grid followed by (from_level, to_level). Its entries
+    are downward rates in s^-1. Upward rates follow kinetic detailed balance
+    using the level energies in K. ``sigma_velocity_m_s`` is the thermal
+    plus microturbulent Gaussian standard deviation. An optional diagonal
+    velocity variance, in m^2/s^2 with final XYZ axis, adds a directionally
+    projected contribution to the squared width. A scalar ``velocity_m_s``
+    denotes a uniform +z component. Otherwise it has a final XYZ axis.
+
+    Prepare open paths with ``cell_center_ray_paths`` in the same order as
+    the unit photon propagation directions. The first segment of each path
+    must be the upstream half chord of its target voxel. Angle weights are
+    positive and normalized internally. The strictly increasing spectral
+    samples have frequency detuning ``frequency_hz * channel_velocity_m_s/c``
+    for each line. The line centre is shifted by the material velocity
+    projected along the photon propagation direction. Every incoming face
+    receives the same blackbody spectrum, evaluated at each rest frequency.
+
+    The solver averages the angular intensity along each central voxel chord
+    and over the local absorption profile, with complete redistribution.
+    Lines share the rate balance and use separate transport windows. The
+    radiation is scalar and the excitation omits Zeeman splitting, continuum
+    coupling, line overlap and population inversion. Accuracy also depends
+    on spatial, angular and spectral refinement. Both extrema of the raw
+    sampled profile integral are reported. The acceptance interval is
+    [minimum_profile_coverage, 2 - minimum_profile_coverage] about unity.
+
+    Returned fractions and mean photon occupations have final axes for levels
+    and retained radiative transitions, respectively. A cell with zero
+    molecular density and zero collisional rates has zero fractions by
+    convention and transmits radiation unchanged. Derivatives hold the vacuum
+    mask and geometry fixed. The converged calculation uses implicit JVPs and
+    VJPs with independent linear residual checks. A failed solution returns
+    NaN physical values and retains its diagnostics. Tolerances, iteration
+    limits and ray batch size are static when tracing.
+    """
+    energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
+        level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
+    ))
+    density, width, kinetic, velocity, channels, angles, angular, bath = map(jnp.asarray, (
+        molecule_density_m3, sigma_velocity_m_s, temperature_k, velocity_m_s, channel_velocity_m_s,
+        directions, angle_weights, background_temperature_k,
+    ))
+    indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
+    if energies.ndim != 1 or energies.size < 2 or weights.shape != energies.shape:
+        raise ValueError("expected matching vectors of level energies and weights")
+    if upper.ndim != 1 or not upper.size or any(x.shape != upper.shape for x in (lower, frequency, einstein_a)):
+        raise ValueError("expected matching nonempty radiative transition tables")
+    if any(not jnp.issubdtype(x.dtype, jnp.integer) for x in (upper, lower, indices)):
+        raise ValueError("level and ray cell indices must be integers")
+    n_levels = energies.size
+    if down.ndim < 2 or down.shape[-2:] != (n_levels, n_levels):
+        raise ValueError("collision_down_s must end in the two level axes")
+    if density.ndim != 3 or not density.size:
+        raise ValueError("molecule_density_m3 must be a nonempty XYZ grid")
+    if channels.ndim != 1 or channels.size < 2:
+        raise ValueError("channel_velocity_m_s must be a vector with at least two samples")
+    if angles.ndim != 2 or not angles.size or angles.shape[1] != 3 or angular.shape != (angles.shape[0],):
+        raise ValueError("expected one vector with three components and one weight per angle")
+    if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], density.size) or not indices.shape[2]:
+        raise ValueError("paths must have axes (angle, flattened XYZ cell, segment)")
+    if lengths.shape != indices.shape:
+        raise ValueError("path indices and lengths must have identical shapes")
+    if bath.ndim != 0:
+        raise ValueError("background_temperature_k must be scalar")
+    try:
+        ray_batch_size, max_iterations, linear_max_iterations = map(index, (ray_batch_size, max_iterations, linear_max_iterations))
+    except TypeError as error:
+        raise ValueError("ray_batch_size and iteration limits must be positive integers") from error
+    if ray_batch_size < 1 or max_iterations < 1 or linear_max_iterations < 1:
+        raise ValueError("ray_batch_size and iteration limits must be positive integers")
+    if not 0 <= minimum_profile_coverage <= 1:
+        raise ValueError("minimum_profile_coverage must be between zero and one")
+
+    # Prepared geometry is commonly stored in host FP64. Material precision
+    # controls the calculation, so cast the path lengths after choosing it.
+    shape = density.shape
+    variance = None if velocity_variance_m2_s2 is None else jnp.asarray(velocity_variance_m2_s2)
+    inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
+              einstein_a, *((variance,) if variance is not None else ()))
+    if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
+           for x in (*inputs, lengths)):
+        raise ValueError("physical inputs must be real-valued")
+    dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
+    eps, tiny = jnp.finfo(dtype).eps, jnp.finfo(dtype).tiny
+    tolerance = (2e-10 if dtype == jnp.float64 else 2e-5) if tolerance is None else tolerance
+    linear_tolerance = tolerance if linear_tolerance is None else linear_tolerance
+    if not (0 < tolerance < float("inf") and 0 < linear_tolerance < float("inf")):
+        raise ValueError("tolerances must be positive and finite")
+    energies, weights, frequency, einstein_a, channels, angles, angular, bath, lengths = (
+        x.astype(dtype) for x in (energies, weights, frequency, einstein_a, channels, angles, angular, bath, lengths)
+    )
+    density, width, kinetic = (jnp.broadcast_to(x.astype(dtype), shape).reshape(-1) for x in (density, width, kinetic))
+    if velocity.ndim == 0:
+        velocity = velocity * jnp.array([0, 0, 1], dtype=dtype)
+    elif velocity.shape[-1] != 3:
+        raise ValueError("velocity_m_s must be scalar or end in an XYZ axis")
+    velocity = jnp.broadcast_to(velocity.astype(dtype), (*shape, 3)).reshape(-1, 3)
+    if variance is not None:
+        if variance.ndim and variance.shape[-1] != 3:
+            raise ValueError("velocity_variance_m2_s2 must be scalar or end in an XYZ axis")
+        variance = jnp.broadcast_to(variance.astype(dtype), (*shape, 3)).reshape(-1, 3)
+    down = jnp.broadcast_to(down.astype(dtype), (*shape, n_levels, n_levels)).reshape(-1, n_levels, n_levels)
+
+    def nonnegative(array):
+        return jnp.all(jnp.isfinite(array) & (array >= 0))
+
+    material_valid = nonnegative(density) & nonnegative(down) & nonnegative(bath)
+    material_valid &= jnp.all(jnp.isfinite(velocity)) & (True if variance is None else nonnegative(variance))
+    material_valid &= jnp.all(jnp.isfinite(width) & (width > 0)) & jnp.all(jnp.isfinite(kinetic) & (kinetic > 0))
+    material_valid &= jnp.all(jnp.isfinite(energies)) & jnp.all(jnp.isfinite(weights) & (weights > 0))
+    material_valid &= nonnegative(einstein_a) & jnp.all(jnp.isfinite(frequency) & (frequency > 0))
+    valid_levels = (upper >= 0) & (upper < n_levels) & (lower >= 0) & (lower < n_levels) & (upper != lower)
+    material_valid &= jnp.all(valid_levels & (energies[upper] >= energies[lower]))
+    material_valid &= jnp.all((down == 0) | (energies[None, :, None] >= energies[None, None, :]))
+    material_valid &= jnp.all(jnp.diagonal(down, axis1=-2, axis2=-1) == 0)
+    geometry_valid = nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)
+    geometry_valid &= jnp.all((lengths == 0) | ((indices >= 0) & (indices < density.size)))
+    geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
+    geometry_valid &= jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
+    geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
+    channels_valid = jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
+
+    empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))
+    level_identity = jnp.eye(n_levels, dtype=dtype)
+    ratios = weights[upper] / weights[lower]
+    energy_gap = jnp.maximum(energies[None, :] - energies[:, None], 0)
+    collision = down + down.swapaxes(-2, -1) * (weights[None, :] / weights[:, None]) * jnp.exp(
+        -energy_gap / kinetic[:, None, None],
+    )
+    background = _photon_background(frequency, bath)
+    scale = collision.max(axis=(-2, -1)) + jnp.max(einstein_a * (1 + background))
+    # This common scale cancels from the steady rate balance. Hold it fixed
+    # in the derivative so its derivative does not multiply a finite residual.
+    scale = lax.stop_gradient(jnp.where(scale > 0, scale, 1))
+    collision = collision / scale[:, None, None]
+    a_rate = einstein_a / scale[:, None]
+    line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
+    exchange, coverage_min, coverage_max = cartesian_excitation_transport(
+        channels, angles, angular, RayPaths(indices, lengths), width, velocity, variance, line_density, background,
+        ray_batch_size=ray_batch_size,
+    )
+    coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
+    coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
+    valid_inputs = material_valid & geometry_valid & channels_valid & coverage_valid
+
+    def populations(fractions):
+        upper_fraction = fractions[:, upper]
+        difference = ratios * fractions[:, lower] - upper_fraction
+        return upper_fraction, difference
+
+    def transitions(escape, photons):
+        rates = collision.at[:, upper, lower].add(a_rate * (escape + photons))
+        return rates.at[:, lower, upper].add(a_rate * ratios * photons)
+
+    def balance_matrix(fractions):
+        escape, remote, _ = exchange(*populations(fractions))
+        rates = transitions(escape, remote)
+        generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None, :] * level_identity
+        normalized = generator.at[:, 0, :].set(1)
+        return jnp.where(empty[:, None, None], level_identity, normalized)
+
+    target = jnp.zeros((density.size, n_levels), dtype=dtype).at[:, 0].set(~empty)
+
+    def residual(fractions):
+        return jnp.einsum("cij,cj->ci", balance_matrix(fractions), fractions) - target
+
+    def solve(_residual, initial):
+        def iterate(state):
+            iteration, fractions, _ = state
+            updated = jnp.linalg.solve(balance_matrix(fractions), target[..., None])[..., 0]
+            floor = eps * jnp.abs(updated).max(axis=-1, keepdims=True) + tiny
+            change = jnp.max(jnp.abs(updated - fractions) / jnp.maximum(jnp.abs(updated), floor))
+            return iteration + 1, updated, change
+
+        iteration, solution, error = lax.while_loop(
+            lambda state: valid_inputs & (state[0] < max_iterations) & (state[2] > tolerance),
+            iterate, (0, initial, jnp.asarray(jnp.inf, dtype=dtype)),
+        )
+        return solution, (iteration.astype(dtype), error)
+
+    def tangent_solve(linear, rhs):
+        def krylov(matvec, vector):
+            scale = jnp.max(jnp.abs(vector))
+
+            def nonzero(value):
+                normalized = value / scale
+                answer, _ = gmres(
+                    matvec, normalized, tol=linear_tolerance, atol=0, maxiter=linear_max_iterations,
+                    restart=32, solve_method="incremental",
+                )
+                return scale * _checked_linear_solution(matvec, answer, normalized, linear_tolerance)
+
+            return lax.cond(scale == 0, jnp.zeros_like, nonzero, vector)
+
+        return lax.custom_linear_solve(linear, rhs, solve=krylov, transpose_solve=krylov)
+
+    initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
+    initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
+    fractions, (iterations, error) = lax.custom_root(residual, initial, solve, tangent_solve, has_aux=True)
+    upper_fraction, difference = populations(fractions)
+    _, _, occupation = exchange(upper_fraction, difference)
+    rates = transitions(1, occupation)
+    inflow = jnp.einsum("cij,ci->cj", rates, fractions)
+    outflow = fractions * rates.sum(axis=-1)
+    turnover = inflow + outflow
+    floor = eps * turnover.max(axis=-1, keepdims=True) + tiny
+    balance = (jnp.abs(inflow - outflow) / jnp.maximum(turnover, floor)).max(axis=-1)
+    converged = valid_inputs & (error <= tolerance) & jnp.all(balance <= 5 * tolerance)
+    converged &= jnp.all((difference >= 0) | (density[:, None] == 0)) & jnp.all(fractions >= 0)
+    converged &= nonnegative(occupation) & jnp.all(jnp.abs(fractions.sum(axis=-1) - (~empty)) <= 5 * tolerance)
+    valid = _convergence_multiplier(converged, dtype)
+    return NonlocalCartesianSolution(
+        (fractions * valid).reshape(*shape, n_levels),
+        (occupation * valid).reshape(*shape, frequency.size),
+        iterations.astype(jnp.int32),
+        lax.stop_gradient(jnp.where(jnp.isfinite(balance), balance, jnp.inf)).reshape(shape),
+        lax.stop_gradient(converged),
+        lax.stop_gradient(coverage_min),
+        lax.stop_gradient(coverage_max),
+    )
