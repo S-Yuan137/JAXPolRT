@@ -100,7 +100,9 @@ def load_forward_fields(config: ForwardConfig) -> dict:
         nonnegative = name in ("density", "velocity_variance_m2_s2") or name.endswith(
             ("_abundance_per_h2", "_micro_sigma_m_s", "_populations_m3", "_excitation_mean_intensity"),
         )
-        nonnegative = nonnegative or (name in source_fields and name != "illumination_source_positions_m")
+        nonnegative = nonnegative or (name in source_fields and name not in (
+            "illumination_source_positions_m", "illumination_scattering_cosine", "illumination_mueller_matrix",
+        ))
         if nonnegative and np.any(array < 0):
             raise ValueError(f"NPZ {name} must be nonnegative")
         positive = name == "cell_size_m" or (
@@ -182,6 +184,8 @@ def _product_metadata(config, axes):
             "illumination_relative_residual": (band, "1"),
             "illumination_converged": (band, "1"),
         })
+        if config.illumination.phase_function == "mueller":
+            scene_products["illumination_angular_conservation_error"] = (band, "1")
     if observation.output_contrast and standalone_dust:
         observed["dust_contrast_iquv"] = camera_products["dust_iquv"]
     coupled_zeeman = config.zeeman is not None and config.zeeman.dust_kappa_i_m2_kg is not None
@@ -382,9 +386,21 @@ def main(argv=None):
         catalogs = _catalog_metadata(config)
         products, camera = _run_scene(config)
         if config.illumination is not None:
-            failed = np.count_nonzero(~np.asarray(products["illumination_converged"]))
-            if failed:
-                raise ValueError(f"illumination scattering failed in {failed} bands")
+            failed = np.flatnonzero(~np.asarray(products["illumination_converged"]))
+            if failed.size:
+                frequency = np.asarray(products["illumination_frequency_hz"])[failed[0]]
+                residual = np.asarray(products["illumination_relative_residual"])[failed[0]]
+                message = (
+                    f"illumination scattering failed in {failed.size} bands. "
+                    f"First failure at {frequency:.6g} Hz with relative equation residual {residual:.3g}."
+                )
+                if config.illumination.phase_function == "mueller":
+                    angular = np.asarray(products["illumination_angular_conservation_error"])[failed[0]]
+                    message += (
+                        f" The angular conservation defect is {angular:.3g}. "
+                        "For a narrow phase function, refine illumination.directions and illumination.weights_sr."
+                    )
+                raise ValueError(message)
         for line in config.lines:
             if line.mode not in _EXCITATION_LINE_MODES:
                 continue

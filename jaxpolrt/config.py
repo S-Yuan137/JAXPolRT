@@ -71,7 +71,7 @@ class PointSourceConfig:
 
 @dataclass(frozen=True)
 class IlluminationConfig:
-    """Bands, prescribed dust optics and sources for the Rayleigh continuum."""
+    """Bands, prescribed dust optics and sources for polarized scattering."""
 
     frequencies_hz: tuple[float, ...]
     kappa_abs_m2_kg: ScalarOrVector | None = None
@@ -86,6 +86,7 @@ class IlluminationConfig:
     grid_origin_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
     directions: tuple[tuple[float, float, float], ...] | None = None
     weights_sr: tuple[float, ...] | None = None
+    phase_function: str = "rayleigh"
 
 
 @dataclass(frozen=True)
@@ -468,6 +469,7 @@ def _illumination_config(values, base):
         frequencies_hz=frequency,
         temperature_k=_number(values.get("temperature_k", 0), f"{section}.temperature_k", minimum=0),
         optical_model=optical_model,
+        phase_function=_choice(values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller")),
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -911,5 +913,7 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         result.pop("illumination")
     else:
         illumination = result["illumination"]
+        if illumination["phase_function"] == "rayleigh":
+            illumination.pop("phase_function")
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

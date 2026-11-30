@@ -262,7 +262,7 @@ Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`.
 
 ### Illumination from TOML and model files
 
-Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or thermal polarized dust calculation. The frequencies and material opacities in this section define the illumination continuum. JAXPolRT uses the density from the scene and user-supplied scalar absorption and scattering coefficients with a Rayleigh phase function. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
+Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or thermal polarized dust calculation. The frequencies and material opacities in this section define the illumination continuum. JAXPolRT uses the density from the scene and user-supplied scalar absorption and scattering coefficients. The default phase function is `"rayleigh"`. Use `"mueller"` to load a polarized phase table. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
 
 ```toml
 [input]
@@ -317,6 +317,19 @@ jaxpolrt forward --config forward.toml \
 For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
 
 The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
+
+### Tabulated polarized scattering
+
+Set `phase_function = "mueller"` under `[illumination]` and keep `optical_model` pointed at the NPZ containing the opacities. Add these arrays to the same file.
+
+| Key | Shape and convention |
+| --- | --- |
+| `scattering_cosine` | `(n_mu,)`, with strictly increasing $μ = \hat{k}_{\rm in}\cdot\hat{k}_{\rm out}$ from `-1` to `+1` inclusive |
+| `mueller_matrix` | `(frequency, n_mu, 4, 4)`, dimensionless, Stokes order IQUV and +Q perpendicular to the scattering plane |
+
+The reader checks physical admissibility for random, mirror-symmetric ensembles and requires $\frac12\int_{-1}^{1} P_{11}(\mu)\,d\mu=1$ at each input frequency under linear angular interpolation. File values are used at their supplied normalization. For scene or Python arrays, use `illumination_scattering_cosine` and `illumination_mueller_matrix` together, with the leading table axis already sampled at the configured bands. Use [the tutorial](tutorials/tabulated-mueller.md) for the complete CLI and JAX examples.
+
+`illumination_angular_conservation_error` is a per-band maximum absolute defect in the outgoing intensity quadrature over incoming ordinates and the four incident Stokes components. Refine `directions` and `weights_sr` and compare the maps, especially for narrowly peaked tables. The scattering residual measures convergence of the discrete transport solve. The angular diagnostic measures the quadrature separately. Temperature, opacities and the phase table are user inputs. [Detailed table format, convention conversion and numerical limits](mueller_cartesian.md)
 
 ## Native array inputs
 

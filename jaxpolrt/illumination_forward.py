@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from jax import checkpoint, lax
+from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
 
@@ -15,13 +16,15 @@ from .illumination_boundary import (
     sample_boundary_intensity,
 )
 from .illumination_camera import prepare_stellar_camera, render_stellar_camera
-from .illumination_input import load_illumination_inputs
+from .illumination_input import load_illumination_inputs, validate_mueller_table
+from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_emissivity, solve_mueller_cartesian
 from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
 
 
 ILLUMINATION_FIELDS = (
     "illumination_boundary_intensity", "illumination_kappa_abs_m2_kg", "illumination_kappa_sca_m2_kg",
     "illumination_source_luminosity_w_hz", "illumination_source_positions_m", "illumination_temperature_k",
+    "illumination_scattering_cosine", "illumination_mueller_matrix",
 )
 
 
@@ -49,10 +52,24 @@ class _PreparedIllumination:
     boundary_angles: np.ndarray | None
     boundary_shape: tuple[int, ...] | None
     views: tuple[_IlluminationView, ...]
+    scattering_cosine: np.ndarray | None
+    mueller_matrix: np.ndarray | None
 
 
 def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
     inputs = load_illumination_inputs(model)
+    cosine = matrix = None
+    if model.phase_function == "mueller":
+        cosine = fields.get("illumination_scattering_cosine", inputs.scattering_cosine)
+        matrix = fields.get("illumination_mueller_matrix", inputs.mueller_matrix)
+        if cosine is None or matrix is None:
+            raise ValueError(
+                "illumination.phase_function=mueller requires scattering_cosine and mueller_matrix in the optical file, "
+                "or illumination_scattering_cosine and illumination_mueller_matrix in the scene arrays"
+            )
+        cosine, matrix = validate_mueller_table(cosine, matrix)
+        if matrix.ndim == 4 and matrix.shape[0] not in (1, len(model.frequencies_hz)):
+            raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
     if model.directions is None:
         directions = np.concatenate((np.eye(3), -np.eye(3)))
         weights = np.full(6, 4 * np.pi / 6)
@@ -95,7 +112,7 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
     )
     return _PreparedIllumination(
         model, observation, inputs, shape, spacing, directions, weights, paths, stars, positions.copy(),
-        volume_boundary, boundary_angles, boundary_shape, views,
+        volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix,
     )
 
 
@@ -110,9 +127,7 @@ def _band_grid(array, frequency, density, name):
         raise ValueError(f"{name} must broadcast to {shape}") from error
 
 
-def _diffuse_camera(view, absorption, scattering, thermal, moments, incident, batch):
-    camera = view.camera
-    dtype = absorption.dtype
+def _diffuse_camera_tiles(camera, incident, batch, dtype, render):
     nx, ny, subpixels, segments = camera.paths.length.shape
     count = nx * ny
     batch = min(count, batch)
@@ -125,19 +140,42 @@ def _diffuse_camera(view, absorption, scattering, thermal, moments, incident, ba
     indices = tiles(camera.paths.cell_index, (subpixels, segments))
     lengths = tiles(camera.paths.length, (subpixels, segments)).astype(dtype)
     incident_tiles = None if incident is None else tiles(incident, (subpixels,))
-    photon = jnp.asarray(camera.basis[2], dtype=dtype)
-    sky_x = jnp.asarray(camera.basis[0], dtype=dtype)
 
     def render_tile(data):
         index, length, background = data
-        absolute, contrast = render_rayleigh_cartesian(
-            absorption, scattering, thermal, moments, photon, RayPaths(index, length),
-            incident_intensity=background, sky_x=sky_x, return_contrast=True,
-        )
+        absolute, contrast = render(RayPaths(index, length), background)
         return absolute.mean(axis=-2), contrast.mean(axis=-2)
 
     absolute, contrast = lax.map(checkpoint(render_tile), (indices, lengths, incident_tiles))
     return tuple(value.reshape(-1, 4)[:count].reshape(nx, ny, 4) for value in (absolute, contrast))
+
+
+def _unpolarized(intensity):
+    if intensity is None:
+        return None
+    zero = jnp.zeros_like(intensity)
+    return jnp.stack((intensity, zero, zero, zero), axis=-1)
+
+
+def _mueller_inputs(prepared, fields, dtype):
+    if prepared.scattering_cosine is None:
+        return None, None
+    if "illumination_scattering_cosine" in fields:
+        cosine = fields["illumination_scattering_cosine"]
+        if not isinstance(cosine, Tracer) and not np.array_equal(cosine, prepared.scattering_cosine):
+            raise ValueError("rebuild illumination geometry after changing the scattering cosine nodes")
+    nodes = np.asarray(prepared.scattering_cosine, dtype=np.dtype(dtype))
+    if np.any(np.diff(nodes) <= 0):
+        raise ValueError("scattering cosine nodes must remain distinct in the run precision. Use float64.")
+    tables = jnp.asarray(fields.get("illumination_mueller_matrix", prepared.mueller_matrix))
+    if not (jnp.issubdtype(tables.dtype, jnp.floating) or jnp.issubdtype(tables.dtype, jnp.integer)):
+        raise ValueError("illumination_mueller_matrix must be real-valued")
+    if tables.ndim not in (3, 4) or tables.shape[-3:] != (nodes.size, 4, 4):
+        raise ValueError("illumination_mueller_matrix must end in (scattering_cosine, 4, 4)")
+    bands = len(prepared.model.frequencies_hz)
+    if tables.ndim == 4 and tables.shape[0] not in (1, bands):
+        raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
+    return jnp.asarray(nodes), jnp.broadcast_to(tables.astype(dtype), (bands, nodes.size, 4, 4))
 
 
 def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
@@ -183,31 +221,61 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             directions=jnp.asarray(stars.directions, dtype=dtype),
         )
     boundary_angles = prepared.boundary_angles
+    cosine, phase = _mueller_inputs(prepared, fields, dtype)
+    star_directions = None if stars is None else stars.directions
 
     def band(data):
-        nu, alpha, sigma, power, faces = data
+        nu, alpha, sigma, power, faces, matrix = data
         thermal = planck_nu(nu, temperature)
         extinction = alpha + sigma
         direct_mean = jnp.zeros_like(density)
-        direct_moments = None
+        flux = None
         if stars is not None:
             flux = point_source_flux(power[None], extinction, stars)[0]
             direct_mean = flux.sum(axis=0) / (4 * jnp.pi)
-            direct_moments = rayleigh_point_source_moments(flux, stars.directions)
         incoming = None if faces is None else sample_boundary_intensity(faces, prepared.volume_boundary)
         if boundary_angles is not None:
             incoming = jnp.where(jnp.asarray(boundary_angles)[:, None], incoming, 0)
-        solution = solve_rayleigh_cartesian(
-            alpha, sigma, thermal, directions, weights, paths,
-            incident_intensity=incoming, direct_moments=direct_moments,
-        )
-        # The trace of the angular coherency is the scalar angle-averaged
-        # Stokes I, including the direct radiation already in the moments.
-        mean_intensity = solution.moments[..., :3].sum(axis=-1) if include_mean_intensity else None
+        mean_intensity = angular_error = None
+        if matrix is None:
+            direct_moments = None if flux is None else rayleigh_point_source_moments(flux, star_directions)
+            solution = solve_rayleigh_cartesian(
+                alpha, sigma, thermal, directions, weights, paths,
+                incident_intensity=incoming, direct_moments=direct_moments,
+            )
+            if include_mean_intensity:
+                # The Rayleigh moments already include the direct beam.
+                mean_intensity = solution.moments[..., :3].sum(axis=-1)
+        else:
+            solution = solve_mueller_cartesian(
+                alpha, sigma, thermal, directions, weights, paths, cosine, matrix,
+                incident_stokes=_unpolarized(incoming), direct_flux=flux, direct_directions=star_directions,
+            )
+            angular_error = solution.angular_conservation_error
+            if include_mean_intensity:
+                mean_intensity = direct_mean + jnp.einsum("a,axyz->xyz", weights / (4 * jnp.pi), solution.intensity[..., 0])
         views = []
         for view in prepared.views:
             incident = None if faces is None or not view.boundary_active else sample_boundary_intensity(faces, view.boundary)
-            diffuse, contrast = _diffuse_camera(view, alpha, sigma, thermal, solution.moments, incident, batch)
+            photon = jnp.asarray(view.camera.basis[2], dtype=dtype)
+            sky_x = jnp.asarray(view.camera.basis[0], dtype=dtype)
+            if matrix is None:
+                def render(ray_paths, background):
+                    return render_rayleigh_cartesian(
+                        alpha, sigma, thermal, solution.moments, photon, ray_paths,
+                        incident_intensity=background, sky_x=sky_x, return_contrast=True,
+                    )
+            else:
+                emissivity = mueller_cartesian_emissivity(
+                    alpha, sigma, thermal, solution.intensity, directions, weights, photon, cosine, matrix,
+                    direct_flux=flux, direct_directions=star_directions, sky_x=sky_x,
+                )
+
+                def render(ray_paths, background):
+                    return render_mueller_emissivity(
+                        extinction, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
+                    )
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
             background = jnp.zeros_like(diffuse)
             if incident is not None:
                 background = background.at[..., 0].set(incident.mean(axis=-1))
@@ -221,10 +289,10 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                 "illumination_boundary_iquv": background,
                 "illumination_contrast_iquv": contrast + direct,
             })
-        return direct_mean, mean_intensity, solution.relative_residual, solution.converged, tuple(views)
+        return direct_mean, mean_intensity, solution.relative_residual, solution.converged, angular_error, tuple(views)
 
-    direct_mean, mean, residual, converged, views = lax.map(
-        checkpoint(band), (frequency, absorption, scattering, luminosity, boundary),
+    direct_mean, mean, residual, converged, angular_error, views = lax.map(
+        checkpoint(band), (frequency, absorption, scattering, luminosity, boundary, phase),
     )
     scene = {
         "illumination_frequency_hz": frequency,
@@ -234,4 +302,6 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     }
     if include_mean_intensity:
         scene["illumination_mean_intensity"] = mean
+    if angular_error is not None:
+        scene["illumination_angular_conservation_error"] = angular_error
     return scene, views

@@ -28,6 +28,7 @@ from .illumination import (
     point_source_mean_intensity,
     prepare_point_source_paths,
 )
+from .illumination_input import validate_mueller_table
 from .instrument import (
     apply_spectral_channels,
     convolve_stokes_beam,
@@ -45,6 +46,8 @@ from .molecular import (
     render_gaussian_line,
     render_gaussian_spectrum,
 )
+from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_cartesian, solve_mueller_cartesian
+from .mueller_phase import mueller_phase_matrix
 from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
@@ -83,6 +86,8 @@ __all__ = [
     "load_forward_fields",
     "load_lamda_catalog",
     "lte_line_integrated_extinction",
+    "mueller_cartesian_emissivity",
+    "mueller_phase_matrix",
     "observer_axes",
     "observer_projection",
     "planck_nu",
@@ -106,6 +111,7 @@ __all__ = [
     "render_forward",
     "render_gaussian_line",
     "render_gaussian_spectrum",
+    "render_mueller_cartesian",
     "render_rayleigh_cartesian",
     "render_thermal_dust",
     "render_thermal_dust_contrast",
@@ -118,12 +124,14 @@ __all__ = [
     "solve_escape_probability",
     "solve_nonlocal_slab",
     "solve_nonlocal_cartesian",
+    "solve_mueller_cartesian",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",
     "spectral_channel_weights",
     "thermal_dust_coefficients",
     "thermal_dust_emissivity",
     "trace_cartesian_rays",
+    "validate_mueller_table",
     "view_product_prefix",
     "voigt_line_profile",
     "weak_zeeman_emissivity",

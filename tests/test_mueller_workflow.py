@@ -1,0 +1,137 @@
+"""Exercise the tabulated scattering tutorial through the shared forward entry point."""
+
+import json
+from pathlib import Path
+import runpy
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from jaxpolrt import (
+    cell_center_ray_paths,
+    config_from_mapping,
+    config_to_mapping,
+    load_config,
+    render_mueller_cartesian,
+    run_forward,
+    solve_mueller_cartesian,
+    validate_mueller_table,
+)
+from jaxpolrt.workflow import load_forward_fields, main
+
+
+def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    runpy.run_path(str(examples / "mueller_scattering_scene.py"))["make_scene"](tmp_path)
+    path = examples / "mueller_scattering.toml"
+    optical_model = tmp_path / "optical_model.npz"
+    output = tmp_path / "products.npz"
+    overrides = (
+        f"input.path={json.dumps(str(tmp_path / 'cloud.npz'))}",
+        f"illumination.sources.compact.spectrum={json.dumps(str(tmp_path / 'compact_source.npz'))}",
+    )
+    model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
+    main([
+        "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
+        "--set", model_override, "--set", f"run.output={json.dumps(str(output))}",
+    ])
+    config = load_config(path, (*overrides, model_override))
+    with np.load(optical_model, allow_pickle=False) as optical:
+        tables = {key: optical[key] for key in optical.files}
+    scene = load_forward_fields(config)
+    with np.load(output, allow_pickle=False) as archive:
+        absolute = archive["illumination_iquv"]
+        assert absolute.shape == (2, 3, 3, 4)
+        assert np.all(archive["illumination_converged"])
+        assert np.max(archive["illumination_relative_residual"]) <= 1e-10
+        assert np.isfinite(archive["illumination_angular_conservation_error"]).all()
+        assert np.any(np.abs(archive["illumination_diffuse_iquv"][..., 1:3]) > 0)
+        assert np.all(absolute[..., 3] == 0)
+        metadata = json.loads(archive["metadata_json"].item())
+        assert metadata["config"]["illumination"]["phase_function"] == "mueller"
+        assert str(optical_model) in metadata["illumination_files"]
+
+        spacing = scene["cell_size_m"]
+        column = scene["density"][0, 1].sum() * spacing[2]
+        depth = column * (tables["kappa_abs_m2_kg"] + tables["kappa_sca_m2_kg"])
+        with np.load(tmp_path / "compact_source.npz", allow_pickle=False) as source:
+            flux = source["spectral_luminosity_w_hz"] * np.exp(-depth) / (4 * np.pi * np.prod(spacing[:2]))
+        # The +z depth camera reverses world x. The compact source sits
+        # behind world pixel (0, 1) and transmits through the full column.
+        direct = np.zeros_like(absolute)
+        direct[:, 2, 1, 0] = flux
+        np.testing.assert_allclose(archive["illumination_direct_iquv"], direct, rtol=2e-14)
+
+    mapping = config_to_mapping(config)
+    mapping["illumination"].pop("optical_model")
+    for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
+        mapping["illumination"][key] = tables[key]
+    native = run_forward(config_from_mapping(mapping), fields={
+        **scene, "illumination_scattering_cosine": tables["scattering_cosine"],
+        "illumination_mueller_matrix": tables["mueller_matrix"],
+    })
+    scale = np.max(np.abs(absolute))
+    np.testing.assert_allclose(native["illumination_iquv"] / scale, absolute / scale, rtol=0, atol=5e-13)
+
+    invalid = tmp_path / "invalid.npz"
+    np.savez(invalid, **{**tables, "mueller_matrix": 1.1 * tables["mueller_matrix"]})
+    refused = tmp_path / "refused.npz"
+    with pytest.raises(SystemExit) as error:
+        main([
+            "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
+            "--set", f"illumination.optical_model={json.dumps(str(invalid))}",
+            "--set", f"run.output={json.dumps(str(refused))}",
+        ])
+    assert error.value.code == 2
+    assert "normalize the sampled phase table" in capsys.readouterr().err.lower()
+    assert not refused.exists()
+
+
+def test_mueller_camera_vacuum_response_and_invalid_transport():
+    shape = (1, 1, 1)
+    directions = np.concatenate((np.eye(3), -np.eye(3)))
+    weights = np.full(6, 4 * np.pi / 6)
+    paths = cell_center_ray_paths(shape, 1.0, directions)
+    camera_paths = cell_center_ray_paths(shape, 1.0, directions[2])
+    cosine = np.array([-1.0, 0.9, 1.0])
+    isotropic = np.zeros((3, 4, 4))
+    isotropic[:, 0, 0] = 1.0
+    narrow = isotropic.copy()
+    narrow[:, 0, 0] = [0.0, 0.0, 4 / (1 - cosine[-2])]
+    validate_mueller_table(cosine, narrow)
+
+    def observe(absorption, scattering, table, incident, maxiter):
+        solution = solve_mueller_cartesian(
+            jnp.broadcast_to(absorption, shape), scattering, 2.0, directions, weights, paths, cosine, table,
+            incident_stokes=incident, maxiter=maxiter,
+        )
+        image = render_mueller_cartesian(
+            jnp.broadcast_to(absorption, shape), scattering, 2.0, solution.intensity, directions, weights, directions[2],
+            camera_paths, cosine, table, incident_stokes=incident,
+        )
+        return image[..., 0].sum(), solution
+
+    vacuum = jax.jit(lambda alpha: observe(alpha, 0.0, isotropic, None, 32)[0])
+    primal, tangent = jax.jvp(vacuum, (0.0,), (1.0,))
+    assert primal == 0
+    np.testing.assert_allclose(tangent, 1.0, rtol=2e-14)  # B * path length = 2 * 0.5
+    np.testing.assert_allclose(jax.grad(vacuum)(0.0), tangent, rtol=2e-14)
+
+    def failed(alpha):
+        return observe(alpha, 0.7, isotropic, None, 0)[0]
+
+    value, tangent = jax.jvp(failed, (0.1,), (1.0,))
+    assert np.isnan(value) and np.isnan(tangent) and np.isnan(jax.grad(failed)(0.1))
+
+    image, solution = observe(0.0, 1.0, narrow, np.array([1.0, 0.0, 0.0, 0.0]), 32)
+    assert solution.relative_residual < 1e-10
+    assert solution.angular_conservation_error > 5
+    assert not solution.converged
+    assert np.isnan(image)
+
+    dark, solution = observe(0.0, 1.0, narrow, None, 32)
+    assert solution.relative_residual == 0
+    assert not solution.converged
+    assert np.isnan(dark)

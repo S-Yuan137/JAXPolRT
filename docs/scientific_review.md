@@ -1,6 +1,6 @@
 # Scientific review and numerical hardening
 
-This review covers the shipped forward models, the M16 and M17 implementations in this change, and their derivatives on JAX 0.12.1 in FP64 on CPU. The acceptance criteria are forward physics, residuals, derivative equations and reproducible observables. Inversion success is outside these acceptance criteria.
+This review records audits of the shipped forward models and their derivatives on JAX 0.12.1 in FP64 on CPU, including M16, M17 and later transport additions. The acceptance criteria are forward physics, residuals, derivative equations and reproducible observables. Inversion success is outside these acceptance criteria.
 
 ## Convergence and derivatives
 
@@ -9,6 +9,8 @@ Local excitation, slab non-local excitation and dust equilibrium retain their no
 These tests force insufficient nonlinear iterations and unsuccessful derivative solves, including a converged primal with an invalid linearization. Valid solutions are compared with independently assembled balance matrices, finite differences and transpose equations. The convergence masks and iteration counts are diagnostics with no physical derivative. [Derivative inventory](audit_derivatives.md)
 
 Residual acceptance certifies the equations represented in floating point. The scattering stress audit separately measures whether a very small response survives cancellation in the operator and tangent forcing.
+
+Tabulated Mueller scattering also checks the physical Stokes cone and local intensity feedback. A normalized forward lobe with six ordinates produced negative intensity at a residual of $1.11\times10^{-16}$ in the independent audit. The regression covers both illuminated and dark versions and rejects the result in each. Angular refinement remains a separate check. [Regression](../tests/test_mueller_workflow.py) · [Tabulated solver reference](mueller_cartesian.md)
 
 ## Differentiable inputs
 
@@ -52,6 +54,7 @@ An investigated transport sweep that generates and consumes geometry by directio
 | Local molecular excitation | Finite local escape-probability closure with collisions and a blackbody, prescribed mean intensity or propagated continuum | Molecular line radiation exchange is handled by the separate non-local solvers |
 | Non-local molecular excitation | Scalar multilevel excitation in plane-parallel and open Cartesian geometries, including velocity-resolved intercell line exchange and checked implicit derivatives | The Cartesian excitation uses blackbody boundaries, Gaussian profiles and separate transition windows. Polarized formal transfer uses the resulting parent-level populations. |
 | Rayleigh scattering | Self-consistent polarized slab and Cartesian moments, with unpolarized directional boundaries and attenuated direct point sources in Cartesian geometry | Scalar extinction, prescribed dust properties and Rayleigh phase function |
+| Tabulated Mueller scattering | Self-consistent Cartesian IQUV transport for angle-dependent, mirror-symmetric phase matrices, including direct stellar beams and checked implicit derivatives | Random grain orientation, scalar extinction and prescribed optical properties and thermal sources. Validate angular quadrature for the supplied table. |
 | Oblique observation | Exact voxel ray segments and conservative finite-pixel column integrals | Material derivatives at fixed geometry, subpixel Stokes requires quadrature convergence |
 | Instrument operators | Gaussian beam, finite spectral channels and scalar primary-beam complex Stokes visibilities | No full antenna Jones calibration or noise likelihood |
 
