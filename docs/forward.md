@@ -262,7 +262,7 @@ Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`.
 
 ### Illumination from TOML and model files
 
-Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or thermal polarized dust calculation. The frequencies and material opacities in this section define the illumination continuum. JAXPolRT uses the density from the scene and user-supplied scalar absorption and scattering coefficients. The default phase function is `"rayleigh"`. Use `"mueller"` to load a polarized phase table. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
+Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or polarized thermal dust calculation. The frequencies and material opacities in this section define the illumination continuum. The default phase function is `"rayleigh"`. Use `"mueller"` for angle-only phase tables with scalar loss and `"aligned_dipole"` for tensor scattering and extinction. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
 
 ```toml
 [input]
@@ -330,6 +330,12 @@ Set `phase_function = "mueller"` under `[illumination]` and keep `optical_model`
 The reader checks physical admissibility for random, mirror-symmetric ensembles and requires $\frac12\int_{-1}^{1} P_{11}(\mu)\,d\mu=1$ at each input frequency under linear angular interpolation. File values are used at their supplied normalization. For scene or Python arrays, use `illumination_scattering_cosine` and `illumination_mueller_matrix` together, with the leading table axis already sampled at the configured bands. Use [the tutorial](tutorials/tabulated-mueller.md) for the complete CLI and JAX examples.
 
 `illumination_angular_conservation_error` is a per-band maximum absolute defect in the outgoing intensity quadrature over incoming ordinates and the four incident Stokes components. Refine `directions` and `weights_sr` and compare the maps, especially for narrowly peaked tables. The scattering residual measures convergence of the discrete transport solve. The angular diagnostic measures the quadrature separately. Temperature, opacities and the phase table are user inputs. [Detailed table format, convention conversion and numerical limits](mueller_cartesian.md)
+
+### Oriented electric-dipole optical tables
+
+Use `phase_function = "aligned_dipole"` with an `optical_model` path under `[illumination]`. Its NPZ supplies `frequency_hz`, `absorption_tensor_m2_kg`, `scattering_jones_real_sqrt_m2_kg` and optional `scattering_jones_imag_sqrt_m2_kg` and `retardance_tensor_rad_m2_kg`. Alternatively, use those coefficient names prefixed with `illumination_` in the scene or Python arrays. Supply `illumination_grain_frame` with columns giving the orthonormal local axes in world XYZ, shared or per voxel. The identity frame is the default.
+
+The solver includes polarized thermal emission, direction-dependent extinction and retardance, and multiple scattering in one continuum calculation. The direct stellar product can carry Q, U and V. Its total continuum mean supplies `excitation_radiation = "illumination"` in the existing local molecular-excitation workflow. The phase mode expects an angular rule that integrates the second direction moments. The default six axes satisfy this condition, and custom product quadratures can check angular convergence. `illumination.ray_batch_size` controls the streamed volume ray blocks. Input shapes, units, tensor passivity and GPU-compatible traced APIs are described with a complete example. [Aligned-grain tutorial](tutorials/aligned-dipole.md) · [Optical and numerical reference](aligned_dipole.md)
 
 ## Native array inputs
 

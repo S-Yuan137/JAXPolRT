@@ -43,6 +43,12 @@ with 32-bit cell indices. The geometry storage is $O(AN^4)$, before material gat
 
 The existing $12\times18\times12$ cylinder at 128 directions stores 147,308,544 bytes of paths. These figures describe explicit geometry arrays and do not estimate measured accelerator memory.
 
+## Streamed aligned-grain solve
+
+The electric-dipole model reduces diffuse scattering to nine real coherency components per voxel. In each matrix-vector product it generates exact cell-centre characteristics on the device for one direction and one target block at a time. The stellar paths also stream one source and one target block at a time. For a block of $B$ cells, their ray indices and lengths use $O(BL)$ storage, with $L\leq n_x+n_y+n_z-2$. The stored material, moment and Krylov arrays scale with the full number of cells. Optional spatial boundary stencils store $O(A n_x n_y n_z)$ indices and weights. Camera paths are prepared per aperture. [Transport equations](aligned_dipole.md) · [Finite-depth scaling runs](milestones.md#m21b-validation-and-scaling)
+
+JVP and VJP solve the linearized equations implicitly. Checkpointed block and segment sweeps recreate local intermediates when required by differentiation. The field, path, compiler temporary and process RSS measurements are separate quantities. The scalar experiment below and the M21b full-continuum benchmark measure different workloads.
+
 ## Lower-memory investigation
 
 An exact transport alternative computes a direction and a block of target cells at a time, consumes those paths immediately and discards them before the next block. Its resident path storage scales with the target block size times the maximum path length. This permits the same piecewise-constant characteristics without storing all paths simultaneously. A complete production implementation must also define an efficient transpose and avoid retaining all block intermediates during AD.

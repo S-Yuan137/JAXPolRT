@@ -7,6 +7,14 @@ from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
 
+from .aligned_cartesian import (
+    aligned_cartesian_sources,
+    aligned_point_sources,
+    render_aligned_rays,
+    render_aligned_stellar_camera,
+    solve_aligned_cartesian,
+)
+from .aligned_optics import prepare_aligned_material
 from .cartesian_rays import RayPaths, cell_center_ray_paths
 from .dust import planck_nu
 from .illumination import blackbody_spectral_luminosity, point_source_flux, prepare_point_source_paths
@@ -16,7 +24,15 @@ from .illumination_boundary import (
     sample_boundary_intensity,
 )
 from .illumination_camera import prepare_stellar_camera, render_stellar_camera
-from .illumination_input import load_illumination_inputs, validate_mueller_table
+from .illumination_input import (
+    ALIGNED_OPTICAL_FIELDS,
+    AlignedOpticalInputs,
+    aligned_grain_frame,
+    broadcast_aligned_optics,
+    load_illumination_inputs,
+    prepare_aligned_optical_inputs,
+    validate_mueller_table,
+)
 from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_emissivity, solve_mueller_cartesian
 from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
 
@@ -25,6 +41,7 @@ ILLUMINATION_FIELDS = (
     "illumination_boundary_intensity", "illumination_kappa_abs_m2_kg", "illumination_kappa_sca_m2_kg",
     "illumination_source_luminosity_w_hz", "illumination_source_positions_m", "illumination_temperature_k",
     "illumination_scattering_cosine", "illumination_mueller_matrix",
+    *ALIGNED_OPTICAL_FIELDS,
 )
 
 
@@ -45,7 +62,7 @@ class _PreparedIllumination:
     spacing: np.ndarray
     directions: np.ndarray
     weights: np.ndarray
-    paths: RayPaths
+    paths: RayPaths | None
     stars: object
     positions: np.ndarray
     volume_boundary: object
@@ -54,11 +71,17 @@ class _PreparedIllumination:
     views: tuple[_IlluminationView, ...]
     scattering_cosine: np.ndarray | None
     mueller_matrix: np.ndarray | None
+    aligned_optics: AlignedOpticalInputs | None
+    grain_frame: np.ndarray | None
 
 
 def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
     inputs = load_illumination_inputs(model)
     cosine = matrix = None
+    aligned = model.phase_function == "aligned_dipole"
+    optics = frame = None
+    if aligned:
+        optics, frame = prepare_aligned_optical_inputs(model, fields, shape, optical_inputs=inputs.aligned_optics)
     if model.phase_function == "mueller":
         cosine = fields.get("illumination_scattering_cosine", inputs.scattering_cosine)
         matrix = fields.get("illumination_mueller_matrix", inputs.mueller_matrix)
@@ -75,7 +98,15 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         weights = np.full(6, 4 * np.pi / 6)
     else:
         directions, weights = np.asarray(model.directions), np.asarray(model.weights_sr)
-    paths = cell_center_ray_paths(shape, spacing, directions)
+    if aligned:
+        normalized_weights = weights / (4 * np.pi)
+        second_moment = np.einsum("a,ai,aj->ij", normalized_weights, directions, directions)
+        if np.max(np.abs(second_moment - np.eye(3) / 3)) > 1e-6 / 1.5:
+            raise ValueError(
+                "aligned_dipole needs an angular rule that integrates the direction second moments. "
+                "Use the default Cartesian axes or a symmetric Gauss–Legendre × azimuth rule."
+            )
+    paths = None if aligned else cell_center_ray_paths(shape, spacing, directions)
     positions = np.asarray(fields.get("illumination_source_positions_m", inputs.source_positions_m))
     if positions.shape == (3,):
         positions = positions[None, :]
@@ -83,7 +114,19 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         raise ValueError("illumination_source_positions_m must have shape (source, 3) with finite coordinates")
     if positions.shape[0] != len(inputs.source_positions_m) and "illumination_source_luminosity_w_hz" not in fields:
         raise ValueError("supply illumination_source_luminosity_w_hz for the new source positions")
-    stars = prepare_point_source_paths(shape, spacing, positions, grid_origin_m=model.grid_origin_m) if len(positions) else None
+    stars = None
+    if len(positions):
+        if aligned:
+            with np.errstate(over="ignore"):
+                local = positions - np.asarray(model.grid_origin_m)
+            if not np.isfinite(local).all():
+                raise ValueError("point source positions relative to grid_origin_m must be finite")
+            with np.errstate(over="ignore"):
+                nearest = np.clip(np.floor(local / spacing), 0, np.asarray(shape) - 1)
+            if np.any(np.all(local == (nearest + 0.5) * spacing, axis=-1)):
+                raise ValueError("a point source cannot coincide with a cell centre")
+        else:
+            stars = prepare_point_source_paths(shape, spacing, positions, grid_origin_m=model.grid_origin_m)
     boundary = fields.get("illumination_boundary_intensity", inputs.boundary_intensity)
     boundary_shape = None if boundary is None else np.shape(boundary)
     volume_boundary = boundary_angles = None
@@ -106,13 +149,13 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         _IlluminationView(
             camera,
             prepare_camera_boundary_samples(camera, boundary_shape[2:]) if boundary_shape is not None else None,
-            prepare_stellar_camera(camera, positions, grid_origin_m=model.grid_origin_m) if stars is not None else None,
+            prepare_stellar_camera(camera, positions, grid_origin_m=model.grid_origin_m) if len(positions) else None,
             bool(beam is None or camera.basis[2] @ beam >= threshold),
         ) for camera in cameras
     )
     return _PreparedIllumination(
         model, observation, inputs, shape, spacing, directions, weights, paths, stars, positions.copy(),
-        volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix,
+        volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix, optics, frame,
     )
 
 
@@ -178,6 +221,104 @@ def _mueller_inputs(prepared, fields, dtype):
     return jnp.asarray(nodes), jnp.broadcast_to(tables.astype(dtype), (bands, nodes.size, 4, 4))
 
 
+def _volume_incident(faces, prepared):
+    incoming = None if faces is None else sample_boundary_intensity(faces, prepared.volume_boundary)
+    if prepared.boundary_angles is not None:
+        incoming = jnp.where(jnp.asarray(prepared.boundary_angles)[:, None], incoming, 0)
+    return incoming
+
+
+def _camera_incident(faces, view):
+    if faces is None or not view.boundary_active:
+        return None
+    return sample_boundary_intensity(faces, view.boundary)
+
+
+def _continuum_camera_products(diffuse, contrast, direct, incident):
+    background = jnp.zeros_like(diffuse)
+    if incident is not None:
+        background = background.at[..., 0].set(incident.mean(axis=-1))
+    return {
+        "illumination_iquv": diffuse + direct,
+        "illumination_diffuse_iquv": diffuse,
+        "illumination_direct_iquv": direct,
+        "illumination_boundary_iquv": background,
+        "illumination_contrast_iquv": contrast + direct,
+    }
+
+
+def _aligned_band_function(model, fields, density, temperature, prepared, directions, weights, batch, include_mean):
+    optics = prepared.aligned_optics
+    optics = optics._replace(**{
+        name: fields[f"illumination_{name}"] for name in optics._fields if f"illumination_{name}" in fields
+    })
+    dtype = density.dtype
+    optics = broadcast_aligned_optics(optics, len(model.frequencies_hz), density.shape, xp=jnp)
+    optics = type(optics)(*(value.astype(dtype) for value in optics))
+    frame = fields.get("illumination_grain_frame", prepared.grain_frame)
+    grain_frame = aligned_grain_frame(frame, density.shape, xp=jnp).astype(dtype)
+    positions = jnp.asarray(prepared.positions - np.asarray(model.grid_origin_m), dtype=dtype)
+    spacing = jnp.asarray(prepared.spacing, dtype=dtype)
+
+    def band(data):
+        nu, power, faces, coefficients = data
+        real, imag = jnp.broadcast_arrays(
+            coefficients.scattering_jones_real_sqrt_m2_kg, coefficients.scattering_jones_imag_sqrt_m2_kg,
+        )
+        material = prepare_aligned_material(
+            density, coefficients.absorption_tensor_m2_kg, coefficients.retardance_tensor_rad_m2_kg,
+            lax.complex(real, imag), grain_frame,
+        )
+        thermal = planck_nu(nu, temperature)
+        direct_moments = None
+        direct_mean = jnp.zeros_like(density)
+        if positions.shape[0]:
+            direct_moments, direct_mean = aligned_point_sources(
+                material, power, positions, spacing, ray_batch_size=model.ray_batch_size,
+            )
+        incoming = _volume_incident(faces, prepared)
+        solution = solve_aligned_cartesian(
+            material, thermal, directions, weights, spacing, incident_stokes=_unpolarized(incoming),
+            direct_moments=direct_moments, ray_batch_size=model.ray_batch_size,
+        )
+        mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
+        views = []
+        for view in prepared.views:
+            incident = _camera_incident(faces, view)
+            photon = jnp.asarray(view.camera.basis[2], dtype=dtype)
+            sky_x = jnp.asarray(view.camera.basis[0], dtype=dtype)
+            propagation, emissivity = aligned_cartesian_sources(material, thermal, solution.moments, photon, sky_x=sky_x)
+
+            def render(ray_paths, background):
+                return render_aligned_rays(
+                    propagation, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
+                )
+
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
+            direct = jnp.zeros_like(diffuse) if view.stars is None else render_aligned_stellar_camera(
+                material, power, view.stars, photon, sky_x=sky_x,
+            )
+            views.append(_continuum_camera_products(diffuse, contrast, direct, incident))
+        return direct_mean, mean, solution.relative_residual, solution.converged, solution.angular_conservation_error, tuple(views)
+
+    return band, optics
+
+
+def _illumination_products(frequency, results):
+    direct_mean, mean, residual, converged, angular_error, views = results
+    scene = {
+        "illumination_frequency_hz": frequency,
+        "illumination_direct_mean_intensity": direct_mean,
+        "illumination_relative_residual": residual,
+        "illumination_converged": converged,
+    }
+    if mean is not None:
+        scene["illumination_mean_intensity"] = mean
+    if angular_error is not None:
+        scene["illumination_angular_conservation_error"] = angular_error
+    return scene, views
+
+
 def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
@@ -188,8 +329,6 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         key = f"illumination_{name}"
         return density * _band_grid(fields.get(key, default), frequency, density, key)
 
-    absorption = material("kappa_abs_m2_kg")
-    scattering = material("kappa_sca_m2_kg")
     temperature = fields.get("illumination_temperature_k", fields.get("dust_temperature_k", fields.get(
         "temperature_k", model.temperature_k,
     )))
@@ -198,7 +337,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     if (None if boundary is None else np.shape(boundary)) != prepared.boundary_shape:
         raise ValueError("rebuild illumination geometry after changing the boundary array shape")
     boundary = None if boundary is None else jnp.asarray(boundary, dtype=dtype)
-    count = 0 if prepared.stars is None else prepared.stars.distance_m.shape[0]
+    count = prepared.positions.shape[0]
     luminosity = fields.get("illumination_source_luminosity_w_hz")
     if luminosity is None:
         luminosity = jnp.asarray(inputs.source_spectral_luminosity_w_hz, dtype=dtype)
@@ -213,6 +352,14 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     batch = 64 if prepared.observation.oblique is None else prepared.observation.oblique.ray_batch_size
     directions = jnp.asarray(prepared.directions, dtype=dtype)
     weights = jnp.asarray(prepared.weights, dtype=dtype)
+    if prepared.aligned_optics is not None:
+        band, optics = _aligned_band_function(
+            model, fields, density, temperature, prepared, directions, weights, batch, include_mean_intensity,
+        )
+        return _illumination_products(frequency, lax.map(checkpoint(band), (frequency, luminosity, boundary, optics)))
+
+    absorption = material("kappa_abs_m2_kg")
+    scattering = material("kappa_sca_m2_kg")
     paths = RayPaths(prepared.paths.cell_index, jnp.asarray(prepared.paths.length, dtype=dtype))
     stars = prepared.stars
     if stars is not None:
@@ -220,7 +367,6 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             length=jnp.asarray(stars.length, dtype=dtype), distance_m=jnp.asarray(stars.distance_m, dtype=dtype),
             directions=jnp.asarray(stars.directions, dtype=dtype),
         )
-    boundary_angles = prepared.boundary_angles
     cosine, phase = _mueller_inputs(prepared, fields, dtype)
     star_directions = None if stars is None else stars.directions
 
@@ -233,9 +379,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         if stars is not None:
             flux = point_source_flux(power[None], extinction, stars)[0]
             direct_mean = flux.sum(axis=0) / (4 * jnp.pi)
-        incoming = None if faces is None else sample_boundary_intensity(faces, prepared.volume_boundary)
-        if boundary_angles is not None:
-            incoming = jnp.where(jnp.asarray(boundary_angles)[:, None], incoming, 0)
+        incoming = _volume_incident(faces, prepared)
         mean_intensity = angular_error = None
         if matrix is None:
             direct_moments = None if flux is None else rayleigh_point_source_moments(flux, star_directions)
@@ -256,7 +400,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                 mean_intensity = direct_mean + jnp.einsum("a,axyz->xyz", weights / (4 * jnp.pi), solution.intensity[..., 0])
         views = []
         for view in prepared.views:
-            incident = None if faces is None or not view.boundary_active else sample_boundary_intensity(faces, view.boundary)
+            incident = _camera_incident(faces, view)
             photon = jnp.asarray(view.camera.basis[2], dtype=dtype)
             sky_x = jnp.asarray(view.camera.basis[0], dtype=dtype)
             if matrix is None:
@@ -276,32 +420,13 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                         extinction, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
                     )
             diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
-            background = jnp.zeros_like(diffuse)
-            if incident is not None:
-                background = background.at[..., 0].set(incident.mean(axis=-1))
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_stellar_camera(
                 power[None], extinction, view.stars,
             )[0].astype(dtype)
-            views.append({
-                "illumination_iquv": diffuse + direct,
-                "illumination_diffuse_iquv": diffuse,
-                "illumination_direct_iquv": direct,
-                "illumination_boundary_iquv": background,
-                "illumination_contrast_iquv": contrast + direct,
-            })
+            views.append(_continuum_camera_products(diffuse, contrast, direct, incident))
         return direct_mean, mean_intensity, solution.relative_residual, solution.converged, angular_error, tuple(views)
 
-    direct_mean, mean, residual, converged, angular_error, views = lax.map(
+    results = lax.map(
         checkpoint(band), (frequency, absorption, scattering, luminosity, boundary, phase),
     )
-    scene = {
-        "illumination_frequency_hz": frequency,
-        "illumination_direct_mean_intensity": direct_mean,
-        "illumination_relative_residual": residual,
-        "illumination_converged": converged,
-    }
-    if include_mean_intensity:
-        scene["illumination_mean_intensity"] = mean
-    if angular_error is not None:
-        scene["illumination_angular_conservation_error"] = angular_error
-    return scene, views
+    return _illumination_products(frequency, results)

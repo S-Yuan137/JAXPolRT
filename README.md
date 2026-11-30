@@ -2,7 +2,7 @@
 
 [Independent scientific review](docs/scientific_review.md) · [Derivative audit](docs/audit_derivatives.md) · [POLARIS opacity normalization](docs/polaris_normalization.md)
 
-JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth thermal dust and Zeeman line transfer, including overlapping anomalous Zeeman components and magneto-optical dispersion. Scalar and Zeeman line cameras accept supplied, locally solved or three-dimensional non-local molecular populations. The package also provides self-consistent Rayleigh and tabulated Mueller scattering and a full-Stokes formal solver for prescribed coefficients. Observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
+JAXPolRT is a differentiable polarized radiative transfer prototype for astrophysics. It provides finite-depth thermal dust and Zeeman line transfer, including overlapping anomalous Zeeman components and magneto-optical dispersion. Scalar and Zeeman line cameras accept supplied, locally solved or three-dimensional non-local molecular populations. The package also provides multiple scattering with Rayleigh, tabulated Mueller and aligned electric-dipole optical models, and a full-Stokes formal solver for prescribed coefficients. Observation operators turn Stokes spectral cubes into beam-convolved images and complex interferometric visibilities.
 
 [Tutorials by module](docs/tutorials/README.md) · [Forward workflow](docs/forward.md) · [Numerical design](docs/milestones.md#numerical-design) · [Forward roadmap](docs/milestones.md#forward-roadmap) · [Milestones](docs/milestones.md)
 
@@ -158,6 +158,10 @@ Use `cell_center_ray_paths(shape, cell_size, directions)` to prepare the paths f
 ## Tabulated polarized dust scattering
 
 Set `illumination.phase_function = "mueller"` and point `illumination.optical_model` to an NPZ with mass opacities and a normalized, angle-dependent Mueller table. The solver propagates full Stokes radiation through multiple scatterings with spatially varying external illumination and unresolved stars. It accepts random, mirror-symmetric grain ensembles with scalar extinction. Dust temperatures and optical properties are prescribed. The CLI reports a per-band angular conservation diagnostic to help choose a quadrature for the supplied table. [Run the two-band stellar example](docs/tutorials/tabulated-mueller.md) · [Table conventions and solver reference](docs/mueller_cartesian.md)
+
+## Scattering and dichroism from oriented grains
+
+Set `illumination.phase_function = "aligned_dipole"` for reciprocal electric-dipole optical tensors. Supply the mass absorption, complex scattering amplitudes, optional retardance, and a grain frame that may vary by voxel. The continuum solver uses these inputs for polarized thermal emission, direction-dependent extinction and repeated scattering. Unresolved stellar beams can acquire linear and circular polarization in the foreground. Volume paths are generated in blocks and the solution stores nine real coherency components per voxel. [Run the aligned-grain tutorial](docs/tutorials/aligned-dipole.md) · [Optical model and transport reference](docs/aligned_dipole.md)
 
 The finite Gaussian cylinder has the same density grid, vacuum faces and scattering matrix in JAXPolRT and RADMC-3D. It uses 30 K, 870 µm and a peak optical depth of 1. The benchmark saves the Stokes images, RADMC seed samples and a gradient with one entry per density voxel. [Cylinder figure](docs/gaussian_cylinder_diagnostics.png) · [Validation and performance](docs/milestones.md#three-dimensional-gaussian-dust-cylinder)
 

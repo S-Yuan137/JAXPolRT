@@ -1,0 +1,22 @@
+# Generate the NPZ inputs with `python examples/aligned_dipole_scene.py`.
+[input]
+format = "npz"
+path = "../build/aligned_dipole/cloud.npz"
+
+[illumination]
+frequencies_hz = [2.30e11, 3.45e11]
+phase_function = "aligned_dipole"
+optical_model = "../build/aligned_dipole/optical_model.npz"
+ray_batch_size = 8
+
+[illumination.sources.compact]
+position_m = [1.42e13, 1.23e13, 5.15e13]
+spectral_luminosity_w_hz = [7.0e12, 1.6e13]
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+precision = "float64"
+output = "../build/aligned_dipole/products.npz"

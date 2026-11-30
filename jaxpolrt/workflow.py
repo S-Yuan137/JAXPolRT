@@ -22,7 +22,7 @@ from .forward import (
     render_forward, view_product_prefix,
 )
 from .illumination_forward import ILLUMINATION_FIELDS
-from .illumination_input import illumination_file_paths
+from .illumination_input import ALIGNED_OPTICAL_FIELDS, illumination_file_paths
 from .line_model import prepare_line_catalogs
 
 
@@ -102,6 +102,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
         )
         nonnegative = nonnegative or (name in source_fields and name not in (
             "illumination_source_positions_m", "illumination_scattering_cosine", "illumination_mueller_matrix",
+            *ALIGNED_OPTICAL_FIELDS,
         ))
         if nonnegative and np.any(array < 0):
             raise ValueError(f"NPZ {name} must be nonnegative")
@@ -184,7 +185,7 @@ def _product_metadata(config, axes):
             "illumination_relative_residual": (band, "1"),
             "illumination_converged": (band, "1"),
         })
-        if config.illumination.phase_function == "mueller":
+        if config.illumination.phase_function in ("mueller", "aligned_dipole"):
             scene_products["illumination_angular_conservation_error"] = (band, "1")
     if observation.output_contrast and standalone_dust:
         observed["dust_contrast_iquv"] = camera_products["dust_iquv"]
@@ -394,11 +395,11 @@ def main(argv=None):
                     f"illumination scattering failed in {failed.size} bands. "
                     f"First failure at {frequency:.6g} Hz with relative equation residual {residual:.3g}."
                 )
-                if config.illumination.phase_function == "mueller":
+                if config.illumination.phase_function in ("mueller", "aligned_dipole"):
                     angular = np.asarray(products["illumination_angular_conservation_error"])[failed[0]]
                     message += (
                         f" The angular conservation defect is {angular:.3g}. "
-                        "For a narrow phase function, refine illumination.directions and illumination.weights_sr."
+                        "Check the optical model and the illumination angular rule."
                     )
                 raise ValueError(message)
         for line in config.lines:

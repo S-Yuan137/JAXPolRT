@@ -8,11 +8,30 @@ import numpy as np
 from .config import IlluminationConfig
 
 
+class AlignedOpticalInputs(NamedTuple):
+    """Absorption, phase delay and reciprocal dipole channels in the grain frame."""
+
+    absorption_tensor_m2_kg: np.ndarray
+    retardance_tensor_rad_m2_kg: np.ndarray
+    scattering_jones_real_sqrt_m2_kg: np.ndarray
+    scattering_jones_imag_sqrt_m2_kg: np.ndarray
+
+
+ALIGNED_OPTICAL_FIELDS = (
+    *(f"illumination_{name}" for name in AlignedOpticalInputs._fields),
+    "illumination_grain_frame",
+)
+_ALIGNED_TAIL_RANK = (2, 2, 3, 3)
+_ALIGNED_REQUIRED = ("absorption_tensor_m2_kg", "scattering_jones_real_sqrt_m2_kg")
+_OPTICAL_TOLERANCE = 5e-7
+_PSD_ROUNDOFF = 64 * np.finfo(np.float64).eps
+
+
 class IlluminationInputs(NamedTuple):
     """Prescribed inputs sampled at the configured frequencies in SI units."""
 
-    kappa_abs_m2_kg: np.ndarray
-    kappa_sca_m2_kg: np.ndarray
+    kappa_abs_m2_kg: np.ndarray | None
+    kappa_sca_m2_kg: np.ndarray | None
     source_positions_m: np.ndarray
     source_temperatures_k: np.ndarray
     source_radii_m: np.ndarray
@@ -20,6 +39,7 @@ class IlluminationInputs(NamedTuple):
     boundary_intensity: np.ndarray | None
     scattering_cosine: np.ndarray | None = None
     mueller_matrix: np.ndarray | None = None
+    aligned_optics: AlignedOpticalInputs | None = None
 
 
 def illumination_file_paths(config: IlluminationConfig | None) -> tuple[Path, ...]:
@@ -110,23 +130,38 @@ def validate_mueller_table(scattering_cosine, mueller_matrix, *, label="Mueller 
     return cosine, matrix
 
 
-def _spectral_arrays(path, dimensions, sampled_frequency, *, mueller=False):
+def _spectral_archive(path):
     archive = np.load(path, allow_pickle=False)
     if not isinstance(archive, np.lib.npyio.NpzFile):
         raise ValueError(f"illumination spectral model {path} must be a NumPy .npz archive")
-    with archive:
-        arrays = {}
-        phase_keys = ("scattering_cosine", "mueller_matrix") if mueller else ()
-        for key in ("frequency_hz", *dimensions, *phase_keys):
-            if key not in archive:
-                raise ValueError(f"illumination spectral model {path} is missing {key!r}")
-            arrays[key] = _real_array(archive[key], f"{path}: {key}", nonnegative=key not in phase_keys)
-    frequency = arrays.pop("frequency_hz")
+    return archive
+
+
+def _archive_array(archive, path, key, *, nonnegative=False):
+    if key not in archive:
+        raise ValueError(f"illumination spectral model {path} is missing {key!r}")
+    return _real_array(archive[key], f"{path}: {key}", nonnegative=nonnegative)
+
+
+def _spectral_frequency(archive, path, sampled_frequency):
+    frequency = _archive_array(archive, path, "frequency_hz", nonnegative=True)
     if (frequency.ndim != 1 or frequency.size == 0 or np.any(frequency <= 0)
             or np.any(frequency[1:] <= frequency[:-1])):
         raise ValueError(f"{path}: frequency_hz must be a nonempty, positive, strictly increasing vector")
     if np.any((sampled_frequency < frequency[0]) | (sampled_frequency > frequency[-1])):
         raise ValueError(f"{path}: frequency_hz must cover all illumination frequencies")
+    return frequency
+
+
+def _spectral_arrays(path, dimensions, sampled_frequency, *, mueller=False):
+    archive = _spectral_archive(path)
+    with archive:
+        frequency = _spectral_frequency(archive, path, sampled_frequency)
+        phase_keys = ("scattering_cosine", "mueller_matrix") if mueller else ()
+        arrays = {
+            key: _archive_array(archive, path, key, nonnegative=key not in phase_keys)
+            for key in (*dimensions, *phase_keys)
+        }
     result = {}
     for key, expected_ndim in dimensions.items():
         values = arrays[key]
@@ -154,13 +189,161 @@ def _interpolate_frequency(frequency, values, requested):
     return (1 - frac) * values[lower] + frac * values[upper]
 
 
+def _require_tensor_tail(value, rank, key):
+    if value.ndim < rank or value.shape[-2:] != (3, 3) or not value.size:
+        tail = "(channel, 3, 3) with at least one channel" if rank == 3 else "(3, 3)"
+        raise ValueError(f"{key} must end in {tail}")
+
+
+def broadcast_aligned_optics(optics, bands, grid_shape, *, xp=np):
+    """Give every coefficient a band axis, keeping uniform fields compact.
+
+    This only checks array shapes and works with NumPy and traced JAX arrays.
+    Trailing axes are (3, 3) for tensors, and (channel, 3, 3) for Jones data.
+    """
+    normalized = []
+    for value, rank, key in zip(optics, _ALIGNED_TAIL_RANK, AlignedOpticalInputs._fields, strict=True):
+        value = xp.asarray(value)
+        _require_tensor_tail(value, rank, f"illumination_{key}")
+        lead = value.shape[:-rank]
+        if len(lead) in (0, 3):
+            value = value[None, ...]
+        band, *space = value.shape[:-rank]
+        spatial = not space or (
+            len(space) == 3 and all(size in (1, expected) for size, expected in zip(space, grid_shape, strict=True))
+        )
+        if band not in (1, bands) or not spatial:
+            raise ValueError(f"illumination_{key} expects optional frequency and XYZ axes before its tensor axes")
+        if value.dtype.kind not in "fiu":
+            raise ValueError(f"illumination_{key} must be real-valued")
+        normalized.append(xp.broadcast_to(value, (bands, *value.shape[1:])))
+    if normalized[2].shape[-3] != normalized[3].shape[-3]:
+        raise ValueError("real and imaginary scattering Jones tensors must have the same channel count")
+    return AlignedOpticalInputs(*normalized)
+
+
+def aligned_grain_frame(frame, grid_shape, *, xp=np):
+    """Check the static frame layout, preserving the compact shared form."""
+    value = xp.asarray(frame)
+    key = "illumination_grain_frame"
+    _require_tensor_tail(value, 2, key)
+    spatial = value.shape[:-2]
+    if spatial and (len(spatial) != 3 or any(size not in (1, expected) for size, expected in zip(
+        spatial, grid_shape, strict=True,
+    ))):
+        raise ValueError(f"{key} must have shape (3, 3) or shape (nx, ny, nz, 3, 3)")
+    if value.dtype.kind not in "fiu":
+        raise ValueError(f"{key} must be real-valued")
+    return value
+
+
+def _symmetric_tensor(array, label):
+    scale = np.max(np.abs(array), axis=(-2, -1), keepdims=True)
+    scaled = array / np.where(scale > 0, scale, 1)
+    transpose = scaled.swapaxes(-1, -2)
+    if np.any(np.abs(scaled - transpose) > _OPTICAL_TOLERANCE):
+        raise ValueError(f"{label} must be symmetric across its last two axes")
+    return 0.5 * (scaled + transpose)
+
+
+def _check_aligned_physics(optics, label, *, interpolated=False):
+    absorption, retardance, real, imag = optics
+    symmetric = _symmetric_tensor(absorption, f"{label}: absorption_tensor_m2_kg")
+    # Negative absorption can amplify radiation over thick cells. Allow
+    # only eigensolver roundoff, even for arrays originally stored in FP32.
+    if np.any(np.linalg.eigvalsh(symmetric) < -_PSD_ROUNDOFF):
+        raise ValueError(f"{label}: absorption_tensor_m2_kg must be positive semidefinite. Use FP64 near a zero mode.")
+    _symmetric_tensor(retardance, f"{label}: retardance_tensor_rad_m2_kg")
+    _symmetric_tensor(real, f"{label}: scattering_jones_real_sqrt_m2_kg (reciprocity)")
+    _symmetric_tensor(imag, f"{label}: scattering_jones_imag_sqrt_m2_kg (reciprocity)")
+
+    # Include singleton spatial axes only when needed to align the band and
+    # channel axes of homogeneous and spatially varying coefficients.
+    if real.ndim < imag.ndim:
+        real = real.reshape(real.shape[0], 1, 1, 1, *real.shape[-3:])
+    elif imag.ndim < real.ndim:
+        imag = imag.reshape(imag.shape[0], 1, 1, 1, *imag.shape[-3:])
+    axes = (-3, -2, -1)
+    scale = np.maximum(np.max(np.abs(real), axis=axes, keepdims=True), np.max(np.abs(imag), axis=axes, keepdims=True))
+    scale = np.where(scale > 0, scale, 1)
+    jones = real / scale + 1j * (imag / scale)
+    adjoint = jones.swapaxes(-1, -2).conj()
+    inward = np.sum(adjoint @ jones, axis=-3)
+    outward = np.sum(jones @ adjoint, axis=-3)
+    magnitude = np.max(np.maximum(np.abs(inward), np.abs(outward)), axis=(-2, -1), keepdims=True)
+    if np.any(np.abs(inward - outward) > _OPTICAL_TOLERANCE * magnitude):
+        guidance = " Tabulate the requested frequencies explicitly." if interpolated else ""
+        raise ValueError(f"{label}: the sum of T†T must equal the sum of TT† over Jones channels.{guidance}")
+
+
+def _aligned_optics_arrays(arrays):
+    # The second and fourth inputs are optional, with physically inert defaults.
+    absorption = arrays["absorption_tensor_m2_kg"]
+    real = arrays["scattering_jones_real_sqrt_m2_kg"]
+    retardance = arrays.get("retardance_tensor_rad_m2_kg")
+    imag = arrays.get("scattering_jones_imag_sqrt_m2_kg")
+    if retardance is None:
+        retardance = np.zeros((3, 3), dtype=np.float64)
+    if imag is None:
+        imag = np.zeros(real.shape[-3:], dtype=np.float64)
+    return AlignedOpticalInputs(absorption, retardance, real, imag)
+
+
+def _aligned_optical_model(path, sampled_frequency):
+    with _spectral_archive(path) as archive:
+        frequency = _spectral_frequency(archive, path, sampled_frequency)
+        arrays = {}
+        for rank, key in zip(_ALIGNED_TAIL_RANK, AlignedOpticalInputs._fields, strict=True):
+            if key not in archive and key not in _ALIGNED_REQUIRED:
+                continue
+            value = _archive_array(archive, path, key)
+            _require_tensor_tail(value, rank, f"{path}: {key}")
+            if value.ndim != rank + 1 or value.shape[0] != frequency.size:
+                raise ValueError(f"{path}: {key} must lead with frequency_hz and have no spatial axes")
+            arrays[key] = value
+    optics = broadcast_aligned_optics(_aligned_optics_arrays(arrays), frequency.size, ())
+    _check_aligned_physics(optics, str(path))
+    sampled = AlignedOpticalInputs(*(_interpolate_frequency(frequency, value, sampled_frequency) for value in optics))
+    _check_aligned_physics(sampled, f"{path} at the requested frequencies", interpolated=True)
+    return sampled
+
+
+def prepare_aligned_optical_inputs(config, fields, grid_shape, *, optical_inputs=None):
+    """Resolve and validate grain-frame optical coefficients outside JAX tracing."""
+    if optical_inputs is None and config.optical_model is not None:
+        optical_inputs = _aligned_optical_model(config.optical_model, np.asarray(config.frequencies_hz))
+    for name in ("kappa_abs_m2_kg", "kappa_sca_m2_kg", "scattering_cosine", "mueller_matrix"):
+        if f"illumination_{name}" in fields:
+            raise ValueError(f"illumination_{name} is incompatible with aligned_dipole optical tensors")
+    arrays = {} if optical_inputs is None else optical_inputs._asdict()
+    for key in AlignedOpticalInputs._fields:
+        native = f"illumination_{key}"
+        if native in fields:
+            arrays[key] = _real_array(fields[native], native)
+    for key in _ALIGNED_REQUIRED:
+        if key not in arrays:
+            raise ValueError(f"aligned_dipole requires {key} in the optical model or illumination_{key} in scene arrays")
+    optics = broadcast_aligned_optics(_aligned_optics_arrays(arrays), len(config.frequencies_hz), grid_shape)
+    _check_aligned_physics(optics, "aligned_dipole")
+    frame = aligned_grain_frame(_real_array(
+        fields.get("illumination_grain_frame", np.eye(3)), "illumination_grain_frame",
+    ), grid_shape)
+    transpose = frame.swapaxes(-1, -2)
+    if np.any(np.abs(frame) > 1 + _OPTICAL_TOLERANCE) or np.any(
+        np.abs(transpose @ frame - np.eye(3)) > _OPTICAL_TOLERANCE
+    ) or np.any(np.linalg.det(frame) <= 0):
+        raise ValueError("illumination_grain_frame must have orthonormal columns and positive determinant")
+    return optics, frame
+
+
 def load_illumination_inputs(config: IlluminationConfig) -> IlluminationInputs:
     """Load NPZ inputs outside JIT, with linear interpolation within their bands.
 
     Optical tables contain one-dimensional frequency_hz, kappa_abs_m2_kg
     and kappa_sca_m2_kg. Mueller phases optionally add scattering_cosine
     and mueller_matrix with shape (frequency, n_mu, 4, 4), in the
-    scattering-plane frame. Stellar tables contain one-dimensional frequency_hz
+    scattering-plane frame. Aligned dipole tables supply grain-frame absorption
+    and Jones tensors in place of scalar opacities. Stellar tables contain one-dimensional frequency_hz
     and spectral_luminosity_w_hz. Spatial boundary tables contain vector
     frequency_hz and specific_intensity with axes (frequency, face, u, v).
     All tables cover the required bands without extrapolation. Blackbody
@@ -170,7 +353,12 @@ def load_illumination_inputs(config: IlluminationConfig) -> IlluminationInputs:
     """
     frequency = np.asarray(config.frequencies_hz, dtype=np.float64)
     opacity_fields = {"kappa_abs_m2_kg": 1, "kappa_sca_m2_kg": 1}
-    if config.optical_model is None:
+    aligned_optics = None
+    if config.phase_function == "aligned_dipole":
+        opacities = {}
+        if config.optical_model is not None:
+            aligned_optics = _aligned_optical_model(config.optical_model, frequency)
+    elif config.optical_model is None:
         opacities = {
             key: np.broadcast_to(np.asarray(getattr(config, key), dtype=np.float64), frequency.shape)
             for key in opacity_fields
@@ -198,7 +386,7 @@ def load_illumination_inputs(config: IlluminationConfig) -> IlluminationInputs:
             raise ValueError(f"{config.boundary}: specific_intensity requires six faces in -x,+x,-y,+y,-z,+z order")
     positions = np.asarray([source.position_m for source in config.sources], dtype=np.float64).reshape(-1, 3)
     return IlluminationInputs(
-        opacities["kappa_abs_m2_kg"], opacities["kappa_sca_m2_kg"],
+        opacities.get("kappa_abs_m2_kg"), opacities.get("kappa_sca_m2_kg"),
         positions, temperatures, radii, luminosity, boundary, opacities.get("scattering_cosine"),
-        opacities.get("mueller_matrix"),
+        opacities.get("mueller_matrix"), aligned_optics,
     )

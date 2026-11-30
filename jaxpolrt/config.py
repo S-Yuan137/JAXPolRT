@@ -87,6 +87,7 @@ class IlluminationConfig:
     directions: tuple[tuple[float, float, float], ...] | None = None
     weights_sr: tuple[float, ...] | None = None
     phase_function: str = "rayleigh"
+    ray_batch_size: int = 64
 
 
 @dataclass(frozen=True)
@@ -432,13 +433,19 @@ def _illumination_config(values, base):
     frequency = _vector(_required(values, section, "frequencies_hz"), f"{section}.frequencies_hz", positive=True)
     if len(frequency) != len(set(frequency)):
         raise ValueError("illumination.frequencies_hz must contain distinct frequencies")
+    phase = _choice(
+        values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
+    )
     optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
     opacities = {}
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
         value = values.get(key)
-        if optical_model is not None and value is not None:
+        if phase == "aligned_dipole":
+            if value is not None:
+                raise ValueError(f"illumination.{key} is incompatible with aligned_dipole. Supply optical tensors.")
+        elif optical_model is not None and value is not None:
             raise ValueError(f"illumination.{key} cannot be combined with illumination.optical_model")
-        if optical_model is None:
+        elif optical_model is None:
             value = _scalar_or_vector(0 if value is None else value, f"{section}.{key}", minimum=0)
             if isinstance(value, tuple) and len(value) != len(frequency):
                 raise ValueError(f"illumination.{key} must be scalar or have one value per illumination frequency")
@@ -469,7 +476,8 @@ def _illumination_config(values, base):
         frequencies_hz=frequency,
         temperature_k=_number(values.get("temperature_k", 0), f"{section}.temperature_k", minimum=0),
         optical_model=optical_model,
-        phase_function=_choice(values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller")),
+        phase_function=phase,
+        ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -915,5 +923,7 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         illumination = result["illumination"]
         if illumination["phase_function"] == "rayleigh":
             illumination.pop("phase_function")
+        if illumination["ray_batch_size"] == 64 and config.illumination.phase_function != "aligned_dipole":
+            illumination.pop("ray_batch_size")
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

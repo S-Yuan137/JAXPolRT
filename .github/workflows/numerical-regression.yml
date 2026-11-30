@@ -27,6 +27,7 @@ jobs:
           JAX_ENABLE_X64: '1'
       - run: python benchmarks/scattering_decimal_audit.py --strict
       - run: python -m benchmarks.mueller_cartesian
+      - run: python -m benchmarks.aligned_cartesian
   scientific-stress:
     if: github.event_name == 'workflow_dispatch' && inputs.strict_stress
     runs-on: ubuntu-latest

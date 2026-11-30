@@ -8,6 +8,7 @@ The shared `jaxpolrt forward` command and `run_forward` Python function use the 
 | Render polarized dust continuum and OH Zeeman maps | [CoreFinder dust and Zeeman maps](../forward.md#dust-polarization-and-zeeman-maps) · [Thermal dust API and examples](../../README.md#optically-thin-thermal-dust) |
 | Supply stellar spectra and directional illumination | [Sources, dust optical tables and boundary maps](../forward.md#illumination-from-toml-and-model-files) · [Cartesian Rayleigh example](../../README.md#rayleigh-scattering-on-a-cartesian-grid) |
 | Render polarized scattering with a custom dust model | [Generate a two-band table, illuminate a cloud with a star and refine the angular rule](tabulated-mueller.md) · [Exact table format and solver reference](../mueller_cartesian.md) |
+| Model aligned grains and foreground stellar polarization | [Run a cloud with a twisting grain frame and differentiate its camera](aligned-dipole.md) · [Electric-dipole tensor reference](../aligned_dipole.md) |
 | Supply level populations or solve local molecular excitation | [OH and CN non-LTE TOML examples](../forward.md#non-lte-polarized-spectra) · [CO escape-probability benchmark](../../README.md#non-lte-co-excitation-and-imaging) |
 | Solve a cloud's three-dimensional non-local excitation | [Generate a cloud, run two views and trace abundance](nonlocal-3d.md) · [Solver reference](../nonlocal_cartesian.md) |
 | Solve a temperature or population equilibrium in Python | [Dust equilibrium and plane-parallel excitation](../forward.md#equilibrium-temperatures-and-populations) |

@@ -1,5 +1,12 @@
 """Differentiable polarized radiative transfer in JAX."""
 
+from .aligned_cartesian import (
+    aligned_cartesian_sources,
+    aligned_point_sources,
+    render_aligned_rays,
+    solve_aligned_cartesian,
+)
+from .aligned_optics import prepare_aligned_material
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
 from .catalogs import load_anomalous_catalog, load_lamda_catalog
@@ -65,6 +72,8 @@ __all__ = [
     "RayPaths",
     "PointSourcePaths",
     "ForwardConfig",
+    "aligned_cartesian_sources",
+    "aligned_point_sources",
     "apply_spectral_channels",
     "baselines_in_wavelengths",
     "blackbody_spectral_luminosity",
@@ -95,6 +104,7 @@ __all__ = [
     "point_source_flux",
     "point_source_mean_intensity",
     "population_line_coefficients",
+    "prepare_aligned_material",
     "prepare_conservative_projection",
     "prepare_forward_camera",
     "prepare_forward_illumination",
@@ -108,6 +118,7 @@ __all__ = [
     "radio_frequency_offset",
     "rayleigh_point_source_moments",
     "rayleigh_scattering_emissivity",
+    "render_aligned_rays",
     "render_forward",
     "render_gaussian_line",
     "render_gaussian_spectrum",
@@ -120,6 +131,7 @@ __all__ = [
     "rotate_stokes",
     "run_forward",
     "sample_stokes_visibilities",
+    "solve_aligned_cartesian",
     "solve_dust_equilibrium",
     "solve_escape_probability",
     "solve_nonlocal_slab",
