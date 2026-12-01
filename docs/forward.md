@@ -1,5 +1,7 @@
 # Forward workflow
 
+English · [简体中文](forward.zh-CN.md)
+
 Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids.
 
 ```sh
@@ -499,7 +501,7 @@ python examples/corefinder_maps.py /tmp/core_forward_fine.npz --output-dir /tmp/
 
 The dust maps use continuum contrast relative to the unpolarized incident background. The linear polarization fraction is $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$ wherever this denominator is positive. The sticks show electric vectors at angle $\tfrac12\operatorname{atan2}(U,Q)$ in the camera sky basis. They have a $180^\circ$ ambiguity. The sky plane is $(-x,+y)$ for this view. [Dust polarization figure](corefinder_dust_polarization.png)
 
-The OH map fits $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$ using the background-subtracted line, with $a$ a fitted nuisance coefficient. The fit uses `line_frequency_offset_hz` in decreasing order as receding velocity increases. A constant frequency shift leaves $mathrm{d}I/\mathrm{d}\nu$ unchanged. The comparison map shows the simulated field weighted by mass along the same rays. The plots include both fields, their signed difference and the relative residual in Stokes V. This noiseless calculation has a median absolute difference of 0.64 μG between the two fields and a median relative V residual of 10.3%. The fit is an effective one-field summary of each finite-depth spectrum. Over the same field of view, keeping 193 of the 385 channels changes the median fitted field by 0.12 μG in absolute value, and keeping 49 changes it by 2.33 μG. [Zeeman figure](corefinder_zeeman.png) · [Map statistics](corefinder_maps_report.json)
+The OH map fits $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$ using the background-subtracted line, with $a$ a fitted nuisance coefficient. The fit uses `line_frequency_offset_hz` in decreasing order as receding velocity increases. A constant frequency shift leaves $\mathrm{d}I/\mathrm{d}\nu$ unchanged. The comparison map shows the simulated field weighted by mass along the same rays. The plots include both fields, their signed difference and the relative residual in Stokes V. This noiseless calculation has a median absolute difference of 0.64 μG between the two fields and a median relative V residual of 10.3%. The fit is an effective one-field summary of each finite-depth spectrum. Over the same field of view, keeping 193 of the 385 channels changes the median fitted field by 0.12 μG in absolute value, and keeping 49 changes it by 2.33 μG. [Zeeman figure](corefinder_zeeman.png) · [Map statistics](corefinder_maps_report.json)
 
 ### Unit conversion and precision
 

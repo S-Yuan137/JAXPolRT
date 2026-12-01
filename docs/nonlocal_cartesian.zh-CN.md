@@ -1,0 +1,176 @@
+# 笛卡尔网格非 LTE 分子激发技术参考
+
+[English](nonlocal_cartesian.md) · 简体中文
+
+M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md)
+
+## 模型假设
+
+- 规则笛卡尔体素内的材料分段常数。每条谱线跃迁使用独立的传输窗口。线型采用高斯分布，并在局部气体静止系中采用完全频率重分布。
+- 激发计算使用每条跃迁的标量辐射和未分裂线型。`zeeman_nonlocal` 相机把求得的母能级布居传递给 Zeeman 分量模型，并对磁子能级采用统计布居。此闭合的适用范围为可由标量辐射描述的激发过程。磁子能级取向，以及 Zeeman 分裂或谱线重叠对激发的反馈，超出该范围。
+- 开放边界处所有入射射线使用相同的给定黑体温度，每个窗口的光子占据数在跃迁静止频率处求值。激发模型考虑气体谱线辐射。若相机在谱线窗口中包含尘埃模型，其系数使用已收敛的气体布居与给定尘埃参数。
+- 求解器假设速率稳态、含分子的体素在谱线中心有非负消光系数，且超出该被动模型的脉泽饱和另需处理。物理或数值检查失败时，相应解标记为无效。
+
+## 坐标、单位和射线几何
+
+数组按世界坐标 `(x, y, z)` 排列。预计算路径中的展平体素索引使用 C 顺序，`z` 变化最快。位置、速度和角度方向应采用相同世界参考系。射线追踪器的位置以网格最低坐标角为原点，在底层几何构建器中这个原点是 `(0, 0, 0)`。
+
+对于静止频率为 $\nu_0$ 的一条跃迁，激发使用有符号的频率偏移速度坐标
+
+$$
+u = c\,\frac{\nu-\nu_0}{\nu_0}.
+$$
+
+`directions` 的每一行都是单位光子传播向量 $\hat{\boldsymbol n}$，从来光侧边界指向目标体素。在这条射线上，速度为 $\boldsymbol v$ 的体素的线型中心为 $u=\hat{\boldsymbol n}\cdot\boldsymbol v$。正 $u$ 对应较高频率。公共相机接口以从观测者指向云内的视线定义深度与正的退行方向。给定相机射线的光子方向与视线相反，因此退行气体的 $u$ 为负。相机配置的速度网格与激发角度网格分别设置。[观测者与 Stokes 约定](forward.zh-CN.md#observer-convention)
+
+`cell_center_ray_paths(shape, cell_size, directions)` 从每个体素中心逆光追踪到来光侧边界，提供由近及远的路径。返回数组 `cell_index` 和 `length` 的形状均为 `(angle, nx*ny*nz, segment)`。长度以 m 为单位，零长度填充不贡献光学深度和发射。首段从目标体素中心到来光侧体素面，长度为中央弦长的一半，因为射线经过长方体体素的中心。
+
+对每个目标和方向，求解器先从边界穿过远端线段传播辐射，直至目标体素中央弦的入口。随后在系数恒定的传输方程下，**精确积分整条中央弦上的平均强度**。每个体素、每个方向使用一条穿过中心的特征线。完整体积平均还需对平行射线的横向位置积分。对一般三维场，两种平均的差异属于空间离散误差。在横向足够宽的平行平面层中，如果所有采样射线只穿过 $z$ 向边界，中央弦和一维平行平面求解器覆盖相同的层内线段。比较两种离散时应使用一致的方向和谱求积。
+
+## 线型与频率覆盖
+
+多普勒标准差 $\sigma_{\hat n}$ 的单位为 m/s。基准线宽由热展宽和微湍流展宽确定。若提供三个对角速度方差 $s_j^2$，其沿射线的贡献为
+
+$$
+\sigma_{\hat n}^2 = \sigma_{\rm base}^2 + \sum_j \hat n_j^2 s_j^2.
+$$
+
+谱线线型写成有符号的频率偏移速度的函数。
+
+$$
+\phi_{\hat n}(u)=
+\frac{\exp[-(u-\hat{\boldsymbol n}\cdot\boldsymbol v)^2/(2\sigma_{\hat n}^2)]}
+     {\sqrt{2\pi}\,\sigma_{\hat n}}.
+$$
+
+对递增的激发网格 `channel_velocity_m_s`，求解器在 $u$ 上使用梯形求积。每个体素、每个方向的独立线型给出原始面积 $q=\sum_k \phi_{\hat n}(u_k)\,\Delta u_k$。用线型加权光子占据数时除以 $q$，而正式传输系数仍用每个通道中心处的连续高斯线型。进行角平均之前，角度权重除以其总和。
+
+输出方向和目标体素上的最小、最大原始线型面积。若 `minimum_profile_coverage = p`，则允许区间为以 1 为中心的 $[p,\,2-p]$。面积偏小可能源于线翼截断或窄线欠分辨。窄线采样过少时，面积也可能大于 1。即使离散速率平衡已经收敛，线型面积检查失败也会使物理输出无效。
+
+可以先让网格两端超出所有 $\hat{\boldsymbol n}\cdot\boldsymbol v$ 极值若干个多普勒宽度，并在最窄线型的一个标准差内布置多个采样点。检查线型面积接近 1，再分别扩大覆盖范围和提高采样精度。积分谱线观测量及其梯度应在研究所需精度内稳定。
+
+## 辐射和统计平衡
+
+记目标体素下、上能级的分数为 $f_l$ 和 $f_u$，统计权重比为 $r=g_u/g_l$，并令 $\Delta=r f_l-f_u$。受激发射通过 $\Delta$ 降低净光学深度。谱线传输变量为光子占据数 $n_\nu$，按跃迁静止频率换算 $I_\nu = 2h\nu_0^3 n_\nu/c^2$。在系数恒定的体素中，传输方程与线段光学深度为
+
+$$
+\frac{d n_\nu}{ds}
+ = a\,\phi_{\hat n}(u)\,[f_u-\Delta n_\nu],
+\qquad
+a = \frac{A_{ul}}{8\pi}\left(\frac{c}{\nu_0}\right)^3 n_{\rm mol},
+\qquad \tau=a\,\phi_{\hat n}(u)\,\Delta\,\ell .
+$$
+
+其中 $n_{\rm mol}$ 是分子数密度，单位 m$^{-3}$。$\ell$ 是线段长度，单位 m。用占据数单位定义积分自发发射项 $Q=a\,\phi_{\hat n}(u)\,f_u\,\ell$。若入射占据数为 $n_{\rm in}$，出射占据数与线段平均占据数为
+
+$$
+\begin{aligned}
+n_{\rm out} &= e^{-\tau} n_{\rm in}+\beta(\tau)Q, \\
+n_{\rm mean} &= \beta(\tau)n_{\rm in}+\gamma(\tau)Q, \\
+\beta(\tau)&=\frac{1-e^{-\tau}}{\tau},
+\qquad
+\gamma(\tau)=\frac{1-\beta(\tau)}{\tau}.
+\end{aligned}
+$$
+
+零光学深度的稳定极限为 $\beta=1$ 与 $\gamma=1/2$。发射和消光独立进入方程，因此透明线段仍可发射。边界输入为 $[\exp(h\nu_0/k_B T_{\rm bg})-1]^{-1}$，零温时采用其物理极限。
+
+$n_{\rm mean}$ 的高斯线型与角度平均为 $\bar n$。给定 $\bar n$ 时，向下、向上的辐射速率分别为 $A_{ul}(1+\bar n)$ 和 $A_{ul}r\,\bar n$。速率方程中的净下行贡献是 $A_{ul}(f_u-\Delta\bar n)$。对每条射线，局部线段满足 $\Delta\gamma Q=f_u(1-\beta)$。代入后，可用以下等价表达式描述同一辐射平衡。
+
+$$
+A_{ul}\left[f_u\,\langle\beta\rangle-\Delta\,\langle\beta\,n_{\rm in}\rangle\right],
+$$
+
+尖括号表示角度与线型平均。更新布居时，求解器使用 Lambda 算符的这一局部贡献。来自其他体素的入射辐射取自上一次迭代，同一体素的自发项由解析线段因子处理。收敛后，物理速率平衡按包含同一体素发射在内的完整占据数计算。
+
+向下碰撞速率按每个分子给出，单位 s$^{-1}$。求解器按细致平衡重建向上速率 $C_{lu}=C_{ul}r\,\exp[-(E_u-E_l)/(k_B T_{\rm gas})]$。谱表工作流使用保留的 LAMDA 表项，并根据相对 H$_2$ 的丰度得到碰撞伙伴数密度。相机的 `transitions` 选择观测跃迁，保留能级之间的所有辐射跃迁都进入布居计算。
+
+## 收敛与微分
+
+每次全局迭代用当前布居分数计算传输，再求解归一化的局部速率矩阵。逐体素输出的诊断量为最大能级速率不平衡量除以正布居速率的总周转量，并对零周转量设置数值下限。全局验收同时要求迭代间的最大相对变化不超过 `tolerance`，每个体素的物理平衡残差和分数归一化残差不超过 `5 * tolerance`。同时检查布居分数与占据数非负、含分子的体素满足被动消光、输入有效且谱覆盖充分。试探迭代中把负消光裁剪至被动极限。在净消光为零时，传输使用被动侧的导数，最终验收仍使用原来的带符号布居差。若检查失败，求解器保留标量诊断与平衡误差，将全部布居分数和占据数数组置为 NaN。CLI 会在写入归档前报告非局域激发失败。
+
+JVP 和 VJP 对收敛的速率方程 $F(f,\theta)=0$ 求导。JVP 求解 $F_f\,\dot f=-F_\theta\,\dot\theta$，反向计算求解转置方程。矩阵自由的 GMRES 检查原线性方程的相对残差，经由独立于非线性求解的验收。于是原值即使有效，切向或转置求解达到迭代上限时导数仍可能无效。求导时几何、角度和频率采样数量以及真空拓扑保持固定。分子数密度和向下碰撞速率均为零的体素视为空体素，约定布居分数为零，并沿零消光路径传输辐射。在这样的体素中加入会碰撞并发射谱线的分子介质时，跨越真空的导数需要单独做极限计算。
+
+定量检验收敛及导数时使用 FP64。应用中应分别检验角度、频率、空间和迭代收敛。在解读 JVP 或 VJP 对照之前，先匹配正演观测量及其离散设置。离散平衡方程的精确解对应所选采样分辨率下的给定模型。
+
+## 底层 Python API
+
+在 JIT 外一次性准备几何路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
+
+```python
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from jaxpolrt import cell_center_ray_paths, solve_nonlocal_cartesian
+
+jax.config.update("jax_enable_x64", True)
+shape = (2, 2, 2)
+directions = np.concatenate((np.eye(3), -np.eye(3)))
+angle_weights = np.full(6, 4 * np.pi / 6)
+paths = cell_center_ray_paths(shape, 1e14, directions)
+
+
+def populations(molecule_density_m3):
+    return solve_nonlocal_cartesian(
+        level_energies_k=jnp.array([0.0, 5.5319]),
+        level_weights=jnp.array([1.0, 3.0]),
+        upper_level=jnp.array([1]),
+        lower_level=jnp.array([0]),
+        frequency_hz=jnp.array([115.271202e9]),
+        einstein_a_s=jnp.array([7.203e-8]),
+        collision_down_s=jnp.array([[0.0, 0.0], [2e-7, 0.0]]),
+        molecule_density_m3=molecule_density_m3,
+        sigma_velocity_m_s=120.0,
+        temperature_k=14.0,
+        channel_velocity_m_s=jnp.linspace(-1200, 1200, 81),
+        directions=directions,
+        angle_weights=angle_weights,
+        paths=paths,
+    )
+
+
+density = jnp.full(shape, 2e5)
+solution = jax.jit(populations)(density)
+if not bool(solution.converged):
+    raise RuntimeError("non-local populations did not meet the acceptance checks")
+print(solution.fractions.shape)
+```
+
+这个两能级示例用给定速率和粗六轴规则演示 API。实际应用应选用有物理依据的碰撞谱表和达到收敛的角度规则。在底层求解器中，`level_energies_k` 是以 K 表示的 $E/k_B$，而 `upper_level` 和 `lower_level` 是从 0 起算的数组索引。TOML 中的谱表编号从 1 起算。`collision_down_s` 的末两轴为能级 `(from, to)`，只需给定非对角的向下速率。`molecule_density_m3` 提供三维网格，其他材料字段可广播到这个网格。一般流场在 `velocity_m_s` 中提供世界 XYZ 分量。标量表示均匀的世界 $+z$ 速度分量。`velocity_variance_m2_s2` 可选，接收对角方差的 XYZ 向量。标量方差对各方向的贡献相同。`background_temperature_k` 是非负标量，默认为 2.725 K。
+
+| 结果 | 形状和用途 |
+| --- | --- |
+| `fractions` | `(nx, ny, nz, level)`。含分子体素中归一化的布居分数。乘以分子数密度后用于计算相机系数。 |
+| `mean_photon_occupation` | `(nx, ny, nz, transition)`。按辐射跃迁数组顺序排列，经角度和线型平均得到的无量纲光子占据数。 |
+| `iterations` | 全局非线性布居更新次数，标量。 |
+| `relative_balance_error` | `(nx, ny, nz)`。各体素的物理速率残差。 |
+| `converged` | 覆盖整个场景的收敛标志，标量。 |
+| `minimum_profile_coverage`、`maximum_profile_coverage` | 归一化前原始线型面积的极值，均为标量。 |
+
+对于命名谱线组，`prepare_nonlocal_geometry(config, fields)` 准备 `render_forward(..., nonlocal_geometry=geometry)` 所用的路径状态。通过现有辅助函数准备谱表和斜视相机。共享的 `run_forward` 与 CLI 会自动完成这些准备步骤。[配置与输出教程](tutorials/nonlocal-3d.zh-CN.md)
+
+## 配置项
+
+当 `mode = "nonlocal"` 或 `mode = "zeeman_nonlocal"` 时，需要 `[lines.<name>.nonlocal_excitation]` 表。把激发设置放在该表中，把相机的退行速度为正的通道设置放在谱线表或观测表中。`background_temperature_k` 和 `collider_fractions` 属于谱线表，该表还接受 `levels` 指定保留谱表最前面的若干能级。非局域计算使用体素之间真实的几何路径长度。
+
+| `nonlocal_excitation` 中的键 | 默认值 | 含义 |
+| --- | --- | --- |
+| `velocity_min_m_s`、`velocity_max_m_s` | 必填 | 激发网格两个端点，以有符号的频移速度表示。 |
+| `channels` | 必填 | 等间距的激发采样数，含两个端点，至少为 2。底层 Python API 也接受非均匀网格。 |
+| `polar_order`、`azimuth_count` | `4`、`8` | 球面上的 Gauss–Legendre 方向余弦节点数和均匀方位角数。 |
+| `directions`、`weights_sr` | 自动生成规则 | 可选的一对数组，含单位 XYZ 方向与严格为正、总和为 $4\pi$ 的立体角权重。两者一起提供时覆盖自动生成规则。 |
+| `ray_batch_size` | `64` | 一次谱传输块中的目标射线数上限。 |
+| `minimum_profile_coverage` | `0.995` | 线型面积允许区间的下端点。上端点为 `2 - minimum_profile_coverage`。 |
+| `max_iterations` | `500` | 全局布居迭代次数上限。 |
+| `tolerance` | FP64 为 `2e-10`，FP32 为 `2e-5` | 布居更新的相对收敛目标。 |
+| `linear_tolerance` | `tolerance` | 隐式切向方程和转置方程求解的相对残差目标。 |
+| `linear_max_iterations` | `16` | GMRES 重启周期数上限，每个周期至多 32 步。 |
+
+如 `--set lines.co.nonlocal_excitation.channels=161` 这样的命令行覆盖项只改变布居求解器。要改变观测通道，则在对应的谱线表或观测表中另设 `line_channels`。做局部对照时，把谱线 `mode` 设为 `"escape_probability"`，通过 `--set lines.co.nonlocal_excitation=false` 清除非局域表，并提供 `escape_length_m`。[完整 TOML 示例](tutorials/nonlocal-3d.zh-CN.md)
+
+## 工作内存与规模扩展
+
+设 $N$ 为体素数、$A$ 为方向数、$L$ 为每条路径填充后的线段数、$C$ 为激发通道数、$T$ 为辐射跃迁数、$B$ 为每块射线数。填充路径几何保存 $O(ANL)$ 个索引和长度。辐射扫描每次处理一个方向和一条跃迁，对当前射线块逐线段推进远端辐射递推。一条线段的辐射状态规模为 $BC$，一个方向的线型规模为 $NC$。非线性平衡还要保存保留能级的碰撞和速率矩阵、布居与占据数场。调整 `ray_batch_size` 可以限制谱传输的工作内存，路径表大小由几何决定。
+
+一次传输的开销约为 $O(TANLC)$，再加上各体素独立的稠密速率方程求解。隐式切向和伴随求解会反复应用线性化的辐射和速率算符，开销取决于条件数与线性容差。反向计算借助检查点重算传输中间量，避免保存每次非线性迭代。放大网格或增加角度时，应衡量静态路径存储、编译与实际峰值内存。对更大的云体，应在与独立参考相同的角度和频率精度下量化性能。[教程与收敛工作流](tutorials/nonlocal-3d.zh-CN.md)

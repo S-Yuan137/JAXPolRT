@@ -1,5 +1,7 @@
 # Polarized scattering from tabulated dust models
 
+English · [简体中文](tabulated-mueller.zh-CN.md)
+
 This tutorial renders a small cloud with prescribed dust temperatures, an external compact continuum source and a two-band Mueller phase table. It uses the same `jaxpolrt forward` command as the Rayleigh and molecular-line examples. The scene and dust table are generated locally. [Forward configuration](../forward.md#illumination-from-toml-and-model-files)
 
 ## 1. Generate the scene and run the camera

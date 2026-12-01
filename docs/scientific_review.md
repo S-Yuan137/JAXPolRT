@@ -1,5 +1,7 @@
 # Scientific review and numerical hardening
 
+English · [简体中文](scientific_review.zh-CN.md)
+
 This review records audits of the shipped forward models and their derivatives on JAX 0.12.1 in FP64 on CPU, including M16, M17 and later transport additions. The acceptance criteria are forward physics, residuals, derivative equations and reproducible observables. Inversion success is outside these acceptance criteria.
 
 ## Convergence and derivatives
@@ -42,7 +44,7 @@ The fixed finite probe for additive vacuum density still differs from the analyt
 
 For an $N^3$ grid, fixed angular count $A$ and $O(N)$ segments per ray, storing a padded path for every angle and target cell requires $O(AN^4)$ memory. The conservative bound with int32 cell indices and FP64 lengths is $12AN^3(3N-2)$ bytes. At $N=64$ and $A=128$ this is about 76.5 GB before coefficients and differentiation workspaces.
 
-An investigated transport sweep that generates and consumes geometry by direction and target-cell blocks reduces simultaneously stored geometry. It preserves the same piecewise-constant ray integrals. This remains a prototype evaluation, and a large-cloud scattering performance claim requires an integrated implementation and matched numerical checks. [Scalability measurements and limits](scattering_scalability.md)
+The aligned electric-dipole solver generates and consumes paths by direction or stellar source and target-cell block. It preserves piecewise-constant ray integrals and has been benchmarked through a finite-depth $12^3$ cloud with 16 directions. The tabulated Mueller and Cartesian Rayleigh solvers still use padded path arrays. [Scalability measurements and limits](scattering_scalability.md) · [Aligned-cloud scaling report](aligned_cloud_scaling_report.json)
 
 ## Physics and prescribed quantities
 

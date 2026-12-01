@@ -1,5 +1,7 @@
 # Three-dimensional non-local molecular excitation
 
+English · [简体中文](nonlocal-3d.zh-CN.md)
+
 This tutorial solves molecular level populations in a moving three-dimensional cloud and uses the same populations for two camera views. It uses a small generated CO-like scene, a two-level LAMDA-format catalog and a blackbody incident field. The catalog is a teaching model with illustrative collision rates. For quantitative work, supply a published catalog and resolve all relevant radiative transitions.
 
 ## 1. Run the example

@@ -1,5 +1,7 @@
 # POLARIS Zeeman normalization audit
 
+English · [简体中文](polaris_normalization.zh-CN.md)
+
 The OH 1665 and 1667 MHz lines at identical molecular columns expose a normalization discrepancy in the LTE camera at POLARIS revision `03280f5a555952bd5c6c3dcd7c881454ed637c24`. Its scalar path agrees with the scalar Einstein-A opacity. Passing the Zeeman catalog doubles the frequency-integrated Stokes I optical depth. This holds at zero field and for a finite inclined field, in optically thin and optically thick columns. [Audit driver](../benchmarks/polaris_normalization_audit.py) · [Pinned POLARIS source](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24)
 
 ## Einstein-A and dipole normalization

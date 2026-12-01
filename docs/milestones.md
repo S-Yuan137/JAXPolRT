@@ -1,5 +1,7 @@
 # JAXPolRT milestones
 
+English · [简体中文](milestones.zh-CN.md)
+
 The independent scientific review qualifies the historical acceptance records below and records current failed stress cases. In particular, the convention-matched POLARIS comparisons do not establish physical equal-column Zeeman normalization. [Scientific review](scientific_review.md) · [POLARIS normalization](polaris_normalization.md)
 
 The prototype provides CATS examples for finite-depth continuum IQU, finite-depth Zeeman IQUV and a controlled gradient-based fit. The continuum comparison uses official RADMC-3D. The fit uses independently generated continuum and weak Zeeman mock data. [CATS Cho-ENO](https://www.mhdturbulence.com/cho) · [RADMC-3D revision](https://github.com/dullemond/radmc3d-2.0/tree/669afb6063f8052c9d0f8a95e590a96afc3563a5)
@@ -25,7 +27,7 @@ The prototype provides CATS examples for finite-depth continuum IQU, finite-dept
 
 All 16 release acceptance rows, including the runtime check, have passed through M13. The CATS examples use prescribed temperatures and chosen conversions from scale-free MHD units. [Original science scope](#evidence-still-needed-for-the-original-science-objective)
 
-The analytic LTE transport and the scattering implicit differentiation solve two distinct memory problems. Analytic LTE retains the original ordered transport at the same optical depth and reduces the compiler estimate for the original Zeeman reverse pass from 4.78 GB to 0.338 GB. Implicit differentiation through the scattering solve avoids storing Krylov iterations. The Cartesian scattering camera still constructs 147 MB of static ray paths for the $12\times18\times12$ reference cylinder at 128 angles. That geometry storage remains a scaling limit for molecular cloud volumes. [LTE performance report](transport_performance_report.json) · [Cartesian scattering report](gaussian_cylinder_report.json)
+The analytic LTE transport and the scattering implicit differentiation solve two distinct memory problems. Analytic LTE retains the original ordered transport at the same optical depth and reduces the compiler estimate for the original Zeeman reverse pass from 4.78 GB to 0.338 GB. Implicit differentiation through the scattering solve avoids storing Krylov iterations. The Cartesian Rayleigh scattering camera constructs 147 MB of static ray paths for the $12\times18\times12$ reference cylinder at 128 angles. That geometry storage remains a scaling limit for this solver on molecular cloud volumes. [LTE performance report](transport_performance_report.json) · [Cartesian scattering report](gaussian_cylinder_report.json)
 
 ## Numerical design
 

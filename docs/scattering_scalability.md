@@ -1,5 +1,7 @@
 # Scattering convergence and geometry storage
 
+English · [简体中文](scattering_scalability.zh-CN.md)
+
 The Rayleigh slab and Cartesian solvers solve a linear moment equation with an implicit derivative. Each primal, tangent and transpose callback recomputes the unpreconditioned relative equation residual before returning a result. A failed solve returns NaNs in its physical output. The primal residual remains available, and the two-field Rayleigh result tuple retains its existing layout. Its `converged` property reports whether the physical values are finite. Cartesian camera images also reject invalid moments. The tabulated Cartesian solver uses the same implicit checks with an explicit Stokes field per ordinate and adds an angular conservation diagnostic. [Tabulated Mueller storage and diagnostics](mueller_cartesian.md#working-memory-and-scaling)
 
 The tangent equation is $A\,\delta x=\delta b-\delta A\,x$. The adjoint equation is $A^T\lambda=\bar x$. The regression exercises both equations independently, including a case with an easy, converged primal right-hand side and difficult tangent and adjoint right-hand sides that exhaust the iteration limit. It also checks that an invalid primal cannot produce a finite derivative through an easier tangent solve. [Residual and physical-limit regression](../tests/test_scattering_integrity.py)
@@ -53,7 +55,7 @@ JVP and VJP solve the linearized equations implicitly. Checkpointed block and se
 
 An exact transport alternative computes a direction and a block of target cells at a time, consumes those paths immediately and discards them before the next block. Its resident path storage scales with the target block size times the maximum path length. This permits the same piecewise-constant characteristics without storing all paths simultaneously. A complete production implementation must also define an efficient transpose and avoid retaining all block intermediates during AD.
 
-A scalar formal-transport experiment on a $24^3$ grid, 24 directions and blocks of 2,048 target cells compares streamed geometry with the padded paths using the same material fields. Padded paths occupy 191,102,976 bytes. The largest streamed block occupies 1,179,648 bytes, and the maximum absolute difference in transported intensity is $2.22\times10^{-16}$ in the experiment's intensity units. These measurements cover geometry arrays and scalar formal integration. The moment solve and its adjoint still use the padded implementation.
+A scalar formal-transport experiment on a $24^3$ grid, 24 directions and blocks of 2,048 target cells compares streamed geometry with the padded paths using the same material fields. Padded paths occupy 191,102,976 bytes. The largest streamed block occupies 1,179,648 bytes, and the maximum absolute difference in transported intensity is $2.22\times10^{-16}$ in the experiment's intensity units. These measurements cover geometry arrays and scalar formal integration. The Cartesian Rayleigh moment solve and its adjoint use the padded implementation.
 
 ```sh
 python benchmarks/scattering_storage.py --report /tmp/scattering-storage.json

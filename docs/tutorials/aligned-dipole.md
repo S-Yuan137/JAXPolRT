@@ -1,5 +1,7 @@
 # Render polarization from an aligned-grain cloud
 
+English · [简体中文](aligned-dipole.zh-CN.md)
+
 This example propagates two continuum bands through a cloud with a grain frame that twists along the line of sight. A compact source behind the cloud illuminates it and appears in the camera. The model combines polarized absorption and thermal emission, birefringence, and repeated electric-dipole scattering. Here the optical coefficients illustrate the transport, and the density, temperature and grain frame are prescribed. [Optical format and equations](../aligned_dipole.md)
 
 ## Generate and run a scene

@@ -1,5 +1,7 @@
 # Derivative audit
 
+English · [简体中文](audit_derivatives.zh-CN.md)
+
 This audit concerns the derivative of each implemented discrete forward model at fixed geometry. A small residual of an iterative solve certifies its equations at the chosen resolution. It does not bound the error of a physical approximation, the angular or spatial discretization, or a small derivative assembled by subtracting much larger terms. Check the forward result, the tangent equation and the transpose equation independently.
 
 The audit uses JAX 0.12.1 on CPU with FP64. The external spectroscopy, transport equations and acceptance thresholds in the existing reference benchmarks are retained. The stress script reports failed cases and has a `--strict` mode for automation. GPU measurements require an available accelerator and are reported separately. [Stress script](../benchmarks/scientific_stress.py) · [Resource benchmark](../benchmarks/solver_resources.py)
@@ -36,7 +38,7 @@ The automatic integrity tests deliberately force a nonlinear iteration to stop e
 
 ## Geometry, masks and instrument response
 
-Cartesian traversal, camera basis construction and exact voxel/pixel intersection weights are prepared on the host. `floor`, integer cell indexing, grazing-tie coalescence, aperture clipping and zero-length path padding define that fixed discrete geometry. Material fields remain differentiable through gathers and sparse sums. Changing a grid shape, spacing, view, image support or ray topology requires rebuilding the geometry. The public API does not claim camera-angle derivatives through these host operations. [Oblique camera](../jaxpolrt/oblique.py) · [Ray traversal](../jaxpolrt/cartesian_rays.py) · [Conservative projection](../jaxpolrt/projection.py)
+Precomputed Cartesian paths, camera bases and exact voxel/pixel intersection weights are prepared on the host. `floor`, integer cell indexing, grazing-tie coalescence, aperture clipping and zero-length path padding define that fixed discrete geometry. Material fields remain differentiable through gathers and sparse sums. Changing a grid shape, spacing, view, image support or ray topology requires rebuilding the geometry. The public API does not claim camera-angle derivatives through these host operations. [Oblique camera](../jaxpolrt/oblique.py) · [Ray traversal](../jaxpolrt/cartesian_rays.py) · [Conservative projection](../jaxpolrt/projection.py)
 
 The conservative scalar projection clips negative roundoff-volume slivers to zero. It does not renormalize clipped voxels. Full-aperture mass and its additive per-voxel gradient are checked independently. These column weights are distinct from the finite subray quadrature used to average emergent Stokes. Increasing subpixel sampling controls that area-integration error.
 

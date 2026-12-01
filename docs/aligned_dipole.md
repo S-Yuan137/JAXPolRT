@@ -1,5 +1,7 @@
 # Aligned electric-dipole polarized transport
 
+English · [简体中文](aligned_dipole.zh-CN.md)
+
 The aligned-dipole continuum combines prescribed anisotropic grain absorption, birefringent phase delay and elastic multiple scattering on a Cartesian grid. It propagates full Stokes along each ray. A voxel can carry its own grain frame and optical coefficients. Dust temperature and grain orientation enter as material data. [Runnable tutorial](tutorials/aligned-dipole.md)
 
 ## Optical model and grain frame
