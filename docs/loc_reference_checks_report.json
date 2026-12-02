@@ -1,0 +1,192 @@
+{
+  "loc_revision": "4fec8e76f0545ad14ec7760c4c1494e27e20d948",
+  "loc_source_sha256": "5caa902c188374c19ef9032965bf35ea002729b742e94384f2e9a7babda82b05",
+  "offset_corrected_source_sha256": "ec580f5642f65ae6bde76412efccdd4f6862c710b14aeccc8d795c64244addaf",
+  "catalog_sha256": "04911ae0eda8b1a3cb6c98ef29f70869694aed68b7983fae68cf8e3184f71c37",
+  "grid_shape_xyz": [
+    4,
+    3,
+    2
+  ],
+  "levels": 3,
+  "channels": 121,
+  "line_order": [
+    "CO(1-0)",
+    "CO(2-1)"
+  ],
+  "boundary_and_thermal_test_kinetic_temperature_k": 2.725,
+  "loc_average_update_stop": 1e-06,
+  "collision_host_device_agreement_k": 5e-05,
+  "thermal_full_box_agreement_k": 0.001,
+  "cell_varying_collision_partner_cases": {
+    "nside": 2,
+    "host": {
+      "iteration": 13,
+      "average_population_update": 4.011e-07,
+      "maximum_population_update": 1.386e-06,
+      "peak_absolute_camera_brightness_k": [
+        14.633621215820312,
+        5.588615894317627
+      ]
+    },
+    "unpatched_device": {
+      "iteration": 13,
+      "average_population_update": 4.476e-07,
+      "maximum_population_update": 1.139e-06,
+      "peak_absolute_camera_brightness_k": [
+        13.928292274475098,
+        5.5561442375183105
+      ]
+    },
+    "offset_corrected_device": {
+      "iteration": 13,
+      "average_population_update": 4.631e-07,
+      "maximum_population_update": 8.76e-07,
+      "peak_absolute_camera_brightness_k": [
+        14.633622169494629,
+        5.588616371154785
+      ]
+    },
+    "max_excitation_temperature_difference_unpatched_device_vs_host_k": [
+      3.0253372192382812,
+      0.08068084716796875
+    ],
+    "max_excitation_temperature_difference_corrected_device_vs_host_k": [
+      1.71661376953125e-05,
+      6.67572021484375e-06
+    ]
+  },
+  "full_box_thermal_cases": {
+    "0": {
+      "iteration": 7,
+      "average_population_update": 9.544e-07,
+      "maximum_population_update": 1.514e-06,
+      "peak_absolute_camera_brightness_k": [
+        0.05620685592293739,
+        0.003980408422648907
+      ],
+      "excitation_temperature_range_k": [
+        [
+          2.525434970855713,
+          2.5295135974884033
+        ],
+        [
+          2.6087450981140137,
+          2.6098594665527344
+        ]
+      ],
+      "maximum_full_box_excitation_temperature_error_k": [
+        0.1995650291442872,
+        0.11625490188598642
+      ],
+      "meets_full_box_thermal_bound": false,
+      "debug_angular_rule": true
+    },
+    "2": {
+      "iteration": 7,
+      "average_population_update": 3.154e-07,
+      "maximum_population_update": 7.1e-07,
+      "peak_absolute_camera_brightness_k": [
+        0.004701853264123201,
+        0.00043149443808943033
+      ],
+      "excitation_temperature_range_k": [
+        [
+          2.741814374923706,
+          2.745311975479126
+        ],
+        [
+          2.7356021404266357,
+          2.736367702484131
+        ]
+      ],
+      "maximum_full_box_excitation_temperature_error_k": [
+        0.020311975479125888,
+        0.01136770248413077
+      ],
+      "meets_full_box_thermal_bound": false,
+      "debug_angular_rule": false
+    },
+    "4": {
+      "iteration": 7,
+      "average_population_update": 3.471e-07,
+      "maximum_population_update": 8.935e-07,
+      "peak_absolute_camera_brightness_k": [
+        0.0008667157380841672,
+        3.223037492716685e-05
+      ],
+      "excitation_temperature_range_k": [
+        [
+          2.724515914916992,
+          2.728926420211792
+        ],
+        [
+          2.725177049636841,
+          2.7260234355926514
+        ]
+      ],
+      "maximum_full_box_excitation_temperature_error_k": [
+        0.003926420211791903,
+        0.0010234355926512784
+      ],
+      "meets_full_box_thermal_bound": false,
+      "debug_angular_rule": false
+    },
+    "8": {
+      "iteration": 7,
+      "average_population_update": 5.786e-07,
+      "maximum_population_update": 1.559e-06,
+      "peak_absolute_camera_brightness_k": [
+        0.0005275160074234009,
+        1.7478905647294596e-05
+      ],
+      "excitation_temperature_range_k": [
+        [
+          2.723068952560425,
+          2.726613998413086
+        ],
+        [
+          2.7245497703552246,
+          2.7252700328826904
+        ]
+      ],
+      "maximum_full_box_excitation_temperature_error_k": [
+        0.0019310474395752841,
+        0.00045022964477547944
+      ],
+      "meets_full_box_thermal_bound": false,
+      "debug_angular_rule": false
+    },
+    "16": {
+      "iteration": 7,
+      "average_population_update": 4.664e-07,
+      "maximum_population_update": 1.725e-06,
+      "peak_absolute_camera_brightness_k": [
+        0.00046666766866110265,
+        1.1874851225002203e-05
+      ],
+      "excitation_temperature_range_k": [
+        [
+          2.7230443954467773,
+          2.726161241531372
+        ],
+        [
+          2.7246503829956055,
+          2.7252984046936035
+        ]
+      ],
+      "maximum_full_box_excitation_temperature_error_k": [
+        0.001955604553222745,
+        0.00034961700439462007
+      ],
+      "meets_full_box_thermal_bound": false,
+      "debug_angular_rule": false
+    }
+  },
+  "checks": {
+    "all_cases_meet_loc_average_update_stop": true,
+    "unpatched_cartesian_device_defect_is_detectable": true,
+    "patched_cartesian_device_matches_host": true,
+    "finest_healpix_rule_meets_full_box_thermal_bound": false
+  }
+}

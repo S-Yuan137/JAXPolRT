@@ -1,0 +1,27 @@
+{
+  "jax_version": "0.12.1",
+  "jax_backend": "cpu",
+  "grid_shape_xyz": [
+    4,
+    3,
+    2
+  ],
+  "gas_data_sha256": "378a6de04ed67874b85446f97d213c4eae99036a9d78732d74a4d3059def4b59",
+  "collider_data_sha256": "3323b1de35b498bc6f88a34a16c23b8ceac92bf61340815da7d4e555ee35b180",
+  "catalog_sha256": "04911ae0eda8b1a3cb6c98ef29f70869694aed68b7983fae68cf8e3184f71c37",
+  "jax_directions": 48,
+  "loc_nside": 16,
+  "line_order": [
+    "CO(1-0)",
+    "CO(2-1)"
+  ],
+  "maximum_full_box_jax_error_k": [
+    2.2998804194429567e-08,
+    1.1795029042360738e-07
+  ],
+  "maximum_full_box_loc_error_k": [
+    0.001955604553222745,
+    0.00034961700439462007
+  ],
+  "max_rate_balance_residual": 2.910893213296459e-13
+}

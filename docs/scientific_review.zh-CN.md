@@ -30,6 +30,33 @@
 
 对于 H I，固定版本的目录给两个能级都赋予统计权重 3。物理超精细能级的权重分别为 1 和 3。在相同柱密度和 80 K 条件下，测得 POLARIS 标量和分裂模式的积分不透明度分别为物理值的 0.666525 和 1.333050。两个结果均与目录权重、相机系数所预测的值一致，相对误差在 $2.14\times10^{-10}$ 内。[推导](polaris_normalization.zh-CN.md#固定柱密度下的-h-i-统计权重) · [H I 报告](polaris_hi_catalog_report.json)
 
+<a id="co-loc-reference-audit"></a>
+
+## CO–LOC 参考核查
+
+M17 对照脚本原来读取 LOC 的周期性布居检查点，并把重算标为「相同布居」。归档日志显示，检查点来自第 24 步，相机光谱来自第 25 或 27 步。核查在锁定版本的 LOC 即将计算相机光谱时保存所用布居，记录其来源，并在固定布居下比较连续谱线传播与 LOC 相机的离散方案。这一对照验证相机传播。非均匀三维云内的耦合激发仍由 M20 的独立稠密参考验证。[LOC 保存和提前停止逻辑](https://github.com/mjuvela/LOC/blob/4fec8e76f0545ad14ec7760c4c1494e27e20d948/LOC_OT.py#L3653-L3669) · [M17 归档报告](loc_comparison_report.json) · [M20 独立参考](nonlocal_cartesian_report.json)
+
+在两组历史 121 谱道算例中，旧布居造成的谱差最多为 LOC 对比度峰值的 0.00924%。核验并固定最终布居后，连续多普勒位移与 LOC 的谱差为峰值的 1.39–1.59%。仅匹配谱道取整就降到 0.10–0.16%。在精确体素段长上匹配 LOC 的线宽查表和截断后，差异约为 0.0022%。再匹配 LOC 的轴向射线步进，历史设置及 CPU 布居复跑的最大差异为峰值的 $2.02\times10^{-7}$。LOC 规则仅用于对照脚本，JAXPolRT 相机继续使用连续频差。[同步相机报告](loc_synchronized_camera_report.json) · [离散相机对照实现](../benchmarks/loc_camera.py)
+
+谱道加密使用 $33\times33\times9$ 网格第 27 步的同一份布居，在 121、241、481 和 961 个谱道上重算相机，每次都核验布居逐字节一致，不再迭代布居。最大速度取整差从 9.17 降至 1.30 m/s。CO(2–1) 相对连续传播的最大峰值差从 121 道的 1.58% 降至 481 道的 0.91%，再在 961 道回升到 1.08%。匹配全部相机离散规则后的最大差在四种网格上都低于峰值的 $2.53\times10^{-7}$。加密只改变相机谱道，激发和几何固定。[固定布居的谱道加密报告](loc_camera_refinement_report.json)
+
+LOC 的笛卡尔 `clsolve 1` 路径用以元素数计的偏移定位 float32 碰撞伙伴比例。M17 每格使用同一对正仲 H₂ 比例，归档算例各批次的起点也保持了比例对的顺序。空间变化的比例需要先验证读取。`clsolve 0` 可用于全盒都有气体和 CO 的验证。该路径在比例文件读取前跳过低密度或低丰度体素，因此以后用比例文件做含真空的验证时，需要另行检查读取。`nside 0` 是六方向调试路径，其黑体平衡试验用于展示失效。物理对照用正的 NSIDE，并检查全盒。[LOC 碰撞比例读取](https://github.com/mjuvela/LOC/blob/4fec8e76f0545ad14ec7760c4c1494e27e20d948/LOC_OT.py#L2678-L2691) · [CPU 布居读取](https://github.com/mjuvela/LOC/blob/4fec8e76f0545ad14ec7760c4c1494e27e20d948/LOC_OT.py#L2424-L2431) · [边界权重](https://github.com/mjuvela/LOC/blob/4fec8e76f0545ad14ec7760c4c1494e27e20d948/LOC_OT.py#L1090-L1102)
+
+在使用公开 LAMDA 目录和空间变化碰撞比例的独立 24 格算例中，在 LOC 临时副本上修正设备端字节偏移后，设备与主机求解的全盒最大 CO(1–0) 激发温度差从 3.03 K 降到约 17 μK。另一组气体和背景均为 2.725 K 的 24 格算例，在 NSIDE 0、2、4、8、16 上的全盒最大 CO(1–0) 偏差约为 200、20.3、3.93、1.93、1.96 mK。各算例均满足 LOC 的布居更新停止条件。最细角网格仍未达到该算例的 1 mK 热平衡门槛，因此该算例暂不能作为非均匀三维激发的已验证 LOC 基准。这些偏差与物理输入和角度求积相关。[碰撞比例与全盒报告](loc_reference_checks_report.json) · [公开 CO 数据](https://home.strw.leidenuniv.nl/~moldata/CO.html)
+
+JAXPolRT 也使用这一热平衡算例的原始气体和碰撞伙伴数组、同一谱学目录以及 48 个 JAX 求积方向进行计算。CO(1–0) 和 CO(2–1) 的全盒最大热平衡误差分别为 0.023 和 0.118 μK，最大相对速率平衡残差为 $2.91\times10^{-13}$。两边分别与解析热平衡解比较。[JAX 同输入核查报告](loc_jax_thermal_report.json)
+
+谱道加密以 `benchmarks/nonlocal_loc.py` 生成的算例目录为输入。全盒核查即使未通过热平衡门槛也会保存 JSON 报告。两条命令均需要配置 PyOpenCL 和 CPU OpenCL 平台的 Python 环境。
+
+```sh
+python benchmarks/loc_camera_refinement.py --loc /path/to/LOC_OT.py \
+  --loc-python /path/to/python-with-opencl --case /tmp/jaxpolrt-loc/w33_n2_c121 \
+  --workdir /tmp/jaxpolrt-loc-camera
+python benchmarks/loc_reference_checks.py --loc /path/to/LOC_OT.py \
+  --loc-python /path/to/python-with-opencl --catalog /path/to/co.dat \
+  --workdir /tmp/jaxpolrt-loc-reference-checks
+```
+
 ## 压力测试范围与保留的差异
 
 压力测试用固定阈值检验前向值、JVP 和投影 VJP，并与独立参考比较。测试覆盖零磁场和磁场加性扰动、真空不透明度、偏移达 150 倍线宽的速度、强磁分裂、跨多个数量级的 Voigt 阻尼、大角度法拉第旋转和光学厚的偏振本征模。`--strict` 要求前向与导数检查通过。`--strict-historical` 另外要求归档的有限步长探测与参考比较通过。两种模式都报告原始差异。[脚本](../benchmarks/scientific_stress.py) · [导数审计](audit_derivatives.zh-CN.md)
