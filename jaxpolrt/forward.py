@@ -15,8 +15,8 @@ import numpy as np
 
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
-from .coupled import render_lte_contrast
-from .dust import _LIGHT_SPEED, planck_nu, render_thermal_dust, render_thermal_dust_contrast
+from .coupled import render_lte_pair
+from .dust import _LIGHT_SPEED, _render_thermal_dust_pair, planck_nu, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
 from .line_model import prepare_cloud_line, render_cloud_line
@@ -59,6 +59,28 @@ def _cell_size_value(config, fields):
     if size is None:
         raise ValueError("supply cell_size_m through the input config or fields")
     return size
+
+
+def _parameter_group(values, name):
+    group = values.get(name) if isinstance(values, Mapping) else None
+    return group if isinstance(group, Mapping) else {}
+
+
+def _requires_magnetic_field(config, parameters):
+    if config.zeeman is not None:
+        return True
+    if config.dust is not None and config.observation.dust_frequencies_hz is not None:
+        opacity = config.dust.kappa_p_m2_kg
+        bands = opacity if isinstance(opacity, tuple) else (opacity,)
+        if any(value != 0 for value in bands) or "kappa_p_m2_kg" in _parameter_group(parameters, "dust"):
+            return True
+    overrides = _parameter_group(parameters, "lines")
+    return any(
+        line.mode in _POLARIZED_LINE_MODES
+        or line.dust_kappa_p_m2_kg != 0
+        or "dust_kappa_p_m2_kg" in _parameter_group(overrides, line.name)
+        for line in config.lines
+    )
 
 
 def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> _ForwardCamera | None:
@@ -245,14 +267,14 @@ def _render_dust(dust, frequency, density, temperature, field, alignment, ds, *,
 
     if output_contrast:
         def image(band):
-            nu, opacity, dichroic_opacity = band
-            return render_thermal_dust_contrast(
-                nu, temperature, density, opacity, dichroic_opacity, field, ds,
-                alignment, background_temperature_k=dust.background_temperature_k,
+            nu, opacity, dichroic_opacity, incident = band
+            return _render_thermal_dust_pair(
+                nu, temperature, density, opacity, dichroic_opacity, field, ds, alignment, incident,
+                dust.background_temperature_k,
             )
 
-        contrast = lax.map(checkpoint(image), (frequency, kappa_i, kappa_p))
-        return contrast + boundary[:, None, None, :], boundary, contrast
+        absolute, contrast = lax.map(checkpoint(image), (frequency, kappa_i, kappa_p, boundary))
+        return absolute, boundary, contrast
 
     def image(band):
         nu, opacity, dichroic_opacity, incident = band
@@ -311,7 +333,7 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
                 stable_modes=True,
             )
             matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-            return render_lte_contrast(
+            return render_lte_pair(
                 matrix, nu, temperature, ds, incident, continuum=continuum,
                 background_temperature_k=line.background_temperature_k,
                 unpolarized_background=True, dispersion=False,
@@ -322,10 +344,11 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
             stokes_in=incident, detuning_hz=detuning,
         )
 
-    cube = lax.map(
+    rendered = lax.map(
         checkpoint(spectrum_channel), (frequency, channel_velocity, boundary),
         batch_size=min(run.channel_batch_size, observation.line_channels),
     )
+    cube, contrast = rendered if compute_contrast else (rendered, None)
     outputs = {
         "zeeman_iquv": cube,
         "zeeman_boundary_iquv": boundary,
@@ -333,9 +356,8 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
         "line_frequency_offset_hz": frequency_offset,
         "line_velocity_receding_m_s": channel_velocity,
     }
-    if compute_contrast:
-        outputs["zeeman_contrast_iquv"] = cube
-        outputs["zeeman_iquv"] = cube + boundary[:, None, None, :]
+    if contrast is not None:
+        outputs["zeeman_contrast_iquv"] = contrast
     return outputs
 
 
@@ -484,8 +506,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     batch = min(geometry.settings.ray_batch_size, count)
     padding = (-count) % batch
     stems = ("dust", "zeeman", *(f"line_{line.name}" for line in config.lines))
-    contrasts = {stem + "_iquv": stem + "_contrast_iquv" for stem in stems}
-    images = set(contrasts) | set(contrasts.values())
+    images = {f"{stem}_{product}" for stem in stems for product in ("iquv", "contrast_iquv")}
 
     def ray_tiles(value):
         flat = jnp.asarray(value).reshape(count, nsub, nseg)
@@ -507,7 +528,6 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         return {
             key: product.mean(axis=-2) if key in images else product
             for key, product in products.items()
-            if contrasts.get(key) not in products
         }
 
     # Bound material gathers and transport intermediates separately from the
@@ -523,10 +543,6 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
             outputs[name] = pixels.reshape(*pixels.shape[:-2], nx, ny, 4)
         else:
             outputs[name] = value[0]
-    for stem in stems:
-        contrast = outputs.get(stem + "_contrast_iquv")
-        if contrast is not None:
-            outputs[stem + "_iquv"] = contrast + outputs[stem + "_boundary_iquv"][..., None, None, :]
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:
@@ -661,20 +677,7 @@ def render_forward(
             del view["illumination_contrast_iquv"]
         products.update(view)
 
-    dust = static.dust
-    polarized_opacity = 0.0
-    if dust is not None and static.observation.dust_frequencies_hz is not None:
-        polarized_opacity = dust.kappa_p_m2_kg
-    if not isinstance(polarized_opacity, tuple):
-        polarized_opacity = (polarized_opacity,)
-    needs_field = static.zeeman is not None or any(
-        line.mode in _POLARIZED_LINE_MODES or line.dust_kappa_p_m2_kg != 0 for line in static.lines
-    )
-    if parameters is not None and dust is not None and "magnetic_field" in fields:
-        # Keep the prescribed orientation when differentiating an opacity
-        # that vanishes in the static configuration.
-        needs_field = True
-    if needs_field or any(value != 0 for value in polarized_opacity):
+    if _requires_magnetic_field(static, parameters):
         field = _vector_field(fields, "magnetic_field", shape, dtype)
     else:
         field = jnp.zeros(3, dtype=dtype)

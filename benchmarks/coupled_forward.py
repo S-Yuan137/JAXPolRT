@@ -171,7 +171,7 @@ def _weak_signal():
         result = render_forward(config, fields)
         return jnp.stack((
             result["zeeman_contrast_iquv"][1, 0, 0, 0], result["dust_contrast_iquv"][0, 0, 0, 0],
-            result["zeeman_iquv"][1, 0, 0, 0] - result["zeeman_boundary_iquv"][1, 0],
+            result["zeeman_iquv"][1, 0, 0, 0], result["zeeman_boundary_iquv"][1, 0],
             result["zeeman_receiver_iquv"][0, 0, 0, 0],
         ))
 
@@ -197,11 +197,14 @@ def _weak_signal():
     identical, jvp = jax.jvp(jax.jit(predict), (jnp.asarray(background),), (jnp.asarray(1.0),))
     return {
         "exact_coupled_contrast_si": float(exact[0]),
-        "absolute_output_subtraction_si": float(actual[2]),
+        # Evaluate whether subtraction of the exported FP64 radiances can
+        # recover the contrast. Fusion before the radiances are written can
+        # retain intermediate bits or introduce a compiler-dependent offset.
+        "absolute_output_subtraction_si": float(actual[2] - actual[3]),
         "maximum_relative_contrast_error": float(np.max(np.abs(actual[:2] / exact - 1))),
         "maximum_relative_equal_temperature_gradient_error": float(np.max(np.abs(jvp[:2] / exact_jvp - 1))),
         "equal_temperature_zero_contrast": bool(np.all(np.asarray(identical[:2]) == 0)),
-        "receiver_relative_error": float(abs(actual[3] / exact[0] - 1)),
+        "receiver_relative_error": float(abs(actual[4] / exact[0] - 1)),
     }
 
 

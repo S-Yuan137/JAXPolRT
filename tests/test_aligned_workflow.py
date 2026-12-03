@@ -38,6 +38,41 @@ def _stellar_reference(scene, tables, source):
     return answer
 
 
+def test_cli_refuses_nonfinite_camera_with_converged_volume(tmp_path, capsys):
+    np.savez(tmp_path / "cloud.npz", density=np.full((1, 1, 1), 1e-6), cell_size_m=[1e12, 1e12, 1e13])
+    np.savez(
+        tmp_path / "optics.npz", frequency_hz=[230e9],
+        absorption_tensor_m2_kg=[0.15 * np.eye(3)],
+        scattering_jones_real_sqrt_m2_kg=np.zeros((1, 1, 3, 3)),
+    )
+    config = tmp_path / "run.toml"
+    config.write_text("""
+[input]
+format = "npz"
+path = "cloud.npz"
+[illumination]
+phase_function = "aligned_dipole"
+frequencies_hz = [2.3e11]
+optical_model = "optics.npz"
+temperature_k = 10.0
+[observation]
+los_axes = ["+x", "+z"]
+[run]
+output = "products.npz"
+""")
+    result = run_forward(load_config(config))
+    np.testing.assert_array_equal(result["illumination_converged"], [True])
+    np.testing.assert_array_equal(result["view_px__illumination_camera_valid"], [True])
+    np.testing.assert_array_equal(result["view_pz__illumination_camera_valid"], [False])
+    assert np.isfinite(result["view_px__illumination_iquv"]).all()
+    assert not np.isfinite(result["view_pz__illumination_iquv"]).all()
+    with pytest.raises(SystemExit) as error:
+        main(["forward", "--config", str(config)])
+    assert error.value.code == 2
+    assert "illumination camera produced non-finite Stokes values for view +z at 2.3e+11 Hz" in capsys.readouterr().err
+    assert not (tmp_path / "products.npz").exists()
+
+
 def test_aligned_tutorial_file_and_native_inputs(tmp_path, capsys):
     examples = Path(__file__).resolve().parents[1] / "examples"
     runpy.run_path(str(examples / "aligned_dipole_scene.py"))["make_scene"](tmp_path)
@@ -64,6 +99,7 @@ def test_aligned_tutorial_file_and_native_inputs(tmp_path, capsys):
         direct = archive["illumination_direct_iquv"]
         assert absolute.shape == (2, 3, 3, 4)
         assert np.all(archive["illumination_converged"])
+        assert np.all(archive["illumination_camera_valid"])
         assert np.max(archive["illumination_relative_residual"]) <= 1e-10
         assert np.max(archive["illumination_angular_conservation_error"]) < 1e-14
         assert np.isfinite(absolute).all()
@@ -75,6 +111,7 @@ def test_aligned_tutorial_file_and_native_inputs(tmp_path, capsys):
         assert metadata["camera_axes_in_world"] == ["-x", "+y", "-z"]
         assert metadata["config"]["illumination"]["phase_function"] == "aligned_dipole"
         assert metadata["config"]["illumination"]["ray_batch_size"] == 8
+        assert metadata["products"]["illumination_camera_valid"]["axes"] == ["frequency"]
         assert str(optical_model) in metadata["illumination_files"]
 
     mapping = config_to_mapping(config)

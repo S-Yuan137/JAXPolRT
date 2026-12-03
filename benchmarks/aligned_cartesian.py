@@ -339,7 +339,7 @@ def benchmark():
             *finite_depth["camera_jvp_errors_relative_to_component_peaks"], *finite_depth["camera_projected_vjp_relative_errors"].values(),
         ]) < 2e-7,
         "conservative_equilibrium": conservative["converged"] and conservative["angular_conservation_error"] < 1e-13
-        and max(conservative["absolute_moment_error"], conservative["absolute_camera_error"]) < 2e-9,
+        and 0 <= conservative["absolute_moment_error"] < 2e-9 and 0 <= conservative["absolute_camera_error"] < 2e-9,
         "closed_form_dichroic_slab": dichroic["absolute_error"] < 2e-13,
         "unconverged_solve_invalidates_camera_and_derivatives": not failure["converged"]
         and all(failure[key] for key in ("invalid_camera", "invalid_jvp", "invalid_vjp")),

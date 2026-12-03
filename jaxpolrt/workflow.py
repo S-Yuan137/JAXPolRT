@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+from importlib import metadata as import_metadata
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,12 @@ import jax
 import numpy as np
 
 from .config import (
-    ForwardConfig, _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _NONLOCAL_LINE_MODES, _POLARIZED_LINE_MODES,
-    config_from_mapping, config_to_mapping, load_config,
+    ForwardConfig, _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _NONLOCAL_LINE_MODES,
+    _has_excitation_transition_axis, config_from_mapping, config_to_mapping, load_config,
 )
 from .corefinder import load_corefinder
 from .forward import (
-    observer_axes, prepare_forward_camera, prepare_forward_illumination, prepare_nonlocal_geometry,
+    _requires_magnetic_field, observer_axes, prepare_forward_camera, prepare_forward_illumination, prepare_nonlocal_geometry,
     render_forward, view_product_prefix,
 )
 from .illumination_forward import ILLUMINATION_FIELDS
@@ -61,7 +62,7 @@ def _validate_boundary(array, name):
         raise ValueError(f"NPZ field {name!r} must satisfy I >= sqrt(Q² + U² + V²)")
 
 
-def load_forward_fields(config: ForwardConfig) -> dict:
+def load_forward_fields(config: ForwardConfig, *, parameters=None) -> dict:
     """Read the configured SI NPZ or CoreFinder file into NumPy arrays."""
     inputs = config.input
     line_models = (("zeeman", config.zeeman), *((f"lines.{line.name}", line) for line in config.lines))
@@ -73,9 +74,6 @@ def load_forward_fields(config: ForwardConfig) -> dict:
     if inputs.format == "arrays":
         raise ValueError("supply fields= when input.format is arrays")
     if inputs.format == "corefinder":
-        polarizing_dust = standalone_dust and np.any(np.asarray(config.dust.kappa_p_m2_kg) != 0)
-        polarizing_dust = polarizing_dust or any(model.dust_kappa_p_m2_kg != 0 for _, model in coupled)
-        polarized_lines = config.zeeman is not None or any(line.mode in _POLARIZED_LINE_MODES for line in config.lines)
         return load_corefinder(
             inputs.path,
             density_unit_kg_m3=inputs.density_unit_kg_m3,
@@ -84,7 +82,7 @@ def load_forward_fields(config: ForwardConfig) -> dict:
             length_unit_m=inputs.length_unit_m,
             core_mask_only=inputs.core_mask_only,
             core_mask_threshold=inputs.core_mask_threshold,
-            include_magnetic_field=polarized_lines or polarizing_dust,
+            include_magnetic_field=_requires_magnetic_field(config, parameters),
         )
 
     source = np.load(inputs.path, allow_pickle=False)
@@ -142,7 +140,7 @@ def run_forward(config: ForwardConfig | Mapping, *, fields: Mapping | None = Non
 
 
 def _run_scene(config, fields=None, *, parameters=None):
-    fields = load_forward_fields(config) if fields is None else fields
+    fields = load_forward_fields(config, parameters=parameters) if fields is None else fields
     camera = prepare_forward_camera(config, fields)
     illumination = prepare_forward_illumination(config, fields, camera=camera)
     products = render_forward(
@@ -174,6 +172,7 @@ def _product_metadata(config, axes):
         image = ((*band, "x", "y", "stokes"), _INTENSITY_UNIT)
         for component in ("iquv", "direct_iquv", "diffuse_iquv", "boundary_iquv"):
             camera_products[f"illumination_{component}"] = image
+        camera_products["illumination_camera_valid"] = (band, "1")
         if observation.output_contrast:
             observed["illumination_contrast_iquv"] = image
         if observation.beam_fwhm_arcsec is not None:
@@ -235,7 +234,7 @@ def _product_metadata(config, axes):
                 prefix + "excitation_iterations": (iteration_axes, "1"),
                 prefix + "excitation_relative_balance_error": (xyz, "1"),
             })
-            if nonlocal_mode or line.mode in _ANOMALOUS_LINE_MODES or line.excitation_radiation != "blackbody":
+            if _has_excitation_transition_axis(line):
                 scene_products.update({
                     prefix + "excitation_transition_ids": (("excitation_transition",), "1"),
                     prefix + "excitation_rest_frequency_hz": (("excitation_transition",), "Hz"),
@@ -290,6 +289,10 @@ def _metadata(config, arrays, input_digest, catalogs, camera):
         basis = camera.camera.basis
         view = {"los_direction": (-basis[2]).tolist(), "camera_axes_in_world": basis.tolist()}
         observer = {**view, "views": [{**view, "product_prefix": ""}]}
+    try:
+        solver_version = import_metadata.version("JAXPolRT")
+    except import_metadata.PackageNotFoundError:
+        solver_version = None
     metadata = {
         "schema_version": 1,
         "config": config_to_mapping(config),
@@ -301,6 +304,8 @@ def _metadata(config, arrays, input_digest, catalogs, camera):
         "products": products,
         "input_sha256": input_digest,
         "catalogs": catalogs,
+        "jaxpolrt_version": solver_version,
+        "jaxpolrt_source_sha256": _package_source_sha256(Path(__file__).resolve().parent),
         "jax_version": jax.__version__,
         "jax_backend": jax.default_backend(),
     }
@@ -315,6 +320,13 @@ def _metadata(config, arrays, input_digest, catalogs, camera):
 def _file_sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _package_source_sha256(package):
+    """Fingerprint the installed Python sources independently of their location."""
+    files = {path.relative_to(package).as_posix(): _file_sha256(path) for path in package.rglob("*.py")}
+    manifest = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(manifest).hexdigest()
 
 
 def _catalog_metadata(config):
@@ -333,12 +345,16 @@ def _catalog_metadata(config):
 
 
 def _save(path, arrays, metadata, *, overwrite):
+    arrays = {name: np.asarray(value) for name, value in arrays.items()}
+    for name, value in arrays.items():
+        if not np.isfinite(value).all():
+            raise ValueError(f"forward product {name!r} contains non-finite values. Check the model and transfer limits.")
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(prefix=f".{path.stem}-", dir=path.parent, delete=False) as stream:
         temporary = Path(stream.name)
         try:
             np.savez_compressed(
-                stream, **{name: np.asarray(value) for name, value in arrays.items()},
+                stream, **arrays,
                 metadata_json=np.asarray(json.dumps(metadata, allow_nan=False)),
             )
             stream.close()
@@ -402,6 +418,14 @@ def main(argv=None):
                         "Check the optical model and the illumination angular rule."
                     )
                 raise ValueError(message)
+            axes = config.observation.los_axes or (config.observation.los_axis,)
+            for axis in axes:
+                prefix = view_product_prefix(axis) if len(axes) > 1 else ""
+                failed = np.flatnonzero(~np.asarray(products[prefix + "illumination_camera_valid"]))
+                if failed.size:
+                    frequency = np.asarray(products["illumination_frequency_hz"])[failed[0]]
+                    view = f"view {axis}" if len(axes) > 1 else "the configured view"
+                    raise ValueError(f"illumination camera produced non-finite Stokes values for {view} at {frequency:.6g} Hz")
         for line in config.lines:
             if line.mode not in _EXCITATION_LINE_MODES:
                 continue

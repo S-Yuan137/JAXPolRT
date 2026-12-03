@@ -86,6 +86,7 @@ import numpy as np
 
 with np.load("build/mueller_scattering/products.npz", allow_pickle=False) as data:
     assert np.all(data["illumination_converged"])
+    assert np.all(data["illumination_camera_valid"])
     print("bands in GHz", data["illumination_frequency_hz"] / 1e9)
     print("radiation solve residuals", data["illumination_relative_residual"])
     print("angular conservation defects", data["illumination_angular_conservation_error"])

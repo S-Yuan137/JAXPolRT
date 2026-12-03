@@ -114,8 +114,9 @@ def _normal_cases():
         adjoint = jax.vjp(model, layers)[1](cotangent)[0]
         result = _metrics(observed, reference, jvp, tangent, adjoint, direction, cotangent, absolute=True)
         result["pass"] = (
-            result["forward_error"] < _STOKES_ATOL
-            and max(result["tangent_relative_error"], result["adjoint_relative_error"]) < _STOKES_JVP_RTOL
+            0 <= result["forward_error"] < _STOKES_ATOL
+            and 0 <= result["tangent_relative_error"] < _STOKES_JVP_RTOL
+            and 0 <= result["adjoint_relative_error"] < _STOKES_JVP_RTOL
         )
         report[label] = result
     return report
@@ -181,8 +182,9 @@ def _normal_direct_contrast_cases():
         adjoint = jax.vjp(model, layers)[1](cotangent)[0]
         result = _metrics(observed, reference, tangent, exact_tangent, adjoint, direction, cotangent, absolute=True)
         result["pass"] = (
-            result["forward_error"] < _STOKES_ATOL
-            and max(result["tangent_relative_error"], result["adjoint_relative_error"]) < _STOKES_JVP_RTOL
+            0 <= result["forward_error"] < _STOKES_ATOL
+            and 0 <= result["tangent_relative_error"] < _STOKES_JVP_RTOL
+            and 0 <= result["adjoint_relative_error"] < _STOKES_JVP_RTOL
         )
         report[f"thick_mode_tau_{tau:g}"] = result
     return report
@@ -208,7 +210,7 @@ def _dust_orientation_limit():
         "zero_field_convention_tangent_norm": float(np.linalg.norm(zero_field_tangent)),
         "derivative_exists_at_B_zero_at_fixed_nonzero_alignment": False,
         "pass": (
-            convention_error < _STOKES_ATOL and jump > 0.01
+            0 <= convention_error < _STOKES_ATOL and np.isfinite(jump) and jump > 0.01
             and np.all(vacuum_tangent == 0) and np.all(zero_field_tangent == 0)
         ),
     }
@@ -281,8 +283,12 @@ def _vacuum_nonlte_limit(directory):
         "adjoint_relative_error": adjoint_error, "one_sided_step_refinement_relative_error": refinement,
         "one_sided_extrapolation_relative_error": extrapolation,
         "relative_error_tolerance": _VACUUM_LIMIT_RTOL,
-        "original_one_sided_gate_pass": max(finite_error, tangent_error, adjoint_error) < _VACUUM_LIMIT_RTOL,
-        "pass": vacuum_intensity == 0 and max(*extrapolation.values(), tangent_error, adjoint_error) < _VACUUM_LIMIT_RTOL,
+        "original_one_sided_gate_pass": all(
+            0 <= error < _VACUUM_LIMIT_RTOL for error in (finite_error, tangent_error, adjoint_error)
+        ),
+        "pass": vacuum_intensity == 0 and all(
+            0 <= error < _VACUUM_LIMIT_RTOL for error in (*extrapolation.values(), tangent_error, adjoint_error)
+        ),
     }
 
 
@@ -325,7 +331,10 @@ def _voigt_stress():
         "analytic_jvp_relative_error": tangent_error, "gaussian_axis_absolute_error": absorption_error,
         "faraday_phase_rad": phase, "faraday_absolute_error": phase_error,
         "faraday_jvp_absolute_error": phase_derivative_error,
-        "pass": max(forward_error, tangent_error, absorption_error, phase_error, phase_derivative_error) < 5e-9,
+        "pass": all(
+            0 <= error < 5e-9 for error in
+            (forward_error, tangent_error, absorption_error, phase_error, phase_derivative_error)
+        ),
     }
 
 
@@ -382,8 +391,9 @@ def _measure_scattering(model, reference, gradient):
     metrics["computed_directional_response_norm"] = float(np.linalg.norm(tangent))
     metrics["adjoint_projection"] = float(adjoint)
     metrics["pass"] = (
-        metrics["forward_error"] < _SCATTERING_RTOL and metrics["relative_linear_residual"] < 1e-10
-        and max(metrics["tangent_relative_error"], metrics["adjoint_relative_error"]) < _SCATTERING_JVP_RTOL
+        0 <= metrics["forward_error"] < _SCATTERING_RTOL and 0 <= metrics["relative_linear_residual"] < 1e-10
+        and 0 <= metrics["tangent_relative_error"] < _SCATTERING_JVP_RTOL
+        and 0 <= metrics["adjoint_relative_error"] < _SCATTERING_JVP_RTOL
     )
     return metrics
 
@@ -423,7 +433,8 @@ def _scattering_stress():
             metrics["original_fp64_reference_gate_pass"] = metrics["pass"]
             metrics["decimal_reference"] = high_precision
             metrics["pass"] = (
-                metrics["forward_error"] < _SCATTERING_RTOL and metrics["relative_linear_residual"] < 1e-10
+                0 <= metrics["forward_error"] < _SCATTERING_RTOL and 0 <= metrics["relative_linear_residual"] < 1e-10
+                and np.isfinite(metrics["tangent_relative_error"]) and np.isfinite(metrics["adjoint_relative_error"])
                 and high_precision["pass"]
             )
         result[f"tau={total:g},albedo={albedo:.11g}"] = metrics
@@ -471,7 +482,7 @@ def _general_tau_stress():
         derivative = float(np.max(np.abs(tangent - expected_derivative)))
         result[str(tau)] = {
             "forward_absolute_error": forward, "derivative_absolute_error": derivative,
-            "pass": max(forward, derivative) < 3e-10,
+            "pass": 0 <= forward < 3e-10 and 0 <= derivative < 3e-10,
         }
     return result
 

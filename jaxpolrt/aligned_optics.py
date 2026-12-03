@@ -29,8 +29,8 @@ def _rotate_tensor(tensor, frame):
     return jnp.einsum("...ia,...ab,...jb->...ij", frame, tensor, frame, precision=lax.Precision.HIGHEST)
 
 
-def _relative_phase(tensor):
-    return tensor - tensor[..., 0, 0, None, None] * jnp.eye(3, dtype=tensor.dtype)
+def _relative_phase(tensor, *, xp=jnp):
+    return tensor - tensor[..., 0, 0, None, None] * xp.eye(3, dtype=tensor.dtype)
 
 
 def prepare_aligned_material(

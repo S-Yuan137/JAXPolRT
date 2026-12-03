@@ -695,6 +695,12 @@ def _validate_line_name(name):
         raise ValueError(f"line name {name!r} is reserved")
 
 
+def _has_excitation_transition_axis(line):
+    return line.mode in _EXCITATION_LINE_MODES and (
+        line.mode in (*_NONLOCAL_LINE_MODES, *_ANOMALOUS_LINE_MODES) or line.excitation_radiation != "blackbody"
+    )
+
+
 def _line_config(name, settings, observation, base, dust):
     section = f"lines.{name}"
     values = _section({section: settings}, section, LineConfig)
@@ -821,6 +827,13 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
     dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
     lines = tuple(_line_config(name, settings, observation, base, dust) for name, settings in line_tables.items())
+    if len(observation.los_axes or ()) <= 1:
+        for line in lines:
+            if _has_excitation_transition_axis(line):
+                for ending in ("excitation", "excitation_rest"):
+                    conflict = f"{line.name}_{ending}"
+                    if conflict in line_tables:
+                        raise ValueError(f"line names {line.name!r} and {conflict!r} produce the same output key")
     for line in lines:
         if line.excitation_radiation == "illumination" and not has_illumination:
             raise ValueError(f"lines.{line.name}.excitation_radiation requires an illumination section")

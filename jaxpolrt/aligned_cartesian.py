@@ -1,6 +1,6 @@
 """Streamed full-Stokes transport for externally prescribed electric dipoles."""
 
-from math import factorial, prod
+from math import prod
 from operator import index
 from typing import NamedTuple
 
@@ -21,8 +21,9 @@ from .aligned_optics import (
 )
 from .dispersive import _dispersive_step
 from .mueller_cartesian import _angular_rule, _direction_valid, _positive_stokes
+from .rayleigh_cartesian import _escape_or_absorption, _resolved_local_loss
 from .rayleigh_slab import _solve_scattering_linear
-from .stokes import propagation_matrix
+from .stokes import _multiply, _segment_response, propagation_matrix
 from .streamed_cartesian import volume_point_source_block, volume_ray_block
 
 
@@ -37,53 +38,6 @@ class AlignedCartesianResult(NamedTuple):
     def converged(self):
         """Whether the linear solve returned usable physical moments."""
         return jnp.all(jnp.isfinite(self.moments))
-
-
-def _multiply(x, y):
-    return jnp.matmul(x, y, precision=lax.Precision.HIGHEST)
-
-
-def _segment_response(generator):
-    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G."""
-    identity = jnp.eye(4, dtype=generator.dtype)
-    with_scale = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
-    log_scale = jnp.ceil(jnp.log2(jnp.maximum(0.25, with_scale))) + 2
-    # Scaling changes the numerical representation of the same entire matrix
-    # functions. Its piecewise-constant exponent carries no physical derivative.
-    max_doublings = 22
-    shifts = lax.stop_gradient(jnp.clip(log_scale, 0, max_doublings).astype(jnp.int32))
-    x = generator * jnp.exp2(-shifts.astype(generator.dtype))[..., None, None]
-    x2 = _multiply(x, x)
-    x3 = _multiply(x, x2)
-    x4 = _multiply(x2, x2)
-
-    # At ||x||∞ <= 1/4 the first omitted phi_1 term is < 1e-17.
-    # Three degree-three groups require two more matrix products.
-    def taylor_group(order):
-        return (
-            identity / factorial(order + 1) + x / factorial(order + 2)
-            + x2 / factorial(order + 3) + x3 / factorial(order + 4)
-        )
-
-    integral = taylor_group(0) + _multiply(x4, taylor_group(4) + _multiply(x4, taylor_group(8)))
-    transmission = identity + _multiply(x, integral)
-    needed = jnp.max(shifts, initial=0)
-
-    def double(response, level):
-        def update(response):
-            exp_x, phi_x = response
-            mask = (shifts > level)[..., None, None]
-            updated_phi = _multiply(0.5 * (identity + exp_x), phi_x)
-            updated_exp = _multiply(exp_x, exp_x)
-            return jnp.where(mask, updated_exp, exp_x), jnp.where(mask, updated_phi, phi_x)
-
-        return lax.cond(level < needed, update, lambda response: response, response), None
-
-    (transmission, integral), _ = lax.scan(
-        checkpoint(double), (transmission, integral), jnp.arange(max_doublings),
-    )
-    accepted = (jnp.isfinite(log_scale) & (log_scale <= max_doublings))[..., None, None]
-    return jnp.where(accepted, transmission, jnp.nan), jnp.where(accepted, integral, jnp.nan)
 
 
 def _scan_rays(matrices, emissivity, paths, incident, *, return_contrast=False):
@@ -201,6 +155,29 @@ def _physical_moments(moments, tol):
     return jnp.all(jnp.isfinite(moments)) & jnp.all((eigenvalues[..., 0] >= -limit) & (hermitian_error <= limit))
 
 
+def _resolved_aligned_loss(material, cell_size, directions, weighted_projectors, angular_defect):
+    # Increasing scattering and decreasing absorption increases the fraction
+    # scattered before leaving the cell. These extremal rates bound that
+    # fraction even as the transverse polarization changes along the path.
+    absorption, scattering = map(lax.stop_gradient, (material.absorption, material.scattering_loss))
+    min_absorption = jnp.maximum(jnp.linalg.eigvalsh(absorption)[..., 0], 0)
+    max_scattering = jnp.maximum(jnp.linalg.eigvalsh(scattering)[..., -1], 0)
+    extinction = min_absorption + max_scattering
+    fraction = min_absorption / jnp.where(extinction > 0, extinction, 1)
+    spacing = lax.stop_gradient(jnp.asarray(cell_size, dtype=material.density.dtype))
+    component = jnp.abs(directions)
+    face_distances = (0.5 * spacing) / jnp.where(component > 0, component, 1)
+    lengths = jnp.min(jnp.where(component > 0, face_distances, jnp.inf), axis=-1)
+
+    def add_angle(total, data):
+        length, factor = data
+        loss = _escape_or_absorption(length * extinction, fraction)
+        return total + loss[..., None, None] * factor, None
+
+    projected_loss, _ = lax.scan(add_angle, jnp.zeros_like(absorption), (lengths, weighted_projectors))
+    return _resolved_local_loss(projected_loss + angular_defect)
+
+
 def solve_aligned_cartesian(
     material: AlignedMaterial,
     thermal_intensity: ArrayLike,
@@ -230,6 +207,10 @@ def solve_aligned_cartesian(
     each unscattered beam's flux divided by 4π. Grid geometry is fixed by
     ``material.density.shape`` and the scalar or XYZ ``cell_size`` in metres.
     The primal, tangent and transpose linear solves check their residuals.
+    If a lower bound on projected local escape and absorption falls below
+    the precision margin, the solver reports an infinite residual and
+    invalid moments. Refine the spatial grid for these optically thick,
+    near-conservative cells.
     """
     shape = material.density.shape
     if len(shape) != 3 or not material.density.size:
@@ -285,12 +266,15 @@ def solve_aligned_cartesian(
         source = scattering_coherency(material, world)
         return vector - sweep(source, include_thermal=False).reshape(-1, 1)
 
+    identity = jnp.eye(3, dtype=dtype)
+    projectors = identity - directions[..., :, None] * directions[..., None, :]
+    weighted_projectors = (1.5 * weights)[:, None, None] * projectors
+    defect = identity - weighted_projectors.sum(axis=0)
+    resolved = _resolved_aligned_loss(material, cell_size, directions, weighted_projectors, defect)
+    rhs *= jnp.where(resolved, 1, jnp.nan)
     inverse = jnp.broadcast_to(jnp.ones((1, 1), dtype=dtype), (n_cells * 9, 1, 1))
     solution, residual = _solve_scattering_linear(operator, rhs.reshape(-1, 1), inverse, tol, maxiter)
     moments = unpack_coherency(solution.reshape(*shape, 9))
-    identity = jnp.eye(3, dtype=dtype)
-    projectors = identity - directions[..., :, None] * directions[..., None, :]
-    defect = 1.5 * jnp.einsum("a,aij->ij", weights, projectors, precision=lax.Precision.HIGHEST) - identity
     angular_error = lax.stop_gradient(jnp.max(jnp.abs(defect)))
     weight_tol = max(1e-10, 32 * jnp.finfo(dtype).eps)
     valid = _direction_valid(directions, dtype) & jnp.all(weights > 0) & (jnp.abs(weights.sum() - 1) <= weight_tol)

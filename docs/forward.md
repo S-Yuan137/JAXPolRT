@@ -4,6 +4,8 @@ English · [简体中文](forward.zh-CN.md)
 
 Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids.
 
+The native output is the emergent Stokes radiation at the model boundary. The ideal camera selects directions and samples the image plane. Physical illumination and background radiation enter the transfer equation. Native Stokes and direct background contrast are the observables used to validate the physics. Optional beam and receiver products are post-processing.
+
 ```sh
 python -m pip install -e .
 jaxpolrt forward --help
@@ -180,7 +182,7 @@ Set `dust_kappa_i_m2_kg` and optionally signed `dust_kappa_p_m2_kg` in `[zeeman]
 
 The window opacities are in m²/kg on the same density basis as the standalone dust model. They are constant across the group's selected transitions and channels. Use distinct named groups when widely separated windows need distinct values. The line group's incident boundary illuminates the combined ray. The dust section's `background_temperature_k` applies to standalone dust bands. For a line-only set of output frequencies with coupled dust, provide dust temperature and alignment and omit `observation.dust_frequencies_hz` and `dust.kappa_i_m2_kg`.
 
-Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero using the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. The beam and receiver use the resulting contrast where available. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
+Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances absolute Stokes with the physical emissivity and incident boundary. It advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero with the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. This preserves the residual emergent intensity through an opaque cold layer in front of a bright background. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
 
 ### Equilibrium temperatures and populations
 
@@ -345,6 +347,8 @@ The solver includes polarized thermal emission, direction-dependent extinction a
 
 Use a validated configuration to select the static physics, catalogs, shapes and camera geometry. `forward_parameters(config)` provides a PyTree of continuous physical and supported instrument defaults. Pass all or a subset of that mapping as `parameters=` to `render_forward` or `run_forward`. A field such as `dust_temperature_k` overrides the corresponding model temperature, including when that temperature is present in the parameter tree.
 
+A PyTree containing polarized dust opacity requires `magnetic_field`, including when the opacity starts at zero. This preserves the projected grain orientation for opacity derivatives. For CoreFinder files, supply `input.magnetic_field_unit_t` when the snapshot lacks magnetic units. For an unpolarized model, omit the polarized opacity leaf from the parameter subset.
+
 ```python
 from jaxpolrt import forward_parameters, prepare_line_catalogs, render_forward
 
@@ -449,7 +453,7 @@ To adapt an existing axis TOML using the CLI, use `--set observation.los_axis=fa
 
 ## Read the outputs
 
-The Python result is a mapping of JAX arrays. CLI NPZ files store the same arrays with an additional scalar `metadata_json` string. Enabled products have these keys.
+The Python result is a mapping of JAX arrays. CLI NPZ files store the same arrays with an additional scalar `metadata_json` string. The metadata records `jaxpolrt_version` when package metadata is available and `jaxpolrt_source_sha256` for the Python sources. The source digest uses the package-relative `.py` paths and their file hashes, so identical sources have the same digest in a checkout and in an installed wheel. Source edits change the digest even when the version stays the same. Enabled products have these keys.
 
 | Output | Shape | Meaning |
 | --- | --- | --- |

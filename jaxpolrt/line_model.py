@@ -16,7 +16,7 @@ from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
-from .coupled import render_line_contrast, render_lte_contrast
+from .coupled import render_line_pair, render_lte_pair
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import _blackbody_occupation, _convergence_multiplier, downward_collision_rates, solve_escape_probability
 from .molecular import (
@@ -202,13 +202,14 @@ def _cloud_collision_rates(catalog, fractions, hydrogen, kinetic, dtype, *, vacu
     for partner in catalog.partners:
         if partner.lamda_id not in fractions or not partner.upper.size:
             continue
-        collider_fraction = fractions[partner.lamda_id]
+        collider_fraction = jnp.asarray(fractions[partner.lamda_id], dtype=dtype)
         collider_density = collider_fraction * hydrogen
         coefficients = jnp.asarray(partner.downward_m3_s, dtype=dtype)
         if partner.temperature_k.size == 1:
-            rates = rates.at[..., partner.upper, partner.lower].add(collider_density[..., None] * coefficients[:, 0])
+            downward = coefficients[:, 0]
+            rates = rates.at[..., partner.upper, partner.lower].add(collider_density[..., None] * downward)
             if vacuum_limit:
-                per_h2 = per_h2.at[..., partner.upper, partner.lower].add(collider_fraction * coefficients[:, 0])
+                per_h2 = per_h2.at[..., partner.upper, partner.lower].add(collider_fraction[..., None] * downward)
         else:
             temperatures = jnp.asarray(partner.temperature_k, dtype=dtype)
             rates += downward_collision_rates(
@@ -232,7 +233,14 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     length = _broadcast_field(fields.get(length_key, line.escape_length_m), shape, dtype, length_key)
     temperature = jnp.broadcast_to(temperature, shape)
     sigma = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2 + variance)
-    fractions = dict(line.collider_fractions)
+    uniform_fractions = {}
+    spatial_fractions = {}
+    for partner, fraction in line.collider_fractions:
+        if jnp.ndim(fraction) == 0:
+            uniform_fractions[partner] = fraction
+        else:
+            name = f"lines.{line.name}.collider_fractions.{partner}"
+            spatial_fractions[partner] = _broadcast_field(fraction, shape, dtype, name)
     tolerance = 2e-11 if dtype == jnp.float64 else 2e-6
     n_levels = catalog.energies_k.size
     components = [{level} for level in range(n_levels)]
@@ -241,7 +249,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         components = [group for group in components if not joined.intersection(group)] + [joined]
     components = [tuple(sorted(group)) for group in sorted(components, key=min)]
 
-    def vacuum_limit(collision_per_h2, kinetic, photon):
+    def vacuum_limit(collision_per_h2, kinetic, photon, vacuum):
         # Within a radiatively disconnected component, the zero-density
         # limit is radiative balance. Between components the leading-order
         # collisional flow fixes their relative populations, independently
@@ -273,6 +281,9 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         matrix = matrix.at[..., 0, :].set(1)
         scale = jnp.max(jnp.abs(matrix), axis=-1, keepdims=True)
         matrix = matrix / jnp.where(scale > 0, scale, 1)
+        # A masked result can still cause a singular transpose solve. Use
+        # an invertible system wherever the vacuum result is unused.
+        matrix = jnp.where(vacuum[..., None, None], matrix, jnp.eye(n_levels, dtype=dtype))
         target = jnp.zeros((*kinetic.shape, n_levels), dtype=dtype).at[..., 0].set(1)
         candidate = jnp.linalg.solve(matrix, target[..., None])[..., 0]
         residual = jnp.max(jnp.abs(jnp.einsum("...ij,...j->...i", matrix, candidate) - target), axis=-1)
@@ -280,10 +291,10 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         return candidate * jnp.where(valid, 1, jnp.nan)[..., None]
 
     def solve_plane(inputs):
-        h2, number, kinetic, escape_length, width, photon = inputs
+        h2, number, kinetic, escape_length, width, photon, fractions = inputs
         vacuum = h2 == 0
         collisions, collision_per_h2 = _cloud_collision_rates(
-            catalog, fractions, h2, kinetic, dtype, vacuum_limit=len(components) > 1,
+            catalog, {**uniform_fractions, **fractions}, h2, kinetic, dtype, vacuum_limit=len(components) > 1,
         )
         # Keep the masked ordinary solve nonsingular in vacuum. Its
         # populations are replaced by the exact radiative/collisional
@@ -301,7 +312,9 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         if len(components) > 1:
             physical_fractions = lax.cond(
                 jnp.any(vacuum),
-                lambda: jnp.where(vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon), solution.fractions),
+                lambda: jnp.where(
+                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon, vacuum), solution.fractions,
+                ),
                 lambda: solution.fractions,
             )
         finite_limit = jnp.all(jnp.isfinite(physical_fractions) & (physical_fractions >= 0), axis=-1)
@@ -317,7 +330,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         )
 
     level_fractions, converged, iterations, balance = lax.map(
-        checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma, occupation),
+        checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions),
     )
     diagnostics = {
         "population_fraction": jnp.where(hydrogen[..., None] == 0, 0, level_fractions),
@@ -426,22 +439,36 @@ def _planck_boundary(frequency, temperature):
     return jnp.stack((intensity, zero, zero, zero), axis=-1)
 
 
-def _scalar_contrast(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum):
+def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background):
+    source = opacity * planck_nu(nu, temperature) if emission is None else emission
+    intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
+    if background is not None:
+        zero = jnp.zeros_like(intensity)
+        return jnp.stack((intensity, zero, zero, zero), axis=-1)
+    # Polarized incident light sees the same scalar extinction, with
+    # spontaneous emission entering only Stokes I.
+    transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, 0.0, ds, intensity_in=1.0)
+    return jnp.concatenate((intensity[..., None], transmission[..., None] * incident[1:]), axis=-1)
+
+
+def _scalar_pair(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum):
     if continuum is not None:
         gaussian = jnp.exp(-0.5 * (detuning / sigma)**2) / (jnp.sqrt(2 * jnp.pi) * sigma)
         extinction = gaussian * opacity
         matrix = extinction[..., None, None] * jnp.eye(4, dtype=extinction.dtype)
         if emission is None:
-            return render_lte_contrast(
+            return render_lte_pair(
                 matrix, nu, temperature, ds, incident,
                 continuum=continuum, background_temperature_k=background,
             )
         spontaneous = emission[..., None] * jnp.array([1, 0, 0, 0], dtype=emission.dtype)
         source = gaussian[..., None] * (spontaneous - opacity[..., None] * incident)
-        return render_line_contrast(
-            matrix, source, nu, ds, incident, continuum=continuum, background_temperature_k=background,
+        return render_line_pair(
+            matrix, gaussian[..., None] * spontaneous, source, nu, ds, incident,
+            continuum=continuum, background_temperature_k=background,
         )
 
+    absolute = _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background)
     if emission is None:
         planck_contrast = (
             planck_nu(nu, temperature) - incident[0] if background is None
@@ -453,11 +480,12 @@ def _scalar_contrast(nu, detuning, sigma, opacity, emission, temperature, ds, in
     intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds)
     if background is not None:
         zero = jnp.zeros_like(intensity)
-        return jnp.stack((intensity, zero, zero, zero), axis=-1)
+        return absolute, jnp.stack((intensity, zero, zero, zero), axis=-1)
     # Scalar extinction changes an incident polarized beam by (T - 1) P.
     # Propagate that difference directly to retain the thin limit.
     contrast_transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, -opacity, ds)
-    return jnp.concatenate((intensity[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1)
+    contrast = jnp.concatenate((intensity[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1)
+    return absolute, contrast
 
 
 def _render_line_windows(
@@ -472,7 +500,7 @@ def _render_line_windows(
     background = line.background_temperature_k if boundary is None else None
     if background is not None:
         boundary = _planck_boundary(channels, line.background_temperature_k)
-    images = []
+    images, contrasts = [], []
     for i in range(rest.size):
         sigma = radio_frequency_offset(rest[i], sigma_v)
         opacity = orient(prepared.extinction[i])
@@ -489,35 +517,30 @@ def _render_line_windows(
                         *arguments, detuning, stable_modes=True,
                     )
                     matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-                    return render_lte_contrast(
+                    return render_lte_pair(
                         matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
                         unpolarized_background=background is not None, dispersion=False,
                         attenuation_minus=attenuation_minus,
                     )
-                return render_zeeman_triplet(
+                absolute = render_zeeman_triplet(
                     *arguments, ds, stokes_in=incident, detuning_hz=detuning,
                 )
+                return absolute, None
         else:
             def image(inputs):
                 nu, channel_v, incident = inputs
                 detuning = radio_frequency_offset(rest[i], velocity - channel_v)
                 if direct:
-                    return _scalar_contrast(
+                    return _scalar_pair(
                         nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum,
                     )
-                source = opacity * planck_nu(nu, temperature) if emission is None else emission
-                intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
-                if prepared.boundary is None:
-                    zero = jnp.zeros_like(intensity)
-                    return jnp.stack((intensity, zero, zero, zero), axis=-1)
-                # Polarized incident light sees the same scalar extinction,
-                # with spontaneous emission entering only Stokes I.
-                transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, 0.0, ds, intensity_in=1.0)
-                polarization = transmission[..., None] * incident[1:]
-                return jnp.concatenate((intensity[..., None], polarization), axis=-1)
+                return _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background), None
 
-        images.append(lax.map(checkpoint(image), (channels[i], channel_velocity, boundary[i]), batch_size=batch))
-    return jnp.stack(images), boundary, channels, offsets
+        absolute, contrast = lax.map(checkpoint(image), (channels[i], channel_velocity, boundary[i]), batch_size=batch)
+        images.append(absolute)
+        if direct:
+            contrasts.append(contrast)
+    return jnp.stack(images), jnp.stack(contrasts) if direct else None, boundary, channels, offsets
 
 
 def _render_overlapping(
@@ -557,25 +580,27 @@ def _render_overlapping(
             )
             if direct:
                 source = spontaneous - matrix @ incident
-                return render_line_contrast(
-                    matrix, source, nu, ds, incident, continuum=continuum, background_temperature_k=background,
+                return render_line_pair(
+                    matrix, spontaneous, source, nu, ds, incident,
+                    continuum=continuum, background_temperature_k=background,
                 )
-            return _formal_solve_rays(matrix, spontaneous, ds, incident, max_squarings=20)
+            return _formal_solve_rays(matrix, spontaneous, ds, incident, max_squarings=20), None
         arguments = (nu, None, sigma, opacity, field, shifts, weights, temperature)
         if direct:
             matrix, _ = zeeman_pattern_coefficients(
                 *arguments, damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
             )
-            return render_lte_contrast(
+            return render_lte_pair(
                 matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
                 unpolarized_background=background is not None, dispersion=dispersion,
             )
-        return render_zeeman_pattern(
+        absolute = render_zeeman_pattern(
             *arguments, ds, damping_hz=damping, dispersion=dispersion, stokes_in=incident, detuning_hz=detuning,
         )
+        return absolute, None
 
-    cube = lax.map(checkpoint(image), (channels, channel_velocity, boundary), batch_size=batch)
-    return cube, boundary, channels, offsets
+    absolute, contrast = lax.map(checkpoint(image), (channels, channel_velocity, boundary), batch_size=batch)
+    return absolute, contrast, boundary, channels, offsets
 
 
 def render_cloud_line(
@@ -597,19 +622,17 @@ def render_cloud_line(
     batch = min(channel_batch_size, channel_velocity.size)
     direct = output_contrast or continuum is not None
     render = _render_overlapping if line.mode in _ANOMALOUS_LINE_MODES else _render_line_windows
-    cube, boundary, frequency, offsets = render(
+    cube, contrast, boundary, frequency, offsets = render(
         line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
     )
     products = {
-        "iquv": cube if not direct else cube + boundary.reshape(
-            (*boundary.shape[:-1], *((1,) * (cube.ndim - boundary.ndim)), 4),
-        ),
+        "iquv": cube,
         "boundary_iquv": boundary,
         "frequency_hz": frequency,
         "frequency_offset_hz": offsets,
         "velocity_receding_m_s": channel_velocity,
         "rest_frequency_hz": jnp.asarray(prepared.catalog.rest_hz, dtype=channel_velocity.dtype),
     }
-    if direct:
-        products["contrast_iquv"] = cube
+    if contrast is not None:
+        products["contrast_iquv"] = contrast
     return products

@@ -9,7 +9,7 @@ from .stokes import _mean_transmission
 
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
-    *, ray_batch_size,
+    *, active_profiles, ray_batch_size,
 ):
     """Build the line transport operator and unnormalized profile coverage.
 
@@ -19,6 +19,7 @@ def cartesian_excitation_transport(
     transfer in photon occupation. Angular directions follow photon travel.
     Paths start at the cell centre and run upstream, with the target's half
     chord as their first segment. Prepared paths and quadrature stay fixed.
+    The coverage extrema use the cells selected by ``active_profiles``.
 
     ``exchange(upper_fraction, population_difference)`` returns the mean
     transmission of the full target chord, the incident contribution to its
@@ -46,13 +47,18 @@ def cartesian_excitation_transport(
     def profile_range(extrema, direction):
         area = jnp.sum(profile_for(direction) * spectral_weights, axis=-1)
         lower, upper = extrema
-        return (jnp.minimum(lower, area.min()), jnp.maximum(upper, area.max())), None
+        area_min = jnp.min(jnp.where(active_profiles, area, jnp.inf))
+        area_max = jnp.max(jnp.where(active_profiles, area, 0))
+        return (jnp.minimum(lower, area_min), jnp.maximum(upper, area_max)), None
 
     (minimum_coverage, maximum_coverage), _ = lax.scan(
         checkpoint(profile_range),
         (jnp.asarray(jnp.inf, dtype=width.dtype), jnp.asarray(0., dtype=width.dtype)),
         directions,
     )
+    has_profiles = jnp.any(active_profiles)
+    minimum_coverage = jnp.where(has_profiles, minimum_coverage, 1)
+    maximum_coverage = jnp.where(has_profiles, maximum_coverage, 1)
 
     def exchange(upper_fraction, population_difference):
         # Clip trial inversions; at zero net extinction retain the

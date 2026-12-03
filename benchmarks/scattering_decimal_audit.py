@@ -152,8 +152,8 @@ def benchmark(*, fp64_reference_tangent=None):
         "tangent_relative_error": tangent_error, "adjoint_relative_error": adjoint_error,
         "exact_adjoint_projection": float(norm), "computed_adjoint_projection": float(adjoint),
         "pass": (
-            forward_error < 1e-6 and float(result.relative_residual) < 1e-10
-            and max(tangent_error, adjoint_error) < 3e-5
+            0 <= forward_error < 1e-6 and 0 <= float(result.relative_residual) < 1e-10
+            and 0 <= tangent_error < 3e-5 and 0 <= adjoint_error < 3e-5
         ),
     }
     if fp64_reference_tangent is not None:

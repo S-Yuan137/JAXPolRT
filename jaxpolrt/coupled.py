@@ -1,5 +1,6 @@
 """Ordered line and continuum transfer relative to an incident boundary."""
 
+from jax import vmap
 import jax.numpy as jnp
 
 from .dispersive import _formal_solve_lte_dispersive
@@ -30,41 +31,44 @@ def lte_contrast_source(matrix, frequency, temperature, incident, *, background_
     return matrix[..., :, 0] * thermal[..., None] - polarized_background
 
 
-def render_line_contrast(matrix, source, frequency, ds, incident, *, continuum=None, background_temperature_k=None):
-    """Render Stokes contrast with an independently supplied local line source.
+def render_line_pair(
+    matrix, emissivity, contrast_source, frequency, ds, incident, *, continuum=None, background_temperature_k=None,
+):
+    """Render absolute Stokes and direct contrast with independently supplied sources.
 
-    Supply the line propagation matrix and the shifted source j - K S_bg.
+    Supply the line propagation matrix K, emissivity j and shifted source j - K S_bg.
     An optional continuum tuple supplies dust density, temperature, alignment,
     camera magnetic field, and scalar and polarizing mass opacities. Its
     LTE coefficients are added in each cell before solving the affine
     transport equation for S - S_bg. Cells run far to near along the final
     broadcast sample axis and path lengths are in metres.
     """
-    matrix, source, incident = map(jnp.asarray, (matrix, source, incident))
-    if matrix.shape[-2:] != (4, 4) or source.shape[-1:] != (4,) or incident.shape[-1:] != (4,):
-        raise ValueError("matrix, source and incident must end in (4, 4), (4,) and (4,), respectively")
+    matrix, emissivity, contrast_source, incident = map(jnp.asarray, (matrix, emissivity, contrast_source, incident))
+    if matrix.shape[-2:] != (4, 4) or any(value.shape[-1:] != (4,) for value in (emissivity, contrast_source, incident)):
+        raise ValueError("matrix must end in (4,4) and sources and incident must end in (4,)")
     if continuum is not None:
         density, temperature, alignment, field, kappa_i, kappa_p = continuum
         eta = _aligned_dust_vector(density, kappa_i, kappa_p, field, alignment)
         dust_matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-        source = source + lte_contrast_source(
+        emissivity = emissivity + eta * planck_nu(frequency, temperature)[..., None]
+        contrast_source = contrast_source + lte_contrast_source(
             dust_matrix, frequency, temperature, incident, background_temperature_k=background_temperature_k,
         )
         matrix = matrix + dust_matrix
 
-    sample_shape = jnp.broadcast_shapes(matrix.shape[:-2], source.shape[:-1])
-    source = jnp.broadcast_to(source, (*sample_shape, 4))
+    sample_shape = jnp.broadcast_shapes(matrix.shape[:-2], emissivity.shape[:-1], contrast_source.shape[:-1])
+    emissivity = jnp.broadcast_to(emissivity, (*sample_shape, 4))
     # Allow very thick cells without unnecessarily extending the batched
     # matrix exponential's squaring loop.
-    return _formal_solve_rays(matrix, source, ds, jnp.zeros_like(incident), max_squarings=20)
+    return _formal_solve_rays(matrix, emissivity, ds, incident, max_squarings=20, contrast_source=contrast_source)
 
 
-def render_lte_contrast(
+def render_lte_pair(
     matrix, frequency, temperature, ds, incident, *, continuum=None,
     background_temperature_k=None, unpolarized_background=False, dispersion=True,
     attenuation_minus=None,
 ):
-    """Render LTE line contrast with optional co-spatial thermal dust.
+    """Render absolute LTE Stokes and direct contrast with optional co-spatial dust.
 
     Set unpolarized_background for an unpolarized boundary. For line-only
     transfer that enables the structured LTE solver and dispersion selects
@@ -77,20 +81,27 @@ def render_lte_contrast(
     matrix, incident = jnp.asarray(matrix), jnp.asarray(incident)
     if matrix.shape[-2:] != (4, 4) or incident.shape[-1:] != (4,):
         raise ValueError("matrix and incident must end in (4, 4) and (4,), respectively")
+    thermal = planck_nu(frequency, temperature)
+    eta = matrix[..., :, 0]
     if continuum is None and unpolarized_background:
-        thermal = _lte_intensity_difference(frequency, temperature, incident, background_temperature_k)
-        eta = matrix[..., :, 0]
-        zero = jnp.zeros_like(incident)
+        difference = _lte_intensity_difference(frequency, temperature, incident, background_temperature_k)
         if not dispersion:
-            return _formal_solve_lte_dichroic(
-                eta, thermal, ds, zero, attenuation_minus=attenuation_minus,
-            )
-        rho = jnp.stack((matrix[..., 2, 3], matrix[..., 3, 1], matrix[..., 1, 2]), axis=-1)
-        return _formal_solve_lte_dispersive(eta, rho, thermal, ds, zero)
+            def render(source, boundary):
+                return _formal_solve_lte_dichroic(eta, source, ds, boundary, attenuation_minus=attenuation_minus)
+        else:
+            rho = jnp.stack((matrix[..., 2, 3], matrix[..., 3, 1], matrix[..., 1, 2]), axis=-1)
+
+            def render(source, boundary):
+                return _formal_solve_lte_dispersive(eta, rho, source, ds, boundary)
+
+        thermal, difference = jnp.broadcast_arrays(thermal, difference)
+        absolute, contrast = vmap(render)(jnp.stack((thermal, difference)), jnp.stack((incident, jnp.zeros_like(incident))))
+        return absolute, contrast
 
     source = lte_contrast_source(
         matrix, frequency, temperature, incident, background_temperature_k=background_temperature_k,
     )
-    return render_line_contrast(
-        matrix, source, frequency, ds, incident, continuum=continuum, background_temperature_k=background_temperature_k,
+    return render_line_pair(
+        matrix, eta * thermal[..., None], source, frequency, ds, incident,
+        continuum=continuum, background_temperature_k=background_temperature_k,
     )

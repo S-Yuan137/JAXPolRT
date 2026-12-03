@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from jax import checkpoint, lax
+from jax import Array, checkpoint, lax
 from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
@@ -14,7 +14,7 @@ from .aligned_cartesian import (
     render_aligned_stellar_camera,
     solve_aligned_cartesian,
 )
-from .aligned_optics import prepare_aligned_material
+from .aligned_optics import _relative_phase, prepare_aligned_material
 from .cartesian_rays import RayPaths, cell_center_ray_paths
 from .dust import planck_nu
 from .illumination import blackbody_spectral_luminosity, point_source_flux, prepare_point_source_paths
@@ -238,13 +238,17 @@ def _continuum_camera_products(diffuse, contrast, direct, incident):
     background = jnp.zeros_like(diffuse)
     if incident is not None:
         background = background.at[..., 0].set(incident.mean(axis=-1))
-    return {
+    products = {
         "illumination_iquv": diffuse + direct,
         "illumination_diffuse_iquv": diffuse,
         "illumination_direct_iquv": direct,
         "illumination_boundary_iquv": background,
         "illumination_contrast_iquv": contrast + direct,
     }
+    products["illumination_camera_valid"] = jnp.all(jnp.stack([
+        jnp.all(jnp.isfinite(image)) for image in products.values()
+    ]))
+    return products
 
 
 def _aligned_band_function(model, fields, density, temperature, prepared, directions, weights, batch, include_mean):
@@ -252,6 +256,15 @@ def _aligned_band_function(model, fields, density, temperature, prepared, direct
     optics = optics._replace(**{
         name: fields[f"illumination_{name}"] for name in optics._fields if f"illumination_{name}" in fields
     })
+    if "illumination_retardance_tensor_rad_m2_kg" in fields:
+        retardance = optics.retardance_tensor_rad_m2_kg
+        traced = isinstance(retardance, (Array, Tracer))
+        xp = jnp if traced else np
+        retardance = xp.asarray(retardance)
+        if retardance.shape[-2:] != (3, 3) or retardance.dtype.kind not in "fiu":
+            raise ValueError("illumination_retardance_tensor_rad_m2_kg must be real-valued and end in (3, 3)")
+        dtype = jnp.result_type(retardance, 0.0) if traced else np.float64
+        optics = optics._replace(retardance_tensor_rad_m2_kg=_relative_phase(retardance.astype(dtype), xp=xp))
     dtype = density.dtype
     optics = broadcast_aligned_optics(optics, len(model.frequencies_hz), density.shape, xp=jnp)
     optics = type(optics)(*(value.astype(dtype) for value in optics))

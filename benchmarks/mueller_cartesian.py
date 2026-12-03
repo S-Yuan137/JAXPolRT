@@ -387,17 +387,21 @@ def benchmark():
             and forward["peak_camera_optical_depth"] > 1 and forward["camera_peak_iquv"][3] > 1e-4
         ),
         "independent_radiation_and_camera_agree": (
-            max(forward["radiation_relative_errors_iquv"] + forward["camera_relative_errors_iquv"]
-                + forward["contrast_relative_errors_iquv"]) < 2e-8
+            all(0 <= error < 2e-8 for error in (
+                forward["radiation_relative_errors_iquv"] + forward["camera_relative_errors_iquv"]
+                + forward["contrast_relative_errors_iquv"]
+            ))
             and forward["angular_conservation_reference_error"] < 1e-13
         ),
         "implicit_derivatives_agree": (
-            max(forward["radiation_jvp_relative_errors_iquv"] + forward["camera_jvp_relative_errors_iquv"]
-                + list(forward["camera_projected_vjp_relative_errors"].values())) < 2e-7
+            all(0 <= error < 2e-7 for error in (
+                forward["radiation_jvp_relative_errors_iquv"] + forward["camera_jvp_relative_errors_iquv"]
+                + list(forward["camera_projected_vjp_relative_errors"].values())
+            ))
         ),
         "recovers_legacy_rayleigh": (
             rayleigh["legacy_and_tabulated_converged"] and rayleigh["matched_rayleigh_circular_peak"] < 1e-13
-            and max(rayleigh["matched_rayleigh_stokes_relative_errors"]) < 2e-9
+            and all(0 <= error < 2e-9 for error in rayleigh["matched_rayleigh_stokes_relative_errors"])
         ),
         "conservative_quadrature_and_equilibrium": (
             rayleigh["conservative_equilibrium_converged"] and rayleigh["conservative_angular_conservation_error"] < 1e-14

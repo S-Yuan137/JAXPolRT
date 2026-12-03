@@ -249,9 +249,9 @@ JAX 0.12.1 CPU FP64 上，完整三视角计算的预热后耗时中位数为 14
 
 ### 原始科学目标尚需的证据
 
-最初的模拟观测里程碑要求对同一个 64³ 云体从多个视角计算尘埃 IQU 和塞曼敏感谱线的 IV。工程验收表覆盖该前向计算及其导数。科学目标关注三维磁场的哪些方面在投影与辐射传输后仍可测量。为此需要开展整云尺度的响应分析，包括按密度或深度分箱的扰动、OH V 的带符号抵消、尘埃退偏振，以及与模拟的 $B$–$n$–$N$ 关系比较。应采用同样的波束和谱响应，利用 JVP 或 VJP 量化弱约束的场模态。
+最初的模拟观测里程碑要求对同一个 64³ 云体从多个视角计算尘埃 IQU 和塞曼敏感谱线的 IV。工程验收表覆盖该前向计算及其导数。科学目标关注三维磁场的哪些方面在投影与辐射传输后仍可测量。为此需要开展整云尺度的响应分析，包括按密度或深度分箱的扰动、OH V 的带符号抵消、尘埃退偏振，以及与模拟的 $B$–$n$–$N$ 关系比较。各次扰动使用相同的原生像平面和频率采样，利用 JVP 或 VJP 量化弱约束的场模态。
 
-激发与化学决定分子云解释的适用范围。以上模拟观测采用 CO 局部逃逸概率、偏振分子传输 LTE，以及给定的尘埃温度和对齐。真实观测的误差预算还包括偏振波束响应、强度泄漏至 Stokes V、噪声和示踪物丰度不确定性。三个模拟视角可用于受控投影试验。[非 LTE 偏振工作流](forward.zh-CN.md#non-lte-polarized-spectra)
+激发与示踪物丰度影响对原生 Stokes 辐射的解释。以上模拟观测采用 CO 局部逃逸概率、偏振分子传输 LTE，以及给定的尘埃温度和对齐。三个模拟视角可用于受控投影试验。[非 LTE 偏振工作流](forward.zh-CN.md#non-lte-polarized-spectra)
 
 <a id="anomalous-cn-zeeman-transfer"></a>
 
@@ -446,4 +446,4 @@ python -m benchmarks.aligned_cloud_scaling --size 8 --polar 2 --azimuth 4 --grad
 
 在各里程碑中，以匹配的数值精度追踪空间、角度和频谱收敛以及工作内存与运行时间。按需对射线或谱道分块，并比较分块与未分块结果。在相同误差容限下单独测量 GPU 表现。支持的网格和散射模型应随项目所需观测量的变化而扩展。[RADMC-3D 能力](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS 能力](https://github.com/polaris-MCRT/POLARIS#readme)
 
-可以用前向模型研究磁场的可测性。在选定的密度、深度或速度范围中扰动磁场，分别测量波束和谱道平均前后带符号的 Stokes V 及尘埃 Q/U 变化。将得到的响应与模拟磁场对照，并比较不同视角的几何抵消。[原始科学目标](#evidence-still-needed-for-the-original-science-objective)
+可以用前向模型研究磁场的可测性。在选定的密度、深度或速度范围中扰动磁场，测量原生带符号的 Stokes V 及尘埃 Q/U 变化。将得到的响应与模拟磁场对照，并比较不同视角的几何抵消。[原始科学目标](#evidence-still-needed-for-the-original-science-objective)

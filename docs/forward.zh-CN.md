@@ -4,6 +4,8 @@
 
 从源码安装 JAXPolRT 需要 Python 3.12 或更新版本。安装后的 `jaxpolrt forward` 命令与 Python API 使用同一套经过验证的 TOML 配置。可以在规则笛卡尔网格上计算有限光深的热尘埃辐射、标量分子谱线、普通 Zeeman 三重线及相互重叠的 Zeeman 分量。
 
+原生输出是辐射离开模型边界时的 Stokes 量。理想相机负责选定视线方向和在像平面采样。物理照明和背景辐射进入传输方程。科学验证使用原生 Stokes 和直接求得的背景对比度。可选的波束和接收机产物属于后处理。
+
 ```sh
 python -m pip install -e .
 jaxpolrt forward --help
@@ -190,7 +192,7 @@ jaxpolrt forward --config oh_nonlte.toml \
 
 窗口不透明度单位为 m²/kg，质量基准与独立尘埃模型相同。在一个组内，所有选定的跃迁和通道使用同样的不透明度。频率相隔很远的窗口若需要不同不透明度，应使用不同具名组。谱线组的入射边界照亮整个耦合路径。`[dust]` 中的 `background_temperature_k` 适用于独立尘埃频段。只输出含耦合尘埃的谱线频率时，提供尘埃温度和取向，省略 `observation.dust_frequencies_hz` 及 `dust.kappa_i_m2_kg`。
 
-设置 `[observation]` 的 `output_contrast = true`，为启用的产物写出直接计算的原生对比度。耦合组始终写出直接对比度。求解器以零为初值，使用局域源项 $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$ 推进 $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$。对于黑体边界，LTE 源项直接计算 Planck 函数之差，包括温度接近的情况。有对比度产物时，波束和接收机计算使用该结果。在相同频率和边界条件下，也可计算仅含连续谱的出射谱，再将其从耦合谱中扣除。
+设置 `[observation]` 的 `output_contrast = true`，为启用的产物写出直接计算的原生对比度。耦合组始终写出直接对比度。求解器用物理发射系数和入射边界推进绝对 Stokes 量。同时，以零为初值，使用局域源项 $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$ 推进 $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$。这样可以保留强背景穿过光学厚冷层后微弱的出射强度。对于黑体边界，LTE 源项直接计算 Planck 函数之差，包括温度接近的情况。在相同频率和边界条件下，也可计算仅含连续谱的出射谱，再将其从耦合谱中扣除。
 
 <a id="equilibrium-temperatures-and-populations"></a>
 
@@ -371,6 +373,8 @@ jaxpolrt forward --config forward.toml \
 
 使用经过验证的配置选择固定的物理模型、谱线目录、数组形状和相机几何。`forward_parameters(config)` 给出由连续物理量与受支持的仪器参数默认值组成的 PyTree。可以将该映射的全部或一部分用 `parameters=` 传给 `render_forward` 或 `run_forward`。诸如 `dust_temperature_k` 的数组字段优先于对应的模型温度，也优先于参数树中的对应项。
 
+PyTree 含偏振尘埃不透明度时，需要 `magnetic_field`。即使不透明度从零开始，求导也需要磁场确定尘埃取向在像平面上的投影。CoreFinder 快照未记录磁场单位时，用 `input.magnetic_field_unit_t` 提供换算系数。纯无偏振模型可从参数子集中省略偏振不透明度。
+
 ```python
 from jaxpolrt import forward_parameters, prepare_line_catalogs, render_forward
 
@@ -481,7 +485,7 @@ predict = jax.jit(lambda data: render_forward(config, data, camera=camera, line_
 
 ## 读取输出
 
-Python 返回 JAX 数组映射。CLI 的 NPZ 文件保存同样的数组，另有一个标量字符串 `metadata_json`。启用相应产品时会出现以下键。
+Python 返回 JAX 数组映射。CLI 的 NPZ 文件保存同样的数组，另有一个标量字符串 `metadata_json`。元数据包含可查到的软件包版本 `jaxpolrt_version`，以及 Python 源代码的 `jaxpolrt_source_sha256`。源代码指纹由包内 `.py` 文件的相对路径和内容哈希计算，因此同一份源代码从工作区或 wheel 安装运行时会得到相同的指纹。即使版本号相同，源代码的改动也会使指纹变化。启用相应产品时会出现以下键。
 
 | 输出 | 形状 | 含义 |
 | --- | --- | --- |

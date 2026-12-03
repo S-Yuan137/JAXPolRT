@@ -1,8 +1,8 @@
 """Piecewise-constant propagation of Stokes vectors ordered as (I, Q, U, V)."""
 
-from math import prod
+from math import factorial, prod
 
-from jax import Array, lax, vmap
+from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
 from jax.scipy.linalg import expm
 from jax.typing import ArrayLike
@@ -58,6 +58,53 @@ def _transport_arrays(K, j, ds, stokes_in):
     arrays = tuple(jnp.asarray(value) for value in (K, j, ds, stokes_in))
     dtype = jnp.promote_types(jnp.result_type(*arrays, 0.0), jnp.float32)
     return tuple(value.astype(dtype) for value in arrays)
+
+
+
+def _multiply(x, y):
+    return jnp.matmul(x, y, precision=lax.Precision.HIGHEST)
+
+
+def _segment_response(generator, *, max_doublings=22):
+    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G."""
+    identity = jnp.eye(4, dtype=generator.dtype)
+    with_scale = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
+    log_scale = jnp.ceil(jnp.log2(jnp.maximum(0.25, with_scale))) + 2
+    # Scaling changes the numerical representation of the same entire matrix
+    # functions. Its piecewise-constant exponent carries no physical derivative.
+    shifts = lax.stop_gradient(jnp.clip(log_scale, 0, max_doublings).astype(jnp.int32))
+    x = generator * jnp.exp2(-shifts.astype(generator.dtype))[..., None, None]
+    x2 = _multiply(x, x)
+    x3 = _multiply(x, x2)
+    x4 = _multiply(x2, x2)
+
+    # At ||x||∞ <= 1/4 the first omitted phi_1 term is < 1e-17.
+    # Three degree-three groups require two more matrix products.
+    def taylor_group(order):
+        return (
+            identity / factorial(order + 1) + x / factorial(order + 2)
+            + x2 / factorial(order + 3) + x3 / factorial(order + 4)
+        )
+
+    integral = taylor_group(0) + _multiply(x4, taylor_group(4) + _multiply(x4, taylor_group(8)))
+    transmission = identity + _multiply(x, integral)
+    needed = jnp.max(shifts, initial=0)
+
+    def double(response, level):
+        def update(response):
+            exp_x, phi_x = response
+            mask = (shifts > level)[..., None, None]
+            updated_phi = _multiply(0.5 * (identity + exp_x), phi_x)
+            updated_exp = _multiply(exp_x, exp_x)
+            return jnp.where(mask, updated_exp, exp_x), jnp.where(mask, updated_phi, phi_x)
+
+        return lax.cond(level < needed, update, lambda response: response, response), None
+
+    (transmission, integral), _ = lax.scan(
+        checkpoint(double), (transmission, integral), jnp.arange(max_doublings),
+    )
+    accepted = (jnp.isfinite(log_scale) & (log_scale <= max_doublings))[..., None, None]
+    return jnp.where(accepted, transmission, jnp.nan), jnp.where(accepted, integral, jnp.nan)
 
 
 def _propagate_cell(K, j, ds, stokes_in, *, max_squarings=20):
@@ -122,8 +169,16 @@ def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=20):
     if K.shape[0] == 0:
         return stokes_in
 
-    def step(stokes, cell):
-        return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
+    if j.ndim == 3:
+        def step(stokes, cell):
+            matrix, source, length = cell
+            # Taylor starts at norm at most 1/4. Give it enough extra
+            # doublings to cover the Padé path's supported cell depths.
+            transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
+            return _multiply(transmission, stokes) + _multiply(integral, source * length), None
+    else:
+        def step(stokes, cell):
+            return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
 
     stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
     return stokes_out
@@ -140,8 +195,11 @@ def _ray_batch(sample_shape, dtype, stokes_in):
     return (*batch_shape, sample_shape[-1]), jnp.broadcast_to(incident, (*batch_shape, 4))
 
 
-def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20):
-    """Propagate broadcast Stokes coefficients along their final sample axis."""
+def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contrast_source=None):
+    """Propagate broadcast Stokes coefficients along their final sample axis.
+
+    With a shifted source, return absolute Stokes and direct contrast.
+    """
     ds = jnp.asarray(ds)
     sample_shape = jnp.broadcast_shapes(emissivity.shape[:-1], ds.shape)
     ray_shape, incident = _ray_batch(sample_shape, emissivity.dtype, stokes_in)
@@ -153,11 +211,20 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20):
     emissivity = jnp.broadcast_to(emissivity, (*ray_shape, 4)).reshape(batch_size, depth, 4)
     ds = jnp.broadcast_to(ds, ray_shape).reshape(batch_size, depth)
     incident = incident.reshape(batch_size, 4)
+    if contrast_source is not None:
+        contrast_source = jnp.broadcast_to(contrast_source, (*ray_shape, 4)).reshape(batch_size, depth, 4)
+        # Both equations use the same matrix transmission and integral.
+        emissivity = jnp.stack((emissivity, contrast_source), axis=-1)
+        incident = jnp.stack((incident, jnp.zeros_like(incident)), axis=-1)
 
     def solve_ray(matrix, source, lengths, boundary):
         return _scan_stokes(*_transport_arrays(matrix, source, lengths, boundary), max_squarings=max_squarings)
 
-    return vmap(solve_ray)(K, emissivity, ds, incident).reshape(stokes_shape)
+    result = vmap(solve_ray)(K, emissivity, ds, incident)
+    if contrast_source is None:
+        return result.reshape(stokes_shape)
+    result = result.reshape(*stokes_shape, 2)
+    return result[..., 0], result[..., 1]
 
 
 def _mean_transmission(tau):

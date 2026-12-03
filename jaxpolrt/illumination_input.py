@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from .aligned_optics import _relative_phase
 from .config import IlluminationConfig
 
 
@@ -284,6 +285,13 @@ def _aligned_optics_arrays(arrays):
     imag = arrays.get("scattering_jones_imag_sqrt_m2_kg")
     if retardance is None:
         retardance = np.zeros((3, 3), dtype=np.float64)
+    else:
+        _require_tensor_tail(retardance, 2, "retardance_tensor_rad_m2_kg")
+        # Remove the unobservable phase before interpolation or a working-precision cast.
+        with np.errstate(over="ignore"):
+            retardance = _relative_phase(retardance, xp=np)
+        if not np.isfinite(retardance).all():
+            raise ValueError("relative retardance must be representable in FP64")
     if imag is None:
         imag = np.zeros(real.shape[-3:], dtype=np.float64)
     return AlignedOpticalInputs(absorption, retardance, real, imag)

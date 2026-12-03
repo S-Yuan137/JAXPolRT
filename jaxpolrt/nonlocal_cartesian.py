@@ -79,15 +79,19 @@ def solve_nonlocal_cartesian(
     radiation is scalar and the excitation omits Zeeman splitting, continuum
     coupling, line overlap and population inversion. Accuracy also depends
     on spatial, angular and spectral refinement. Both extrema of the raw
-    sampled profile integral are reported. The acceptance interval is
-    [minimum_profile_coverage, 2 - minimum_profile_coverage] about unity.
+    sampled profile integral are reported over cells with molecules or
+    collisions. The acceptance interval is [minimum_profile_coverage,
+    2 - minimum_profile_coverage] about unity. If every cell is empty, both
+    extrema are 1 by convention.
 
     Returned fractions and mean photon occupations have final axes for levels
     and retained radiative transitions, respectively. A cell with zero
     molecular density and zero collisional rates has zero fractions by
-    convention and transmits radiation unchanged. Derivatives hold the vacuum
-    mask and geometry fixed. The converged calculation uses implicit JVPs and
-    VJPs with independent linear residual checks. A failed solution returns
+    convention and transmits radiation unchanged. Its occupation diagnostic
+    still uses the sampled local profile, or is zero if that profile is
+    unsampled. Derivatives hold the vacuum mask and geometry fixed. The
+    converged calculation uses implicit JVPs and VJPs with independent
+    linear residual checks. A failed solution returns
     NaN physical values and retains its diagnostics. Tolerances, iteration
     limits and ray batch size are static when tracing.
     """
@@ -195,7 +199,7 @@ def solve_nonlocal_cartesian(
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
     exchange, coverage_min, coverage_max = cartesian_excitation_transport(
         channels, angles, angular, RayPaths(indices, lengths), width, velocity, variance, line_density, background,
-        ray_batch_size=ray_batch_size,
+        active_profiles=~empty, ray_batch_size=ray_batch_size,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)

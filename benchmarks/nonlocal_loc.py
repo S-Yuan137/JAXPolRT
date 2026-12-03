@@ -32,6 +32,28 @@ _CAMERA_DISCRETIZATION_TOLERANCE = 1e-4
 _CAMERA_FILE = "camera_populations.npz"
 
 
+def _loc_camera_provenance(loc, catalog_path):
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    return {
+        "loc_source_sha256": digest(loc),
+        "loc_camera_kernel_sha256": digest(loc.parent / "kernel_update_py_OT.c"),
+        "loc_camera_dependencies_sha256": {
+            name: digest(loc.parent / name)
+            for name in ("LOC_aux.py", "kernel_LOC_aux.c", "kernel_update_py_OT_OL.c")
+        },
+        "catalog_sha256": digest(catalog_path),
+    }
+
+
+def _loc_case_inputs(work):
+    return {
+        name: hashlib.sha256((work / name).read_bytes()).hexdigest()
+        for name in ("cloud.ini", "cloud.bin", "partners.bin")
+    }
+
+
 def _prepare_loc_camera_source(loc: Path, workdir: Path) -> Path:
     """Instrument the LOC script in the benchmark directory, leaving its checkout intact."""
     source = loc.read_text(encoding="utf-8")
@@ -213,6 +235,8 @@ def _compare(work, catalog, cloud, size, nside, channels):
     slab_integral = (slab[:2] @ weights) * brightness_scale
     relative_integral_error = np.abs(integral / slab_integral[:, None, None] - 1)
     return {
+        "case_directory": work.name,
+        "camera_input_sha256": _loc_case_inputs(work),
         "transverse_extent_in_slab_depths": size / nz,
         "grid_shape_xyz": [int(nx), int(ny), int(nz)],
         "healpix_nside": nside,
@@ -275,9 +299,7 @@ def main():
     )
     report = {
         "loc_revision": revision.stdout.strip() if revision.returncode == 0 else None,
-        "loc_source_sha256": hashlib.sha256(loc.read_bytes()).hexdigest(),
-        "loc_camera_kernel_sha256": hashlib.sha256((loc.parent / "kernel_update_py_OT.c").read_bytes()).hexdigest(),
-        "catalog_sha256": hashlib.sha256(catalog_path.read_bytes()).hexdigest(),
+        **_loc_camera_provenance(loc, catalog_path),
         "loc_equilibrium_solver": "clsolve 0 (host solve with sequential reading of collider fractions)",
         "comparison_geometry": "central +z rays through a finite Cartesian LOC cloud versus an infinite plane slab",
         "comparison_scope": "same-population metrics isolate the camera; finite-to-slab metrics include discretization and geometry",
@@ -292,8 +314,8 @@ def main():
         report["cases"].append(_compare(work, catalog, cloud, size, args.nside, args.channels))
     converged = all(case["loc_population_iteration"]["meets_loc_average_update_stop"] for case in report["cases"])
     cameras_match = all(
-        max(case["fixed_population_camera"]["loc_camera_discretization_peak_relative_difference"])
-        <= _CAMERA_DISCRETIZATION_TOLERANCE for case in report["cases"]
+        0 <= error <= _CAMERA_DISCRETIZATION_TOLERANCE for case in report["cases"]
+        for error in case["fixed_population_camera"]["loc_camera_discretization_peak_relative_difference"]
     )
     report["checks"] = {
         "all_cases_meet_loc_average_population_update_stop": converged,

@@ -56,6 +56,7 @@ import numpy as np
 
 with np.load("build/aligned_dipole/products.npz", allow_pickle=False) as archive:
     assert archive["illumination_converged"].all()
+    assert archive["illumination_camera_valid"].all()
     print("bands in GHz", archive["illumination_frequency_hz"] / 1e9)
     print("solve residual", archive["illumination_relative_residual"])
     print("angular conservation defect", archive["illumination_angular_conservation_error"])

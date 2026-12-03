@@ -1,11 +1,14 @@
 """Whole-workflow checks for observer conventions and array archives."""
 
 import hashlib
+from importlib import metadata as import_metadata
 import json
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import (
     config_from_mapping, config_to_mapping, linear_polarization, load_config,
@@ -13,11 +16,54 @@ from jaxpolrt import (
     trace_cartesian_rays, weak_zeeman_fit,
 )
 from jaxpolrt.workflow import main
+from jaxpolrt import workflow
 
 
 _C = 299792458.0
 _H = 6.62607015e-34
 _K = 1.380649e-23
+
+
+def test_corefinder_override_at_zero_keeps_magnetic_field(tmp_path, monkeypatch):
+    def load_fixture(path, *, include_magnetic_field, **_):
+        fields = {"density": np.full((1, 1, 2), 1e-15), "cell_size_m": 1e14}
+        if include_magnetic_field:
+            fields["magnetic_field"] = np.array([2., 1., 0.]) * 1e-9
+        return fields
+
+    monkeypatch.setattr(workflow, "load_corefinder", load_fixture)
+    settings = {
+        "input": {"format": "corefinder", "path": str(tmp_path / "core.pickle")},
+        "dust": {"temperature_k": 12., "kappa_i_m2_kg": 1.},
+        "observation": {"los_axis": "+z", "dust_frequencies_hz": [300e9]},
+    }
+    config = config_from_mapping(settings)
+
+    def polarization(opacity):
+        return run_forward(config, parameters={"dust": {"kappa_p_m2_kg": opacity}})["dust_iquv"][..., 1:3]
+
+    static = config_from_mapping({**settings, "dust": {**settings["dust"], "kappa_p_m2_kg": 0.2}})
+    expected = run_forward(static)["dust_iquv"][..., 1:3]
+    assert np.max(np.abs(expected)) > 0
+    np.testing.assert_allclose(polarization(0.2), expected, rtol=5e-14)
+    _, tangent = jax.jvp(polarization, (0.,), (1.,))
+    step = 1e-4
+    difference = (polarization(step) - polarization(-step)) / (2 * step)
+    np.testing.assert_allclose(tangent, difference, rtol=1e-8)
+    assert np.max(np.abs(tangent)) > 0
+
+
+@pytest.mark.parametrize("other", ("co_excitation", "co_excitation_rest"))
+def test_conflicting_line_names_refused(other):
+    specification = {"mode": "lte", "catalog": "co.dat", "transitions": [1]}
+    excited = {
+        **specification, "mode": "escape_probability", "excitation_radiation": "prescribed",
+        "escape_length_m": 1e14, "collider_fractions": {"1": 1.},
+    }
+    settings = {"observation": {"line_velocity_min_m_s": -100., "line_velocity_max_m_s": 100., "line_channels": 3}}
+    with pytest.raises(ValueError, match="produce the same output key"):
+        config_from_mapping({**settings, "lines": {"co": excited, other: specification}})
+    assert len(config_from_mapping({**settings, "lines": {"co": specification, other: specification}}).lines) == 2
 
 
 def test_forward_zeeman_matches_circular_modes_from_opposite_views():
@@ -211,6 +257,9 @@ output = "image.npz"
     with np.load(tmp_path / "image.npz", allow_pickle=False) as product:
         metadata = json.loads(product["metadata_json"].item())
         assert metadata["schema_version"] == 1 and metadata["positive_los"] == "away_from_observer"
+        assert metadata["jaxpolrt_version"] == import_metadata.version("JAXPolRT")
+        source_sha256 = workflow._package_source_sha256(Path(workflow.__file__).resolve().parent)
+        assert metadata["jaxpolrt_source_sha256"] == source_sha256
         assert metadata["los_axis"] == "+y" and metadata["observer_side"] == "-y"
         assert metadata["config"]["observation"]["los_axis"] == "+y"
         assert metadata["camera_axes_in_world"] == ["-z", "+x", "-y"]
@@ -220,6 +269,19 @@ output = "image.npz"
         np.testing.assert_allclose(product["line_frequency_offset_hz"], -np.array([-10, 0, 10]) * 1.667359e9 / _C)
         assert product["dust_iquv"].shape == (1, 4, 2, 4)
         np.testing.assert_array_equal(product["pixel_size_m"], [3e14, 1e14])
+
+
+def test_package_source_identity_tracks_source_bytes_not_install_location(tmp_path):
+    checkout, installed = (tmp_path / root for root in ("checkout", "installed"))
+    for package in (checkout, installed):
+        package.mkdir()
+        (package / "solver.py").write_text("answer = 1\n", encoding="utf-8")
+        (package / "__init__.py").write_text("", encoding="utf-8")
+    (installed / "solver.pyc").write_bytes(b"cache")
+    digest = workflow._package_source_sha256(checkout)
+    assert workflow._package_source_sha256(installed) == digest
+    (installed / "solver.py").write_text("answer = 2\n", encoding="utf-8")
+    assert workflow._package_source_sha256(installed) != digest
 
 
 def test_parallel_camera_cli_preserves_axis_transport_and_oblique_mass(tmp_path):

@@ -71,6 +71,22 @@ def _integrate(indices, integrals, source):
     return jnp.sum(integrals[..., None] * source[indices], axis=-2)
 
 
+def _escape_or_absorption(depth, absorption_fraction):
+    return jnp.exp(-depth) - absorption_fraction * jnp.expm1(-depth)
+
+
+def _resolved_local_loss(projected_loss):
+    """Require a roundoff margin in the same-cell conservative feedback.
+
+    The Cartesian moment operators form I minus the scattered response. In
+    a locally trapped mode, errors of order epsilon in that subtraction
+    are amplified by the inverse loss. Reserve half the working precision
+    before accepting an equation residual from the resulting solve.
+    """
+    eigenvalues = jnp.linalg.eigvalsh(lax.stop_gradient(projected_loss))
+    return jnp.all(eigenvalues >= jnp.sqrt(jnp.finfo(projected_loss.dtype).eps))
+
+
 def rayleigh_point_source_moments(flux: ArrayLike, directions: ArrayLike) -> Array:
     """Project direct, unpolarized stellar flux into mean Rayleigh coherency.
 
@@ -133,7 +149,10 @@ def solve_rayleigh_cartesian(
     spatial scattering source is represented by its values at voxel
     centres, so check spatial and angular convergence independently from
     the solver residual. Implicit derivatives apply to the converged moment
-    equation with fixed ray paths.
+    equation with fixed ray paths. If the projected local escape and
+    absorption fall below the precision margin, the solver reports an
+    infinite residual and invalid moments. Refine the spatial grid for such
+    optically thick, near-conservative cells.
     """
     directions, angular_weights = jnp.asarray(directions), jnp.asarray(weights)
     lengths = jnp.asarray(paths.length)
@@ -153,8 +172,10 @@ def solve_rayleigh_cartesian(
     if lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells):
         raise ValueError("paths must contain one ray per voxel and direction")
 
+    extinction = (absorption + scattering).ravel()
+    lengths = lengths.astype(dtype)
     indices, integrals, boundary_depth = _path_integrals(
-        jnp.asarray(paths.cell_index), lengths.astype(dtype), (absorption + scattering).ravel(),
+        jnp.asarray(paths.cell_index), lengths, extinction,
         include_boundary=incident is not None,
     )
     directions = directions.astype(dtype)
@@ -202,12 +223,24 @@ def solve_rayleigh_cartesian(
     # eliminates the strongest feedback on every Krylov step.
     is_local = indices == jnp.arange(cells)[None, :, None]
     local_paths = jnp.sum(jnp.where(is_local, integrals, 0), axis=-1)
+    local_length = jnp.sum(jnp.where(is_local, lengths, 0), axis=-1)
+    absorption_fraction = absorption.ravel() / jnp.where(extinction > 0, extinction, 1)
+    loss = _escape_or_absorption(extinction * local_length, absorption_fraction)
+    weighted_projectors = (1.5 * angular_weights)[:, None, None] * projectors
+    angular_defect = jnp.eye(3, dtype=dtype) - weighted_projectors.sum(axis=0)
+    projected_loss = angular_defect + jnp.einsum(
+        "ac,aij->cij", loss, weighted_projectors, precision=lax.Precision.HIGHEST,
+    )
+    resolved = _resolved_local_loss(projected_loss)
     identity = jnp.eye(6, dtype=dtype)
     local_response = jnp.einsum("dn,dij->nij", local_paths, projection) * scattering[:, :, None]
     inverse = jnp.linalg.inv(identity - local_response.swapaxes(-1, -2))
     finite_inverse = jnp.isfinite(inverse).all(axis=(-2, -1))
     inverse = lax.stop_gradient(jnp.where(finite_inverse[:, None, None], inverse, identity))
 
+    # The linear solver rejects a nonfinite right-hand side before iterating,
+    # and already invalidates derivatives of a rejected primal solve.
+    rhs *= jnp.where(resolved, 1, jnp.nan)
     moments, residual = _solve_scattering_linear(operator, rhs, inverse, tol, maxiter)
     return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 

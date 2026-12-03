@@ -17,6 +17,8 @@ from loc_camera import loc_camera_column, round_loc_velocity
 from nonlocal_co import BACKGROUND_K, LEVELS, Cloud, _reference_spectrum, _weights
 from nonlocal_loc import (
     _CAMERA_DISCRETIZATION_TOLERANCE,
+    _loc_camera_provenance,
+    _loc_case_inputs,
     _loc_convergence,
     _peak_error,
     _population_column,
@@ -28,10 +30,35 @@ from nonlocal_loc import (
 
 _POPULATION_INPUT = "camera_population_input.bin"
 _LINES = ("01-00", "02-01")
+# The camera stores binary32 spectra. Allow small OpenCL rounding differences.
+_BASE_CAMERA_TOLERANCE = 64 * np.finfo(np.float32).eps
 
 
 def _sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _verify_base_provenance(case, loc, catalog_path):
+    path = case.parent / "loc_comparison.json"
+    if not path.is_file():
+        raise ValueError(f"Missing original comparison report {path}. Rerun benchmarks/nonlocal_loc.py")
+    report = json.loads(path.read_text(encoding="utf-8"))
+    record = next((row for row in report["cases"] if row.get("case_directory") == case.name), None)
+    if record is None:
+        raise ValueError("The original report does not identify this case. Rerun benchmarks/nonlocal_loc.py")
+    provenance = _loc_camera_provenance(loc, catalog_path)
+    for name, expected in provenance.items():
+        if report.get(name) != expected:
+            raise ValueError(f"{name} differs from the original LOC comparison")
+    expected_inputs = record.get("camera_input_sha256", {})
+    for name, digest in _loc_case_inputs(case).items():
+        if expected_inputs.get(name) != digest:
+            raise ValueError(f"{name} differs from the original LOC case")
+    snapshot = record["camera_population_snapshot"]
+    for line in _LINES:
+        if snapshot["spectrum_sha256"].get(line) != _sha256((case / f"loc_CO_{line}.spe").read_bytes()):
+            raise ValueError(f"CO({line}) spectrum differs from the original LOC case")
+    return record, provenance
 
 
 def _column(case, settings, catalog):
@@ -99,9 +126,24 @@ def _camera_metrics(work, catalog, cloud, fractions, central, channels):
     }
 
 
+def _compare_base_cameras(case, replay, catalog):
+    base_velocity, base_spectra, _ = _read_spectra(case, catalog.frequency_hz[:2])
+    replay_velocity, replay_spectra, _ = _read_spectra(replay, catalog.frequency_hz[:2])
+    if not np.array_equal(base_velocity, replay_velocity) or base_spectra.shape != replay_spectra.shape:
+        raise ValueError("the original and replayed LOC cameras have different grids")
+    if not np.all(np.isfinite(base_spectra)) or not np.all(np.isfinite(replay_spectra)):
+        raise ValueError("the original or replayed LOC camera spectrum is nonfinite")
+    peak = np.max(np.abs(base_spectra), axis=(1, 2, 3))
+    if np.any(peak == 0):
+        raise ValueError("the base fixture requires nonzero peak contrast for both CO lines")
+    return (np.max(np.abs(replay_spectra - base_spectra), axis=(1, 2, 3)) / peak).tolist()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", type=Path, required=True, help="completed nonlocal_loc.py case directory")
+    parser.add_argument(
+        "--case", type=Path, required=True, help="completed nonlocal_loc.py case with loc_comparison.json in its parent",
+    )
     parser.add_argument("--workdir", type=Path, required=True, help="fresh output directory")
     parser.add_argument("--loc", type=Path, required=True, help="path to the LOC_OT.py used for the population solve")
     parser.add_argument("--loc-python", default=sys.executable, help="Python with PyOpenCL and CPU OpenCL")
@@ -118,10 +160,16 @@ def main():
             or int(settings["thermaldv"]) or settings["spectra"].split() != ["1", "0", "2", "1"]):
         raise ValueError("the base config must be the standard nonlocal_loc camera case")
     catalog_path = (case / settings["molecule"]).resolve()
+    base, provenance = _verify_base_provenance(case, loc, catalog_path)
     catalog = load_lamda_catalog(catalog_path, levels=LEVELS)
     shape_xyz, cloud = _column(case, settings, catalog)
     base_iteration = _loc_convergence(case / "loc.stdout")["iteration"]
     populations = _read_camera_population(case, shape_xyz, LEVELS, base_iteration)
+    snapshot = base["camera_population_snapshot"]
+    population_hash = _sha256(populations.tobytes())
+    if (snapshot["iteration"] != base_iteration or snapshot["population_cm3_float32_sha256"] != population_hash
+            or not snapshot["verified_unchanged_at_each_camera_call"]):
+        raise ValueError("camera populations differ from the verified original LOC snapshot")
     if not np.all(np.isfinite(populations) & (populations > 0)):
         raise ValueError("the base case requires finite positive populations throughout the box")
     nx, ny, _ = shape_xyz
@@ -129,10 +177,18 @@ def main():
     camera_cloud, fractions = _population_column(cloud, central)
     root.mkdir(parents=True)
     instrumented = _prepare_loc_camera_source(loc, root)
+    base_channels = int(settings["channels"])
+    baseline = root / f"c{base_channels}"
+    baseline_input = _replay(
+        args.loc_python, instrumented, case, baseline, config, catalog_path, base_channels, populations,
+    )
+    baseline_error = _compare_base_cameras(case, baseline, catalog)
     rows = []
     for channels in args.channels:
         work = root / f"c{channels}"
-        input_hash = _replay(args.loc_python, instrumented, case, work, config, catalog_path, channels, populations)
+        input_hash = baseline_input if channels == base_channels else _replay(
+            args.loc_python, instrumented, case, work, config, catalog_path, channels, populations,
+        )
         rows.append({
             "channels": channels,
             "velocity_channel_spacing_m_s": float(settings["bandwidth"]) * 1e3 / channels,
@@ -148,30 +204,43 @@ def main():
             row[f"{name}_absolute_integrated_relative_change_to_finest_camera_grid"] = relative_change.tolist()
     revision = subprocess.run(["git", "-C", str(loc.parent), "rev-parse", "HEAD"], capture_output=True, text=True)
     cameras_match = all(
-        max(row["loc_camera_discretization_peak_relative_difference"]) <= _CAMERA_DISCRETIZATION_TOLERANCE
-        for row in rows
+        0 <= error <= _CAMERA_DISCRETIZATION_TOLERANCE
+        for row in rows for error in row["loc_camera_discretization_peak_relative_difference"]
     )
+    baseline_matches = all(0 <= error <= _BASE_CAMERA_TOLERANCE for error in baseline_error)
     report = {
         "purpose": "Camera spectral refinement with byte-identical held LOC level populations",
         "loc_revision": revision.stdout.strip() if revision.returncode == 0 else None,
-        "loc_source_sha256": _sha256(loc.read_bytes()),
-        "catalog_sha256": _sha256(catalog_path.read_bytes()),
+        **provenance,
+        "camera_input_sha256": base["camera_input_sha256"],
+        "base_camera_replay": {
+            "channels": base_channels,
+            "original_spectrum_sha256": snapshot["spectrum_sha256"],
+            "replayed_spectrum_sha256": {line: _sha256((baseline / f"loc_CO_{line}.spe").read_bytes()) for line in _LINES},
+            "full_cube_peak_relative_difference": baseline_error,
+            "relative_tolerance": float(_BASE_CAMERA_TOLERANCE),
+        },
         "geometry": "Central +z ray, finite stratified Cartesian cloud",
         "grid_shape_xyz": shape_xyz,
         "line_order": ["CO(1-0)", "CO(2-1)"],
         "population_solve_nside": int(settings["nside"]),
         "population_solve_iterations": base_iteration,
-        "population_values_sha256": _sha256(populations.tobytes()),
+        "population_values_sha256": population_hash,
         "replay_population_iterations": 0,
         "bandwidth_km_s": float(settings["bandwidth"]),
         "peak_normalization": "per-transition peak absolute LOC contrast",
         "comparison_scope": "Spectral camera refinement only, with fixed angle grid, geometry and populations",
         "cases": rows,
-        "checks": {"all_same_population_cameras_match_loc_discretization": cameras_match},
+        "checks": {
+            "original_camera_replay_matches": baseline_matches,
+            "all_same_population_cameras_match_loc_discretization": cameras_match,
+        },
     }
     serialized = json.dumps(report, indent=2, allow_nan=False) + "\n"
     (root / "loc_camera_refinement_report.json").write_text(serialized, encoding="utf-8")
     print(serialized, end="")
+    if not baseline_matches:
+        raise SystemExit("fixed-population replay does not reproduce the original LOC camera")
     if not cameras_match:
         raise SystemExit("one or more fixed-population cameras did not match the LOC discretization")
 

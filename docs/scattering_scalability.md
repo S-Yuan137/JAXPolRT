@@ -26,6 +26,14 @@ The current whole-workflow regression includes thermal equilibrium at optical de
 
 For the extreme nine-cell fixture, the CPU resource comparison used one logical core and 15 synchronized warm calls per operation. The revised formulation costs about 29 μs more for a warm forward call and 37 μs more for a warm value-and-gradient call in this measurement. Its forward and value-and-gradient compilation took 1.74 s and 2.61 s, down from 2.66 s and 3.51 s in the baseline. Peak process RSS rose from 359 to 375 MB for the forward worker and from 417 to 429 MB for the gradient worker. These measurements apply to this slab and include the JAX runtime in RSS. [Benchmark driver](../benchmarks/solver_resources.py) · [CPU measurements](rayleigh_resources_cpu.json)
 
+## Local trapping in Cartesian cells
+
+The Cartesian Rayleigh and aligned-dipole solvers assemble the moment operator by subtracting the scattered response from the identity. In a thick and nearly conservative cell, subtraction can erase the physical escape term before GMRES sees the operator. The solvers separately evaluate the local escape or absorption fraction $\ell=e^{-\tau}+\frac{\alpha}{\alpha+\sigma}(1-e^{-\tau})$ along each cell-centre ray. For Rayleigh, $\tau$ is the optical depth within the target cell. For aligned dipoles, the least absorptive and most scattering eigenvalues provide a lower bound on $\ell$.
+
+The check projects the fractions into the world coherency basis with the angular quadrature and includes its departure from exact normalization. It requires the least eigenvalue of the projected local loss matrix to be at least $\sqrt{\epsilon}$ for the working floating-point dtype, reserving about half the significand against local subtraction error. The check is nondifferentiated. A failure reports an infinite residual and invalidates moments, camera values and their derivatives. Refine the spatial cells to reduce the locally trapped fraction. This local margin supplements the equation residual and the separate checks of global spatial and angular accuracy.
+
+For an isotropic bath and a single purely scattering voxel, the analytic steady intensity equals the bath intensity at every optical depth. The regression checks that the forward field, JVP and VJP agree with that solution when escape or absorption is resolved, and that both Cartesian solvers explicitly reject unresolved escape at a centre-to-face optical depth of 36. [Analytic equilibrium regression](../tests/test_thick_scattering.py)
+
 ## Padded Cartesian path storage
 
 For $A$ directions on an $N^3$ uniform grid, each cell-centre characteristic crosses up to $3N-2$ voxels. The stored index and FP64 path-length arrays therefore require at most

@@ -65,10 +65,12 @@ def solve_dust_equilibrium(
     boundary fluxes. The solve excludes scattering and transient heating.
     The reported net radiative cooling per mass is 4π ∫κ(B - J)dν. Relative
     energy error is normalized by the local emitted power or deposited
-    heat, whichever is larger. In a dark scene the equilibrium is zero
-    temperature, and differentiation in that branch holds the vanishing
-    absorbed illumination and deposited heat fixed. A failed nonlinear
-    solve returns NaN physical fields while
+    heat, whichever is larger. Convergence also requires the local
+    correction to log temperature to satisfy tolerance. This criterion
+    accounts for the reduced thermal response of an opaque cell. In a
+    dark scene the equilibrium is zero temperature, and differentiation
+    in that branch holds the vanishing absorbed illumination and deposited
+    heat fixed. A failed nonlinear solve returns NaN physical fields while
     retaining diagnostics. Derivatives of an illuminated solution use the
     implicit energy Jacobian with a matrix-free linear solve. Tangent and
     adjoint solves independently check the residual in the original
@@ -119,6 +121,7 @@ def solve_dust_equilibrium(
     columns = density.reshape(n_cells)[indices] * lengths
     front = jnp.pad(jnp.cumsum(columns[..., :-1], axis=-1), ((0, 0), (0, 0), (1, 0)))
     total = front[..., -1] + columns[..., -1]
+    other_cells = indices != jnp.arange(n_cells)[None, :, None]
 
     def first_segment_escape(kappa):
         return weights @ jnp.exp(-kappa * columns[..., 0])
@@ -126,11 +129,15 @@ def solve_dust_equilibrium(
     # The first segment in each open ray lies in the target cell. Its
     # direct response supplies the diagonal of the Λ operator.
     local_escape = lax.map(first_segment_escape, opacity, batch_size=batch)
+    escape_resolved = jnp.all(jnp.any(absorbing_bands[:, None] & (local_escape > 0), axis=0))
 
     def exchange_per_frequency(inputs):
         kappa, background, source = inputs
         absorptance = -jnp.expm1(-kappa * columns)
-        response = jnp.exp(-kappa * front) * absorptance
+        # Self-exchange is identically zero, including in the adjoint.
+        # Dropping it explicitly prevents bright trapped radiation from
+        # cancelling against an equally large transpose contribution.
+        response = jnp.where(other_cells, jnp.exp(-kappa * front) * absorptance, 0)
         local = source[None, :, None]
         # B - J is the net exchange with the external boundary and with
         # each source cell. Factoring the transmissions avoids subtracting
@@ -148,49 +155,61 @@ def solve_dust_equilibrium(
     def thermal(log_temperature):
         return planck_nu(frequency[:, None], jnp.exp(log_temperature)[None, :])
 
-    boundary_power = quadrature @ incident_mean
-    initial_power = jnp.max(quadrature @ thermal(jnp.log(initial)))
-    scale = lax.stop_gradient(jnp.maximum(tiny, jnp.maximum(jnp.max(heat), jnp.maximum(boundary_power, initial_power))))
-
-    def energy(log_temperature):
-        source = thermal(log_temperature)
+    def energy(source):
         exchange = lax.map(checkpoint(exchange_per_frequency), (opacity, incident, source), batch_size=batch)
-        return quadrature @ exchange, quadrature @ source
+        return quadrature @ exchange
 
     def relative_error(net, emitted):
         return jnp.abs(net - heat) / jnp.maximum(jnp.maximum(emitted, heat), tiny)
 
-    def residual(log_temperature):
-        return (energy(log_temperature)[0] - heat) / scale
+    def thermal_response(log_temperature):
+        source, slope = jvp(thermal, (log_temperature,), (jnp.ones_like(log_temperature),))
+        return source, quadrature @ (local_escape * slope)
 
-    def local_derivative(log_temperature):
-        _, slope = jvp(thermal, (log_temperature,), (jnp.ones_like(log_temperature),))
-        return quadrature @ (local_escape * slope)
+    initial_log_t = jnp.log(initial)
+    initial_source, initial_slope = thermal_response(initial_log_t)
+    # Row equilibration keeps the root and its linearization on a useful
+    # scale when the self-absorption suppresses the net exchange by many
+    # orders of magnitude. Holding the scale fixed preserves the root and
+    # its implicit derivative.
+    reference_source = jnp.maximum(initial_source, incident_mean[:, None])
+    reference_power = quadrature @ (local_escape * reference_source)
+    scale = lax.stop_gradient(jnp.maximum(tiny, jnp.maximum(heat, reference_power)))
+
+    def residual(log_temperature):
+        return (energy(thermal(log_temperature)) - heat) / scale
+
+    def convergence_error(net, emitted, slope):
+        resolved = jnp.isfinite(slope) & (slope > 0)
+        correction = (heat - net) / jnp.where(resolved, slope, tiny)
+        log_temperature_error = jnp.where(resolved, jnp.abs(correction), jnp.inf)
+        return correction, jnp.maximum(relative_error(net, emitted), log_temperature_error)
+
+    def correction_at(log_temperature):
+        source, slope = thermal_response(log_temperature)
+        correction, error = convergence_error(energy(source), quadrature @ source, slope)
+        return correction, jnp.max(error)
 
     def solve(_residual, guess):
-        net, emitted = energy(guess)
-        error = jnp.max(relative_error(net, emitted))
+        correction, error = correction_at(guess)
 
         def keep_going(state):
             iteration, _, _, error = state
-            return (iteration < max_iterations) & (error > tolerance)
+            return escape_resolved & (iteration < max_iterations) & (error > tolerance)
 
         def update(state):
-            iteration, estimate, cooling, _ = state
+            iteration, estimate, correction, _ = state
             # Log coordinates enforce positive temperatures. A bounded
             # temperature change keeps the diagonal iteration stable
             # even when the starting Planck spectrum is very cold.
-            diag = jnp.maximum(local_derivative(estimate), tiny)
-            step = jnp.clip((heat - cooling) / diag, -1.0, 1.0)
-            new = estimate + step
-            next_net, next_emitted = energy(new)
-            return iteration + 1, new, next_net, jnp.max(relative_error(next_net, next_emitted))
+            new = estimate + jnp.clip(correction, -1.0, 1.0)
+            next_correction, next_error = correction_at(new)
+            return iteration + 1, new, next_correction, next_error
 
-        iterations, temperature, _, _ = lax.while_loop(keep_going, update, (0, guess, net, error))
+        iterations, temperature, _, _ = lax.while_loop(keep_going, update, (0, guess, correction, error))
         return temperature, iterations.astype(dtype)
 
-    initial_log_t = jnp.log(initial)
-    diag = local_derivative(initial_log_t) / scale
+    diag = initial_slope / scale
     inverse = lax.stop_gradient(1 / jnp.where((diag > jnp.finfo(dtype).eps) & jnp.isfinite(diag), diag, 1))
 
     def krylov(matvec, vector):
@@ -213,15 +232,17 @@ def solve_dust_equilibrium(
 
     def illuminated():
         log_t, iterations = lax.custom_root(residual, initial_log_t, solve, tangent_solve, has_aux=True)
-        net, emitted = energy(log_t)
-        mean = lax.map(checkpoint(mean_per_frequency), (opacity, incident, thermal(log_t)), batch_size=batch)
-        error = relative_error(net, emitted)
-        converged = thermal_coupling & jnp.all(jnp.isfinite(error) & (error <= tolerance))
+        source, slope = thermal_response(log_t)
+        net, emitted = energy(source), quadrature @ source
+        mean = lax.map(checkpoint(mean_per_frequency), (opacity, incident, source), batch_size=batch)
+        _, error = convergence_error(net, emitted, slope)
+        converged = thermal_coupling & escape_resolved & jnp.all(jnp.isfinite(error) & (error <= tolerance))
         valid = _convergence_multiplier(converged, dtype)
         return DustEquilibriumSolution(
             jnp.exp(log_t).reshape(shape) * valid, mean.reshape((frequency.size, *shape)) * valid,
             net.reshape(shape) * valid,
-            lax.stop_gradient(error.reshape(shape)), iterations.astype(jnp.int32), lax.stop_gradient(converged),
+            lax.stop_gradient(relative_error(net, emitted).reshape(shape)),
+            iterations.astype(jnp.int32), lax.stop_gradient(converged),
         )
 
     def dark():

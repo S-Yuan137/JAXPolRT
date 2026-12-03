@@ -2,7 +2,7 @@
 
 import operator
 
-from jax import Array, lax
+from jax import Array, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -216,6 +216,19 @@ def render_thermal_dust_contrast(
     """
     source = planck_nu_difference(frequency_hz, temperature_k, background_temperature_k)
     return _render_aligned_dust(source, density, kappa_i, kappa_p, magnetic_field, ds, alignment, None)
+
+
+def _render_thermal_dust_pair(frequency, temperature, density, kappa_i, kappa_p, field, ds, alignment, incident,
+                              background_temperature):
+    """Transport both intensity origins with the same dichroic coefficients."""
+    source = planck_nu(frequency, temperature)
+    difference = planck_nu_difference(frequency, temperature, background_temperature)
+
+    def render(thermal, boundary):
+        return _render_aligned_dust(thermal, density, kappa_i, kappa_p, field, ds, alignment, boundary)
+
+    absolute, contrast = vmap(render)(jnp.stack((source, difference)), jnp.stack((incident, jnp.zeros_like(incident))))
+    return absolute, contrast
 
 
 def _render_aligned_dust(source, density, kappa_i, kappa_p, magnetic_field, ds, alignment, stokes_in):
