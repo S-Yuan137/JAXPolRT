@@ -14,7 +14,7 @@ JAXPolRT 是面向天体物理的可微偏振辐射转移原型。它支持有�
 
 ## 安装与运行
 
-使用 Python 3.12 或更新版本和 JAX 0.12.1。正向工作流默认使用 FP64，数组和文件接口均使用 SI 单位。
+0.1.0 是首个科研原型版本。使用 Python 3.12 或更新版本和 JAX 0.12.1。正向工作流默认使用 FP64，数组和文件接口均使用 SI 单位。CATS 和 CoreFinder 教程从仓库检出目录运行。[软件包元数据](pyproject.toml) · [示例数据](examples/data/README.zh-CN.md)
 
 ```sh
 python -m pip install -e '.[test]'
@@ -191,7 +191,7 @@ CATS 算例在原始 $16^3$ MHD 裁剪中传播 LTE Zeeman 谱线，峰值标量
 
 原型将 CATS 对照扩展到非等温的 450 和 850 µm 图像与一个三参数尘埃–Zeeman 联合拟合。[运行原型](#运行有限光学深度原型) · [里程碑与验收结果](docs/milestones.zh-CN.md) · [诊断图](docs/prototype_diagnostics.png)
 
-仓库附带的 NumPy 输入使用 CATS Cho-ENO `256/b1p.1/t_900` MHD 快照沿各轴的中央 `[120:136]` 单元，保存模拟的无量纲密度、速度和磁场。空间数组顺序为 `(x, y, z)`，末尾轴储存矢量分量。[CATS Cho-ENO 目录](https://www.mhdturbulence.com/cho) · [原始 FITS 文件](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
+仓库附带的 NumPy 输入使用 CATS Cho-ENO `256/b1p.1/t_900` MHD 快照沿各轴的中央 `[120:136]` 单元，保存模拟的无量纲密度、速度和磁场。空间数组顺序为 `(x, y, z)`，末尾轴储存矢量分量。[CATS 教程](docs/tutorials/cats-cloud.zh-CN.md) · [裁剪数据 NPZ](examples/data/cats_cho_b1p.1_t900_16.npz) · [数据来源与引用](examples/data/README.zh-CN.md#cats-cho-eno-裁剪块) · [CATS Cho-ENO 目录](https://www.mhdturbulence.com/cho) · [原始 FITS 文件](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
 
 物理定标采用 2 pc 盒长、$10^3\,\mathrm{cm}^{-3}$ 的参考 H₂ 数密度和 10 K 的气体温度。代码速度单位用代码声速 $\sqrt{0.1}$ 标定，磁场单位为 $v_0\sqrt{\mu_0\rho_0}$。尘埃模型使用 18 K、850 µm，Zeeman 计算采用宽 550 Hz 的示意性高斯线型。上述物理尺度和发射参数是对无尺度模拟的外部假定。
 
@@ -210,8 +210,8 @@ python benchmarks/cats.py --workdir /tmp/jaxpolrt-cats
 
 ```sh
 python -m pip install -e '.[benchmark]'
-python benchmarks/fetch_cats.py --output /tmp/cats-crop.npz
-python benchmarks/cats.py /tmp/cats-crop.npz --workdir /tmp/jaxpolrt-cats
+python benchmarks/fetch_cats.py --output build/cats-crop.npz
+python benchmarks/cats.py build/cats-crop.npz --workdir build/jaxpolrt-cats
 ```
 
 使用这些数据时请引用 CATS 发布资料和 Cho-ENO 套件所列文献。[Burkhart et al. (2020)](https://doi.org/10.3847/1538-4357/abc484) · [Cho & Lazarian (2003)](https://doi.org/10.1046/j.1365-8711.2003.06941.x) · [Burkhart et al. (2009)](https://doi.org/10.1088/0004-637X/693/1/250) · [Portillo et al. (2018)](https://doi.org/10.3847/1538-4357/aacb80) · [Bialy & Burkhart (2020)](https://arxiv.org/abs/2001.06023)

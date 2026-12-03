@@ -26,6 +26,7 @@ jaxpolrt forward --config examples/aligned_dipole.toml
 | Goal | Hands-on guide |
 | --- | --- |
 | Load an SI scene or a CoreFinder pickle and choose a view | [Scene configuration](../forward.md#configure-a-scene) · [CoreFinder example](../forward.md#run-the-corefinder-example) · [Oblique camera](../forward.md#oblique-orthographic-camera) |
+| Run a bundled MHD snapshot crop | [CATS dust and Zeeman tutorial](cats-cloud.md) · [Data and references](../../examples/data/README.md) |
 | Render polarized dust continuum and OH Zeeman maps | [CoreFinder dust and Zeeman maps](../forward.md#dust-polarization-and-zeeman-maps) · [Thermal dust API and examples](../../README.md#optically-thin-thermal-dust) |
 | Supply stellar spectra and directional illumination | [Sources, dust optical tables and boundary maps](../forward.md#illumination-from-toml-and-model-files) · [Cartesian Rayleigh example](../../README.md#rayleigh-scattering-on-a-cartesian-grid) |
 | Render polarized scattering with a custom dust model | [Generate a two-band table, illuminate a cloud with a star and refine the angular rule](tabulated-mueller.md) · [Exact table format and solver reference](../mueller_cartesian.md) |

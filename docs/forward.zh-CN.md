@@ -17,14 +17,14 @@ jaxpolrt forward --help
 
 示例计算 450 和 850 μm 的热尘埃辐射以及 1667.359 MHz 的 OH 主线。使用 CoreFinder 提交 `e28ef77c03b624b548e5e9427e202e055755042a` 中的快照。测试数据为 $135\times189\times90$ 网格，网格间距为 0.005 pc，密度单位为太阳质量每立方秒差距，笛卡尔速度单位为 pc/Myr。读取器将这些量转为 SI。示例气体温度取模拟值 10 K，磁场标定为 5.044982 代码单位对应 14.4 μG，即每个代码单位为 $2.854321383108998\times10^{-10}$ T。这个模拟没有尘埃物理，示例采用估算的均匀尘埃温度 12 K。尘埃不透明度、取向和 OH 丰度在配置文件中设定。[TOML 示例](../examples/corefinder_forward.toml) · [CoreFinder 测试数据](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH 谱线目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman 谱线目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
 
-```sh
-curl -fL -o /tmp/core_snap042id001.pickle \
-  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
-echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  /tmp/core_snap042id001.pickle' | sha256sum -c -
+将固定版本的快照下载到示例数据目录，并校验文件哈希。请在仓库根目录运行以下命令。配置的输出路径为 `build/corefinder/products.npz`。
 
-jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'input.path="/tmp/core_snap042id001.pickle"' \
-  --set 'run.output="/tmp/core_forward.npz"'
+```sh
+curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
+  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
+echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -
+
+jaxpolrt forward --config examples/corefinder_forward.toml
 ```
 
 相对路径以 TOML 文件所在目录为准。可以重复传入 `--set section.key=value` 来覆盖设置，值使用 TOML 字面量。例如，`--set 'observation.los_axis="-x"'` 将视线设为网格的负 x 方向，`--set 'observation.line_channels=33'` 更改频谱采样点数。仅使用命令行设置时，路径相对于当前目录。添加 `--print-config` 可在计算前查看解析后的配置。
@@ -503,7 +503,7 @@ Python 返回 JAX 数组映射。CLI 的 NPZ 文件保存同样的数组，另�
 import json
 import numpy as np
 
-with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
+with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
     metadata = json.loads(product["metadata_json"].item())
     velocity = product["line_velocity_receding_m_s"]
     frequency_offset = product["line_frequency_offset_hz"]
@@ -528,15 +528,14 @@ with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
 
 ## 尘埃偏振与 Zeeman 图
 
-导数拟合需要比概览光谱更密的频率采样。以下命令在原生 0.005 pc 像素尺度上，用完整长方体重现 385 通道的图。示例使用上面标定好的 CoreFinder TOML，并写出图件、数值图数组和摘要。脚本从正向输出的元数据中取得原始 pickle 路径。文件移走后，可用 `--core` 指定新位置。
+导数拟合需要比概览光谱更密的频率采样。以下命令在原生 0.005 pc 像素尺度上，用完整长方体重现 385 通道的图。示例使用上面标定好的 CoreFinder TOML 及其中的输入路径。绘图脚本从正向输出的元数据中读取原始 pickle 路径。如果归档来自另一个工作区，可以添加 `--core examples/data/core_snap042id001.pickle`，使用当前工作区下载的同一份数据。
 
 ```sh
 python -m pip install -e '.[prototype]'
 jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'input.path="/tmp/core_snap042id001.pickle"' \
   --set 'observation.line_channels=385' \
-  --set 'run.output="/tmp/core_forward_fine.npz"'
-python examples/corefinder_maps.py /tmp/core_forward_fine.npz --output-dir /tmp/core_maps
+  --set 'run.output="../build/corefinder/products_fine.npz"'
+python examples/corefinder_maps.py build/corefinder/products_fine.npz --output-dir build/corefinder/maps
 ```
 
 尘埃图使用相对于无偏振入射背景的连续谱对比度。分母大于零处，线偏振分数为 $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$。短线表示相机偏振基下的电场方向，角度为 $\tfrac12\operatorname{atan2}(U,Q)$，具有 $180^\circ$ 简并。此视角天空平面为 $(-x,+y)$。[尘埃偏振图](corefinder_dust_polarization.png)

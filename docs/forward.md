@@ -15,14 +15,14 @@ jaxpolrt forward --help
 
 The example renders thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. It uses the CoreFinder snapshot at revision `e28ef77c03b624b548e5e9427e202e055755042a`. The fixture includes a $135\times189\times90$ grid, a cell size of 0.005 pc, density in solar masses per cubic parsec, and Cartesian velocity in pc/Myr. The loader converts these to SI. The example supplies the simulation gas temperature of 10 K and the magnetic calibration of 14.4 μG per 5.044982 code units, which gives $2.854321383108998\times10^{-10}$ T per code unit. The simulation has no dust physics, so the example uses an estimated uniform dust temperature of 12 K. Dust opacities, alignment and the OH abundance are model choices in the text file. [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder fixture](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
 
-```sh
-curl -fL -o /tmp/core_snap042id001.pickle \
-  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
-echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  /tmp/core_snap042id001.pickle' | sha256sum -c -
+Download the pinned snapshot into the example data directory and verify its checksum. Run the following from the repository root. The configured output is `build/corefinder/products.npz`.
 
-jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'input.path="/tmp/core_snap042id001.pickle"' \
-  --set 'run.output="/tmp/core_forward.npz"'
+```sh
+curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
+  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
+echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -
+
+jaxpolrt forward --config examples/corefinder_forward.toml
 ```
 
 Relative paths are resolved from the TOML file's directory. Repeat `--set section.key=value` to override any setting and use TOML literals for the values. For example, `--set 'observation.los_axis="-x"'` directs the line of sight along the grid's negative x axis, and `--set 'observation.line_channels=33'` changes the spectral sampling. With command-line settings alone, paths are relative to the current directory. Add `--print-config` to inspect the resolved configuration before running.
@@ -471,7 +471,7 @@ The Python result is a mapping of JAX arrays. CLI NPZ files store the same array
 import json
 import numpy as np
 
-with np.load("/tmp/core_forward.npz", allow_pickle=False) as product:
+with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
     metadata = json.loads(product["metadata_json"].item())
     velocity = product["line_velocity_receding_m_s"]
     frequency_offset = product["line_frequency_offset_hz"]
@@ -492,15 +492,14 @@ The full fixture yields dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with
 
 ## Dust polarization and Zeeman maps
 
-Use finer sampling for the derivative fit than for an overview spectrum. The following reproduces the 385-channel maps for the full stored cuboid at the native 0.005 pc pixel scale. The example uses the calibrated CoreFinder TOML above and writes the figures, numerical map arrays and summary. It uses the source pickle from the forward metadata, or accepts `--core` to locate the same file after it is moved.
+Use finer sampling for the derivative fit than for an overview spectrum. The following reproduces the 385-channel maps for the full stored cuboid at the native 0.005 pc pixel scale. The example uses the calibrated CoreFinder TOML and its input path above. The map script reads the source path from the forward metadata. If the archive was generated from a different checkout, add `--core examples/data/core_snap042id001.pickle` to use the downloaded copy in this checkout.
 
 ```sh
 python -m pip install -e '.[prototype]'
 jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'input.path="/tmp/core_snap042id001.pickle"' \
   --set 'observation.line_channels=385' \
-  --set 'run.output="/tmp/core_forward_fine.npz"'
-python examples/corefinder_maps.py /tmp/core_forward_fine.npz --output-dir /tmp/core_maps
+  --set 'run.output="../build/corefinder/products_fine.npz"'
+python examples/corefinder_maps.py build/corefinder/products_fine.npz --output-dir build/corefinder/maps
 ```
 
 The dust maps use continuum contrast relative to the unpolarized incident background. The linear polarization fraction is $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$ wherever this denominator is positive. The sticks show electric vectors at angle $\tfrac12\operatorname{atan2}(U,Q)$ in the camera sky basis. They have a $180^\circ$ ambiguity. The sky plane is $(-x,+y)$ for this view. [Dust polarization figure](corefinder_dust_polarization.png)

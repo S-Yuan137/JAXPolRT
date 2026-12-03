@@ -26,6 +26,7 @@ jaxpolrt forward --config examples/aligned_dipole.toml
 | 我想做什么 | 实操指南 |
 | --- | --- |
 | 加载 SI 场景或 CoreFinder pickle，并选择视角 | [场景配置](../forward.zh-CN.md#configure-a-scene) · [CoreFinder 示例](../forward.zh-CN.md#run-the-corefinder-example) · [斜向正交相机](../forward.zh-CN.md#oblique-orthographic-camera) |
+| 运行仓库附带的 MHD 裁剪块 | [CATS 尘埃与 Zeeman 教程](cats-cloud.zh-CN.md) · [数据与引用](../../examples/data/README.zh-CN.md) |
 | 生成偏振尘埃连续谱图和 OH Zeeman 图 | [CoreFinder 尘埃与 Zeeman 图](../forward.zh-CN.md#dust-polarization-and-zeeman-maps) · [尘埃热辐射 API 与示例](../../README.zh-CN.md#光学薄尘埃热辐射) |
 | 输入恒星光谱和方向照明 | [光源、尘埃光学表和边界图](../forward.zh-CN.md#illumination-from-toml-and-model-files) · [直角网格 Rayleigh 示例](../../README.zh-CN.md#直角网格上的-rayleigh-散射) |
 | 使用自定义尘埃模型计算偏振散射 | [生成双频段相矩阵、加入恒星并细化角度采样](tabulated-mueller.zh-CN.md) · [相矩阵格式及求解器参考](../mueller_cartesian.zh-CN.md) |

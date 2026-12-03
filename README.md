@@ -14,7 +14,7 @@ The equilibrium solvers provide non-gray dust temperatures on Cartesian grids an
 
 ## Install and run
 
-Use Python 3.12 or later with JAX 0.12.1. The forward workflow defaults to FP64 and keeps SI at its array and file interfaces.
+Version 0.1.0 is the first research prototype baseline. Use Python 3.12 or later with JAX 0.12.1. The forward workflow defaults to FP64 and keeps SI at its array and file interfaces. The CATS and CoreFinder tutorials run from a checkout. [Package metadata](pyproject.toml) · [Example datasets](examples/data/README.md)
 
 ```sh
 python -m pip install -e '.[test]'
@@ -191,7 +191,7 @@ The CATS example renders an LTE Zeeman line through the original $16^3$ MHD crop
 
 The prototype extends the CATS comparison to non-isothermal 450 and 850 µm images and a three-parameter dust–Zeeman inversion. [Run the prototype](#run-the-finite-depth-prototype) · [Milestones and acceptance checks](docs/milestones.md) · [Diagnostic figure](docs/prototype_diagnostics.png)
 
-The included NumPy fixture contains the central `[120:136]` cells along each axis of the CATS Cho-ENO `256/b1p.1/t_900` MHD snapshot. It preserves the simulation's dimensionless density, velocity and magnetic field. The spatial array order is `(x, y, z)`, with vector components on a trailing axis. [CATS Cho-ENO catalog](https://www.mhdturbulence.com/cho) · [Source FITS files](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
+The repository includes a NumPy fixture with the central `[120:136]` cells along each axis of the CATS Cho-ENO `256/b1p.1/t_900` MHD snapshot. It preserves the simulation's dimensionless density, velocity and magnetic field. The spatial array order is `(x, y, z)`, with vector components on a trailing axis. [CATS tutorial](docs/tutorials/cats-cloud.md) · [Crop NPZ](examples/data/cats_cho_b1p.1_t900_16.npz) · [Data provenance and citations](examples/data/README.md#cats-cho-eno-crop) · [CATS Cho-ENO catalog](https://www.mhdturbulence.com/cho) · [Source FITS files](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/)
 
 The dimensional example adopts a 2 pc full box, a reference H₂ number density of $10^3\,\mathrm{cm}^{-3}$ and a 10 K gas temperature. The code velocity unit uses a sound speed of $\sqrt{0.1}$ in code units, and the field unit is $v_0\sqrt{\mu_0\rho_0}$. The dust model prescribes 18 K and renders at 850 µm. The Zeeman calculation uses an illustrative Gaussian line with a 550 Hz width. These scales and emission parameters are input assumptions for the scale-free simulation.
 
@@ -210,8 +210,8 @@ The optional fetch script reconstructs the fixture and verifies the seven origin
 
 ```sh
 python -m pip install -e '.[benchmark]'
-python benchmarks/fetch_cats.py --output /tmp/cats-crop.npz
-python benchmarks/cats.py /tmp/cats-crop.npz --workdir /tmp/jaxpolrt-cats
+python benchmarks/fetch_cats.py --output build/cats-crop.npz
+python benchmarks/cats.py build/cats-crop.npz --workdir build/jaxpolrt-cats
 ```
 
 Cite the CATS release and the references listed by the Cho-ENO suite when using these data. [Burkhart et al. (2020)](https://doi.org/10.3847/1538-4357/abc484) · [Cho & Lazarian (2003)](https://doi.org/10.1046/j.1365-8711.2003.06941.x) · [Burkhart et al. (2009)](https://doi.org/10.1088/0004-637X/693/1/250) · [Portillo et al. (2018)](https://doi.org/10.3847/1538-4357/aacb80) · [Bialy & Burkhart (2020)](https://arxiv.org/abs/2001.06023)

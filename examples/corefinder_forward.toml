@@ -3,7 +3,7 @@ schema_version = 1
 
 [input]
 format = "corefinder"
-path = "core_snap042id001.pickle"
+path = "data/core_snap042id001.pickle"
 core_mask_only = false
 # Simulation calibration: 5.044982 stored units correspond to 14.4 microgauss.
 magnetic_field_unit_t = 2.854321383108998e-10
@@ -53,5 +53,5 @@ line_channels = 49
 [run]
 precision = "float64"
 channel_batch_size = 2
-output = "core_forward.npz"
+output = "../build/corefinder/products.npz"
 overwrite = false
