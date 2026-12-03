@@ -14,7 +14,7 @@ The equilibrium solvers provide non-gray dust temperatures on Cartesian grids an
 
 ## Install and run
 
-Version 0.1.0 is the first research prototype baseline. Use Python 3.12 or later with JAX 0.12.1. The forward workflow defaults to FP64 and keeps SI at its array and file interfaces. The CATS and CoreFinder tutorials run from a checkout. [Package metadata](pyproject.toml) · [Example datasets](examples/data/README.md)
+Version 0.1.0 is the first research prototype baseline. Use Python 3.12 or later with JAX 0.12.1. The forward workflow defaults to FP64 and keeps SI at its array and file interfaces. The CATS and CoreFinder tutorials run from a checkout. [Package metadata](pyproject.toml) · [Example datasets](examples/data/README.md) · [Release and PyPI setup](docs/releasing.md)
 
 ```sh
 python -m pip install -e '.[test]'

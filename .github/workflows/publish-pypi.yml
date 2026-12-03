@@ -1,0 +1,68 @@
+name: Publish a GitHub Release to PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published GitHub release tag, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-distributions:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the released wheel and source distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo 'Run this workflow from main.' >&2
+            exit 1
+          fi
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Use a stable release tag in the form vX.Y.Z.' >&2
+            exit 1
+          fi
+          if [[ "$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease --jq '.isDraft or .isPrerelease')" != false ]]; then
+            echo 'Publish a stable GitHub Release for the tag first.' >&2
+            exit 1
+          fi
+          version=${RELEASE_TAG#v}
+          wheel="jaxpolrt-${version}-py3-none-any.whl"
+          sdist="jaxpolrt-${version}.tar.gz"
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$wheel" --pattern "$sdist" --dir dist
+          test -f "dist/$wheel"
+          test -f "dist/$sdist"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install twine
+      - run: python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-distributions
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: verify-distributions
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/jaxpolrt/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

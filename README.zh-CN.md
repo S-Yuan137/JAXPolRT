@@ -14,7 +14,7 @@ JAXPolRT 是面向天体物理的可微偏振辐射转移原型。它支持有�
 
 ## 安装与运行
 
-0.1.0 是首个科研原型版本。使用 Python 3.12 或更新版本和 JAX 0.12.1。正向工作流默认使用 FP64，数组和文件接口均使用 SI 单位。CATS 和 CoreFinder 教程从仓库检出目录运行。[软件包元数据](pyproject.toml) · [示例数据](examples/data/README.zh-CN.md)
+0.1.0 是首个科研原型版本。使用 Python 3.12 或更新版本和 JAX 0.12.1。正向工作流默认使用 FP64，数组和文件接口均使用 SI 单位。CATS 和 CoreFinder 教程从仓库检出目录运行。[软件包元数据](pyproject.toml) · [示例数据](examples/data/README.zh-CN.md) · [Release 与 PyPI 设置](docs/releasing.zh-CN.md)
 
 ```sh
 python -m pip install -e '.[test]'
