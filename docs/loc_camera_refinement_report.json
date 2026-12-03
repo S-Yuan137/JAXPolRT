@@ -1,0 +1,200 @@
+{
+  "purpose": "Camera spectral refinement with byte-identical held LOC level populations",
+  "loc_revision": "4fec8e76f0545ad14ec7760c4c1494e27e20d948",
+  "loc_source_sha256": "5caa902c188374c19ef9032965bf35ea002729b742e94384f2e9a7babda82b05",
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "geometry": "Central +z ray, finite stratified Cartesian cloud",
+  "grid_shape_xyz": [
+    33,
+    33,
+    9
+  ],
+  "line_order": [
+    "CO(1-0)",
+    "CO(2-1)"
+  ],
+  "population_solve_nside": 2,
+  "population_solve_iterations": 27,
+  "population_values_sha256": "26f878d559268fd5eb0b9a3b01fbe6ee50e23b8e179b8fc4c39c6c58c94e35b6",
+  "replay_population_iterations": 0,
+  "bandwidth_km_s": 2.4,
+  "peak_normalization": "per-transition peak absolute LOC contrast",
+  "comparison_scope": "Spectral camera refinement only, with fixed angle grid, geometry and populations",
+  "cases": [
+    {
+      "channels": 121,
+      "velocity_channel_spacing_m_s": 19.834710743801654,
+      "input_population_binary_sha256": "3948c5a08b9ad037cd7b2c267292015eeaccb313427e8c930ef00e1d2032d818",
+      "population_snapshot_verified_at_each_replay_camera_call": true,
+      "loc_spectrum_sha256": {
+        "01-00": "9b33fa5422d9bda34aa7a68f6fd5a8f014cf766cf9a39acde50f30ef879a4e5f",
+        "02-01": "fcb0ee7cd814ea225bd81afb807a2b70dce315b787baed98043ac6cb2deab7aa"
+      },
+      "maximum_doppler_rounding_change_m_s": 9.165288421733322,
+      "continuous_doppler_peak_relative_difference": [
+        0.013895942597421437,
+        0.01577913520368619
+      ],
+      "rounded_doppler_peak_relative_difference": [
+        0.0009928432136306075,
+        0.0016401313365950515
+      ],
+      "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+        2.2612368730285125e-05,
+        2.1424985503599944e-05
+      ],
+      "loc_camera_discretization_peak_relative_difference": [
+        1.9404867288347794e-07,
+        1.4644068654207375e-07
+      ],
+      "loc_integrated_contrast_k_km_s": [
+        3.70181113643425,
+        2.8839085446267365
+      ],
+      "continuous_reference_integrated_contrast_k_km_s": [
+        3.7072396823870393,
+        2.89095017385627
+      ],
+      "loc_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.0021532216389839043,
+        0.0024462344957163484
+      ],
+      "continuous_reference_absolute_integrated_relative_change_to_finest_camera_grid": [
+        1.1102230246251565e-16,
+        0.0
+      ]
+    },
+    {
+      "channels": 241,
+      "velocity_channel_spacing_m_s": 9.95850622406639,
+      "input_population_binary_sha256": "3948c5a08b9ad037cd7b2c267292015eeaccb313427e8c930ef00e1d2032d818",
+      "population_snapshot_verified_at_each_replay_camera_call": true,
+      "loc_spectrum_sha256": {
+        "01-00": "65317559fc7fdb65025a1944de46e77dc96ffb46c36710db9fae33774259a982",
+        "02-01": "ef838db530e25df2da2b3997e6acae05c425c74a580572c418b9df73a0b4c1d5"
+      },
+      "maximum_doppler_rounding_change_m_s": 4.21161587307563,
+      "continuous_doppler_peak_relative_difference": [
+        0.010979688506778464,
+        0.012394399555090913
+      ],
+      "rounded_doppler_peak_relative_difference": [
+        0.0017940906857030964,
+        0.0030764500660196634
+      ],
+      "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+        2.2746795291641606e-05,
+        2.2022030142969325e-05
+      ],
+      "loc_camera_discretization_peak_relative_difference": [
+        2.5281472307569884e-07,
+        1.9211789220225062e-07
+      ],
+      "loc_integrated_contrast_k_km_s": [
+        3.712192245883098,
+        2.8948220250873558
+      ],
+      "continuous_reference_integrated_contrast_k_km_s": [
+        3.7072396823870393,
+        2.89095017385627
+      ],
+      "loc_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.004963592534450667,
+        0.006239758882394142
+      ],
+      "continuous_reference_absolute_integrated_relative_change_to_finest_camera_grid": [
+        1.1102230246251565e-16,
+        0.0
+      ]
+    },
+    {
+      "channels": 481,
+      "velocity_channel_spacing_m_s": 4.98960498960499,
+      "input_population_binary_sha256": "3948c5a08b9ad037cd7b2c267292015eeaccb313427e8c930ef00e1d2032d818",
+      "population_snapshot_verified_at_each_replay_camera_call": true,
+      "loc_spectrum_sha256": {
+        "01-00": "840fc2743cf4092b7598d9ec30296c8051338be1fd7d863889f405df90720fd0",
+        "02-01": "954088c16ed91187410f26ffe9f90ffcddf2c0e270a50f8e4c00c038cb76f650"
+      },
+      "maximum_doppler_rounding_change_m_s": 2.28065979703797,
+      "continuous_doppler_peak_relative_difference": [
+        0.005668062742868982,
+        0.009083510449422438
+      ],
+      "rounded_doppler_peak_relative_difference": [
+        0.0031895589638471053,
+        0.005569441863786344
+      ],
+      "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+        2.265747758344824e-05,
+        2.179376265516106e-05
+      ],
+      "loc_camera_discretization_peak_relative_difference": [
+        1.9117875589464028e-07,
+        2.2234095319770623e-07
+      ],
+      "loc_integrated_contrast_k_km_s": [
+        3.6911974099658296,
+        2.8756381890291047
+      ],
+      "continuous_reference_integrated_contrast_k_km_s": [
+        3.7072396823870397,
+        2.8909501738562695
+      ],
+      "loc_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.0007201232675766445,
+        0.0004285400328426503
+      ],
+      "continuous_reference_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.0,
+        1.1102230246251565e-16
+      ]
+    },
+    {
+      "channels": 961,
+      "velocity_channel_spacing_m_s": 2.497398543184183,
+      "input_population_binary_sha256": "3948c5a08b9ad037cd7b2c267292015eeaccb313427e8c930ef00e1d2032d818",
+      "population_snapshot_verified_at_each_replay_camera_call": true,
+      "loc_spectrum_sha256": {
+        "01-00": "cbe584495a829a3685ad994191be840754640f3143a2ca2d7641151b4448be09",
+        "02-01": "ccd49bedc75348cefa8c39a2aa73007ff523b9dc0eb0d370741b720da66d3a53"
+      },
+      "maximum_doppler_rounding_change_m_s": 1.2965794284435788,
+      "continuous_doppler_peak_relative_difference": [
+        0.005869746125136586,
+        0.01079286111274131
+      ],
+      "rounded_doppler_peak_relative_difference": [
+        0.005432846136172239,
+        0.009935179116378331
+      ],
+      "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+        2.275865204921424e-05,
+        2.1936325445858195e-05
+      ],
+      "loc_camera_discretization_peak_relative_difference": [
+        2.1703912243201738e-07,
+        2.1856052683742698e-07
+      ],
+      "loc_integrated_contrast_k_km_s": [
+        3.6938574426573982,
+        2.876871043440545
+      ],
+      "continuous_reference_integrated_contrast_k_km_s": [
+        3.7072396823870397,
+        2.89095017385627
+      ],
+      "loc_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.0,
+        0.0
+      ],
+      "continuous_reference_absolute_integrated_relative_change_to_finest_camera_grid": [
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "checks": {
+    "all_same_population_cameras_match_loc_discretization": true
+  }
+}

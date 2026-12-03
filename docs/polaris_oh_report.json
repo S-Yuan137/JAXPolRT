@@ -1,0 +1,124 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "polaris_reference_commit": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "cells_xyz": [
+    8,
+    8,
+    8
+  ],
+  "layer_length_m": 1e+16,
+  "layer_h2_number_density_m3": [
+    8000000000.0,
+    3500000000.0
+  ],
+  "layer_oh_abundance": [
+    3.000000106112566e-07,
+    4.0000000467443897e-07
+  ],
+  "layer_temperature_k": [
+    15.0,
+    6.0
+  ],
+  "layer_los_field_microgauss_before_reversal": [
+    240.00000209412065,
+    -120.00000104706032
+  ],
+  "velocity_toward_observer_m_s": 400.0,
+  "microturbulent_sigma_m_s": 70.0,
+  "background_k": 2.725,
+  "results_both_field_polarities": [
+    [
+      {
+        "rest_frequency_hz": 1665402000.0,
+        "raw_same_column_iv_peak_normalized_error": [
+          0.29774749488809704,
+          0.34781585663318487
+        ],
+        "matched_iv_peak_normalized_error": [
+          2.614591667005941e-07,
+          3.3625983981152953e-07
+        ],
+        "independent_voigt_iv_peak_normalized_error": [
+          2.6145951860502246e-07,
+          3.362744443374505e-07
+        ],
+        "polaris_peak_scalar_optical_depth": 7.0974216045150476,
+        "voigt_optical_depth_max_abs_error": 1.7647616701310653e-09,
+        "polaris_tau_peak_velocity_m_s": 399.99999997641544,
+        "polaris_linear_peak_over_peak_i": 3.651112092502919e-34
+      },
+      {
+        "rest_frequency_hz": 1667359000.0,
+        "raw_same_column_iv_peak_normalized_error": [
+          0.29715384683441237,
+          0.34834020374854363
+        ],
+        "matched_iv_peak_normalized_error": [
+          2.0979116933274427e-07,
+          4.6803989885230795e-07
+        ],
+        "independent_voigt_iv_peak_normalized_error": [
+          2.0979118115144734e-07,
+          4.680682078052004e-07
+        ],
+        "polaris_peak_scalar_optical_depth": 13.803937493598346,
+        "voigt_optical_depth_max_abs_error": 5.354216625619301e-09,
+        "polaris_tau_peak_velocity_m_s": 399.99999997641544,
+        "polaris_linear_peak_over_peak_i": 2.3396241286661613e-34
+      }
+    ],
+    [
+      {
+        "rest_frequency_hz": 1665402000.0,
+        "raw_same_column_iv_peak_normalized_error": [
+          0.29774749488809704,
+          0.34781585663318487
+        ],
+        "matched_iv_peak_normalized_error": [
+          2.614591667005941e-07,
+          3.3625983981152953e-07
+        ],
+        "independent_voigt_iv_peak_normalized_error": [
+          2.6145951860502246e-07,
+          3.362744443374505e-07
+        ],
+        "polaris_peak_scalar_optical_depth": 7.0974216045150476,
+        "voigt_optical_depth_max_abs_error": 1.7647616701310653e-09,
+        "polaris_tau_peak_velocity_m_s": 399.99999997641544,
+        "polaris_linear_peak_over_peak_i": 1.7621068850731494e-33
+      },
+      {
+        "rest_frequency_hz": 1667359000.0,
+        "raw_same_column_iv_peak_normalized_error": [
+          0.29715384683441237,
+          0.34834020374854363
+        ],
+        "matched_iv_peak_normalized_error": [
+          2.0979116933274427e-07,
+          4.6803989885230795e-07
+        ],
+        "independent_voigt_iv_peak_normalized_error": [
+          2.0979118115144734e-07,
+          4.680682078052004e-07
+        ],
+        "polaris_peak_scalar_optical_depth": 13.803937493598346,
+        "voigt_optical_depth_max_abs_error": 5.354216625619301e-09,
+        "polaris_tau_peak_velocity_m_s": 399.99999997641544,
+        "polaris_linear_peak_over_peak_i": 9.30221356427774e-34
+      }
+    ]
+  ],
+  "field_reversal_even_i_peak_normalized_error": 0.0,
+  "field_reversal_odd_v_peak_normalized_error": 0.0,
+  "zero_field_zeeman_to_scalar_polaris_peak_tau_ratio": [
+    1.9999999999767257,
+    1.9999999999767704
+  ],
+  "checks": {
+    "raw_polaris_normalization_difference_is_resolved": true,
+    "matched_jax_iquv_and_voigt_agree_with_polaris": true,
+    "both_lines_are_opaque_and_velocity_offset_preserved": true,
+    "field_reversal_preserves_i_and_reverses_v": true
+  }
+}

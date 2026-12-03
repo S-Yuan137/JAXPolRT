@@ -1,0 +1,290 @@
+{
+  "angular_reference_count": 128,
+  "angular_refinement_on_8_cubed": [
+    {
+      "angles": 8,
+      "diffuse_iquv_difference_relative_to_reference_peaks": [
+        0.014621692754544757,
+        0.05377089874801182,
+        0.15375033291006823,
+        0.0659916604808926
+      ]
+    },
+    {
+      "angles": 32,
+      "diffuse_iquv_difference_relative_to_reference_peaks": [
+        0.002380046515508649,
+        0.008872732677417833,
+        0.009060868543394796,
+        0.00785856188085436
+      ]
+    },
+    {
+      "angles": 72,
+      "diffuse_iquv_difference_relative_to_reference_peaks": [
+        0.0010079173097209415,
+        0.0017330050166634364,
+        0.006974599912221969,
+        0.0031962206375519384
+      ]
+    },
+    {
+      "angles": 128,
+      "diffuse_iquv_difference_relative_to_reference_peaks": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "forward_8_cubed": [
+    {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "angle_rule": [
+        2,
+        4
+      ],
+      "ray_batch_size": 32,
+      "gradient": false,
+      "relative_residual": 1.5501385742394374e-12,
+      "angular_conservation_error": 2.7755575615628914e-16,
+      "converged": true,
+      "peak_mean_extinction_tau": 1.4859844954122743,
+      "peak_iquv": [
+        1.358865206321405e-16,
+        2.928378338072891e-17,
+        1.1620158443770665e-17,
+        2.2066397351841475e-17
+      ],
+      "mean_i_absorption_scale_vjp": null,
+      "resources": {
+        "tracing_and_lowering_seconds": 3.357529581997369,
+        "compilation_seconds": 11.821245909995923,
+        "first_execution_seconds": 1.4241494000016246,
+        "warm_execution_median_seconds": 2.300035055006447,
+        "compiler_estimated_temporary_bytes": 3224880,
+        "linux_process_peak_rss_bytes": {
+          "before_lowering": 214663168,
+          "after_compile": 556761088,
+          "after_execution": 561586176
+        },
+        "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+        "padded_reference_path_bytes": 638976,
+        "one_streamed_path_block_bytes": 8448
+      }
+    },
+    {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "angle_rule": [
+        4,
+        8
+      ],
+      "ray_batch_size": 32,
+      "gradient": false,
+      "relative_residual": 7.901268049663733e-12,
+      "angular_conservation_error": 6.106226635438361e-16,
+      "converged": true,
+      "peak_mean_extinction_tau": 1.4859844954122743,
+      "peak_iquv": [
+        1.36246861632248e-16,
+        2.8291058454345644e-17,
+        1.2206623405340923e-17,
+        2.176929717229623e-17
+      ],
+      "mean_i_absorption_scale_vjp": null,
+      "resources": {
+        "tracing_and_lowering_seconds": 4.027467307001643,
+        "compilation_seconds": 11.992207821996999,
+        "first_execution_seconds": 7.586118526000064,
+        "warm_execution_median_seconds": 4.713219967001351,
+        "compiler_estimated_temporary_bytes": 3224880,
+        "linux_process_peak_rss_bytes": {
+          "before_lowering": 215052288,
+          "after_compile": 572751872,
+          "after_execution": 577417216
+        },
+        "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+        "padded_reference_path_bytes": 2359296,
+        "one_streamed_path_block_bytes": 8448
+      }
+    },
+    {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "angle_rule": [
+        6,
+        12
+      ],
+      "ray_batch_size": 32,
+      "gradient": false,
+      "relative_residual": 6.9396424085363604e-12,
+      "angular_conservation_error": 1.0547118733938987e-15,
+      "converged": true,
+      "peak_mean_extinction_tau": 1.4859844954122743,
+      "peak_iquv": [
+        1.3628416966145766e-16,
+        2.8121737734762284e-17,
+        1.2133225474404806e-17,
+        2.1864429575944884e-17
+      ],
+      "mean_i_absorption_scale_vjp": null,
+      "resources": {
+        "tracing_and_lowering_seconds": 4.417729700995551,
+        "compilation_seconds": 11.733358379999117,
+        "first_execution_seconds": 14.590388945995073,
+        "warm_execution_median_seconds": 8.094609535000927,
+        "compiler_estimated_temporary_bytes": 3225080,
+        "linux_process_peak_rss_bytes": {
+          "before_lowering": 215932928,
+          "after_compile": 647057408,
+          "after_execution": 652976128
+        },
+        "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+        "padded_reference_path_bytes": 8404992,
+        "one_streamed_path_block_bytes": 8448
+      }
+    },
+    {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "angle_rule": [
+        8,
+        16
+      ],
+      "ray_batch_size": 32,
+      "gradient": false,
+      "relative_residual": 6.489234257246813e-12,
+      "angular_conservation_error": 6.106226635438361e-16,
+      "converged": true,
+      "peak_mean_extinction_tau": 1.4859844954122743,
+      "peak_iquv": [
+        1.3626971351370458e-16,
+        2.807308693427196e-17,
+        1.2147219078099252e-17,
+        2.185224369449295e-17
+      ],
+      "mean_i_absorption_scale_vjp": null,
+      "resources": {
+        "tracing_and_lowering_seconds": 8.031087151997781,
+        "compilation_seconds": 12.069169684000371,
+        "first_execution_seconds": 20.691155136002635,
+        "warm_execution_median_seconds": 20.439642455996363,
+        "compiler_estimated_temporary_bytes": 3225080,
+        "linux_process_peak_rss_bytes": {
+          "before_lowering": 215248896,
+          "after_compile": 451899392,
+          "after_execution": 457412608
+        },
+        "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+        "padded_reference_path_bytes": 12582912,
+        "one_streamed_path_block_bytes": 8448
+      }
+    }
+  ],
+  "forward_12_cubed": {
+    "jax_version": "0.12.1",
+    "backend": "cpu",
+    "grid_shape": [
+      12,
+      12,
+      12
+    ],
+    "angle_rule": [
+      2,
+      8
+    ],
+    "ray_batch_size": 32,
+    "gradient": false,
+    "relative_residual": 1.0724566264394705e-12,
+    "angular_conservation_error": 5.551115123125783e-17,
+    "converged": true,
+    "peak_mean_extinction_tau": 1.489647368064776,
+    "peak_iquv": [
+      1.3943150349201288e-16,
+      3.043006919859032e-17,
+      1.4225489025844805e-17,
+      2.341962513266078e-17
+    ],
+    "mean_i_absorption_scale_vjp": null,
+    "resources": {
+      "tracing_and_lowering_seconds": 3.7958684460027143,
+      "compilation_seconds": 6.993804009005544,
+      "first_execution_seconds": 12.89257997200184,
+      "warm_execution_median_seconds": 16.714315328994417,
+      "compiler_estimated_temporary_bytes": 10815280,
+      "linux_process_peak_rss_bytes": {
+        "before_lowering": 217264128,
+        "after_compile": 479080448,
+        "after_execution": 492613632
+      },
+      "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+      "padded_reference_path_bytes": 6635520,
+      "one_streamed_path_block_bytes": 13056
+    }
+  },
+  "value_and_gradient_8_cubed": {
+    "jax_version": "0.12.1",
+    "backend": "cpu",
+    "grid_shape": [
+      8,
+      8,
+      8
+    ],
+    "angle_rule": [
+      2,
+      4
+    ],
+    "ray_batch_size": 32,
+    "gradient": true,
+    "relative_residual": 1.5501385742394374e-12,
+    "angular_conservation_error": 2.7755575615628914e-16,
+    "converged": true,
+    "peak_mean_extinction_tau": 1.4859844954122743,
+    "peak_iquv": [
+      1.358865206321405e-16,
+      2.928378338072891e-17,
+      1.1620158443770665e-17,
+      2.2066397351841475e-17
+    ],
+    "mean_i_absorption_scale_vjp": 9.555738143271191e-18,
+    "resources": {
+      "tracing_and_lowering_seconds": 7.90192401099921,
+      "compilation_seconds": 30.209140426006343,
+      "first_execution_seconds": 5.96802504399966,
+      "warm_execution_median_seconds": 6.3482660980007495,
+      "compiler_estimated_temporary_bytes": 3639376,
+      "linux_process_peak_rss_bytes": {
+        "before_lowering": 215564288,
+        "after_compile": 778207232,
+        "after_execution": 778788864
+      },
+      "rss_scope": "cumulative high-water mark of a process including JAX, camera geometry, compiler and solver",
+      "padded_reference_path_bytes": 638976,
+      "one_streamed_path_block_bytes": 8448
+    }
+  },
+  "timing_scope": "Independent CPU processes with concurrent workloads. Path bytes count only indices and lengths."
+}

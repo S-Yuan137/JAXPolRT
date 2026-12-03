@@ -1,0 +1,106 @@
+{
+  "jax": "0.12.1",
+  "jax_backend": "cpu",
+  "grid_shape_xyz": [
+    12,
+    18,
+    12
+  ],
+  "cell_size_over_radius": 0.3333333333333333,
+  "temperature_k": 30.0,
+  "wavelength_um": 870.0,
+  "peak_camera_optical_depth": 1.0,
+  "single_scattering_albedo": 0.5,
+  "radmc_photons_per_seed": 1000000,
+  "radmc_seeds": [
+    5415,
+    17285,
+    315731
+  ],
+  "bright_pixel_threshold_of_peak": 0.1,
+  "bright_pixels": 180,
+  "errors": {
+    "i_peak_normalized": 0.0046499167694538076,
+    "qu_fraction_max_absolute_bright": [
+      0.0012451178417466455,
+      0.0007204921023190261
+    ],
+    "angular_refinement": {
+      "32_to_72": {
+        "i_peak_normalized": 0.004039225154823306,
+        "qu_fraction_max_absolute_bright": [
+          0.0023916953210455314,
+          0.0015491199305776217
+        ]
+      },
+      "72_to_128": {
+        "i_peak_normalized": 0.0009683443715344341,
+        "qu_fraction_max_absolute_bright": [
+          0.0008870873813384408,
+          0.0006061378867795626
+        ]
+      }
+    },
+    "radmc_seed_i_peak_normalized_max_std": 0.001847530917207973,
+    "radmc_seed_qu_fraction_max_std_bright": [
+      0.0008874887219120362,
+      0.0008014221722998252
+    ],
+    "max_abs_v_over_i_peak": 0.0
+  },
+  "forward": {
+    "coarse": {
+      "angular_nodes": 32,
+      "padded_segments_per_ray": 32,
+      "path_buffer_bytes": 31850496,
+      "host_geometry_seconds": 0.3341996009999093,
+      "first_render_seconds_including_compile": 1.6595381990000533,
+      "scattering_relative_residual": 1.858429809203291e-12
+    },
+    "medium": {
+      "angular_nodes": 72,
+      "padded_segments_per_ray": 28,
+      "path_buffer_bytes": 62705664,
+      "host_geometry_seconds": 0.47305127399999947,
+      "first_render_seconds_including_compile": 1.4579801790000602,
+      "scattering_relative_residual": 1.4267937894924656e-12
+    },
+    "fine": {
+      "angular_nodes": 128,
+      "padded_segments_per_ray": 37,
+      "path_buffer_bytes": 147308544,
+      "host_geometry_seconds": 0.7759756769999058,
+      "first_render_seconds_including_compile": 2.310922403999939,
+      "scattering_relative_residual": 1.2039961213685425e-12,
+      "warm_render_median_seconds": 1.2285323080000126
+    }
+  },
+  "gradient": {
+    "log_parameters": [
+      "absorption",
+      "scattering",
+      "temperature"
+    ],
+    "values": [
+      0.15817580885996937,
+      0.0017949203408593269,
+      0.25101727672740004
+    ],
+    "log_density_gradient_shape": [
+      12,
+      18,
+      12
+    ],
+    "log_density_gradient_l2_norm": 0.004846352873175725,
+    "directional_relative_error_against_finite_difference": 1.6102872629136627e-10,
+    "first_value_and_grad_seconds_including_compile": 3.757928482000125,
+    "warm_value_and_grad_median_seconds": 2.1699187299998357
+  },
+  "checks": {
+    "self_consistent_residuals_below_1e-8": true,
+    "radmc_intensity_agreement_below_3_percent_of_peak": true,
+    "radmc_qu_fractions_agree_within_1_percentage_point": true,
+    "zero_circular_polarization": true,
+    "physical_adjoint_agrees_with_finite_difference": true
+  }
+}

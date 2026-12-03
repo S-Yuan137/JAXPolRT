@@ -1,0 +1,38 @@
+{
+  "los_axis": "+z",
+  "camera_axes_in_world": [
+    "-x",
+    "+y",
+    "-z"
+  ],
+  "positive_los": "away_from_observer",
+  "dust_frequency_hz": [
+    666205462222.2223,
+    352697009411.7647
+  ],
+  "dust_p_median_percent": [
+    2.1642317581515944,
+    2.1672647490208656
+  ],
+  "line_channels": 385,
+  "valid_zeeman_rays": 25515,
+  "median_b_fit_microgauss": 18.038189124289033,
+  "median_b_mass_microgauss": 18.17963179027382,
+  "median_absolute_fit_minus_mass_microgauss": 0.6352663940917971,
+  "p95_absolute_fit_minus_mass_microgauss": 2.665846514478928,
+  "median_relative_v_residual": 0.10277224370510608,
+  "sampling_against_full_spectrum": {
+    "193": {
+      "median_absolute_difference_microgauss": 0.12316411585269876,
+      "p95_absolute_difference_microgauss": 0.22141041385642637
+    },
+    "97": {
+      "median_absolute_difference_microgauss": 0.6036145290951622,
+      "p95_absolute_difference_microgauss": 1.0892700894089793
+    },
+    "49": {
+      "median_absolute_difference_microgauss": 2.332291722333995,
+      "p95_absolute_difference_microgauss": 4.229487848585328
+    }
+  }
+}

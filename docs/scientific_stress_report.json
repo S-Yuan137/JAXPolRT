@@ -1,0 +1,236 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "dtype": "float64",
+  "visible_gpu_devices": [],
+  "normal_zeeman": {
+    "vacuum_additive_opacity": {
+      "forward_error": 2.220446049250313e-16,
+      "tangent_relative_error": 3.859547124200743e-16,
+      "adjoint_relative_error": 5.347945351531884e-16,
+      "pass": true
+    },
+    "zero_field_additive_longitudinal": {
+      "forward_error": 1.1102230246251565e-16,
+      "tangent_relative_error": 2.612715079518283e-16,
+      "adjoint_relative_error": 5.715248816462622e-16,
+      "pass": true
+    },
+    "nearly_empty_high_velocity_shear": {
+      "forward_error": 1.1102230246251565e-16,
+      "tangent_relative_error": 7.250679513282495e-16,
+      "adjoint_relative_error": 5.13578914816829e-16,
+      "pass": true
+    },
+    "strong_splitting": {
+      "forward_error": 1.6653345369377348e-16,
+      "tangent_relative_error": 3.5909369120591984e-16,
+      "adjoint_relative_error": 1.6476348539258994e-16,
+      "pass": true
+    },
+    "thick_mode_tau_1e6": {
+      "forward_error": 2.220446049250313e-16,
+      "tangent_relative_error": 9.393124342462039e-15,
+      "adjoint_relative_error": 2.148930368618287e-16,
+      "pass": true
+    },
+    "thick_mode_tau_1e10": {
+      "forward_error": 2.220446049250313e-16,
+      "tangent_relative_error": 9.282896530609878e-15,
+      "adjoint_relative_error": 1.760403803347036e-16,
+      "pass": true
+    }
+  },
+  "normal_zeeman_direct_contrast": {
+    "thick_mode_tau_1e+06": {
+      "forward_error": 2.220446049250313e-16,
+      "tangent_relative_error": 1.158551120532269e-14,
+      "adjoint_relative_error": 8.458169405797915e-15,
+      "pass": true
+    },
+    "thick_mode_tau_1e+10": {
+      "forward_error": 2.220446049250313e-16,
+      "tangent_relative_error": 1.138809722710077e-14,
+      "adjoint_relative_error": 8.372460171621835e-15,
+      "pass": true
+    }
+  },
+  "voigt_dispersion": {
+    "points": 90,
+    "complex_relative_error": 1.8479637798324708e-14,
+    "analytic_jvp_relative_error": 2.96157074652809e-12,
+    "gaussian_axis_absolute_error": 5.551115123125783e-17,
+    "faraday_phase_rad": 1000000.7,
+    "faraday_absolute_error": 5.551115123125783e-17,
+    "faraday_jvp_absolute_error": 7.850462293418876e-17,
+    "pass": true
+  },
+  "dust_orientation_limit": {
+    "nonzero_directional_limit_absolute_error": 1.1102230246251565e-16,
+    "jump_between_B_zero_and_transverse_limit": 0.07443434889032227,
+    "vacuum_field_tangent_norm": 0.0,
+    "zero_field_convention_tangent_norm": 0.0,
+    "derivative_exists_at_B_zero_at_fixed_nonzero_alignment": false,
+    "pass": true
+  },
+  "nonlte_vacuum_limit": {
+    "density_scale_probe": 1e-05,
+    "analytic_inward_response_si": 6.930627931851081e-17,
+    "vacuum_intensity_si": 0.0,
+    "one_sided_probe_relative_error": 3.2218923433687795e-05,
+    "tangent_relative_error": 1.9977614752859987e-12,
+    "adjoint_relative_error": 1.9977614752859987e-12,
+    "one_sided_step_refinement_relative_error": {
+      "1e-05": 3.2218923433687795e-05,
+      "5e-06": 1.610978563173399e-05,
+      "2.5e-06": 8.054973047074054e-06
+    },
+    "one_sided_extrapolation_relative_error": {
+      "1e-05": 6.478297801812479e-10,
+      "5e-06": 1.6046241411843377e-10
+    },
+    "relative_error_tolerance": 3e-05,
+    "original_one_sided_gate_pass": false,
+    "pass": true
+  },
+  "scattering": {
+    "tau=1e-09,albedo=0": {
+      "forward_error": 2.059791826603748e-16,
+      "tangent_relative_error": 8.672472978357332e-16,
+      "adjoint_relative_error": 1.80909609910422e-16,
+      "relative_linear_residual": 2.5460209564405864e-16,
+      "independent_directional_response_norm": 1.4288568835608856e-10,
+      "computed_directional_response_norm": 1.4288568835608862e-10,
+      "adjoint_projection": 1.4288568835608862e-10,
+      "pass": true
+    },
+    "tau=0.4,albedo=0": {
+      "forward_error": 1.4757730856586834e-16,
+      "tangent_relative_error": 2.4683886972903e-16,
+      "adjoint_relative_error": 0.0,
+      "relative_linear_residual": 7.302341891850705e-17,
+      "independent_directional_response_norm": 0.07609322691183706,
+      "computed_directional_response_norm": 0.07609322691183706,
+      "adjoint_projection": 0.07609322691183709,
+      "pass": true
+    },
+    "tau=3,albedo=0.6": {
+      "forward_error": 4.587232651668253e-13,
+      "tangent_relative_error": 5.4568688345013444e-11,
+      "adjoint_relative_error": 7.42319559939879e-12,
+      "relative_linear_residual": 8.175644595649052e-13,
+      "independent_directional_response_norm": 0.061868849428553925,
+      "computed_directional_response_norm": 0.06186884942666117,
+      "adjoint_projection": 0.061868849429013176,
+      "pass": true
+    },
+    "tau=100,albedo=0.9999": {
+      "forward_error": 1.9681236643127913e-12,
+      "tangent_relative_error": 4.608994495827882e-09,
+      "adjoint_relative_error": 3.0543959411412667e-10,
+      "relative_linear_residual": 9.380640816027593e-12,
+      "independent_directional_response_norm": 1.1327985325940136e-06,
+      "computed_directional_response_norm": 1.1327985287326792e-06,
+      "adjoint_projection": 1.1327985322480118e-06,
+      "pass": true
+    },
+    "tau=100000,albedo=0.9999999999": {
+      "forward_error": 1.7511017240146557e-11,
+      "tangent_relative_error": 0.41405876392836605,
+      "adjoint_relative_error": 0.4140588523810075,
+      "relative_linear_residual": 9.336041592194316e-12,
+      "independent_directional_response_norm": 8.443432986113283e-13,
+      "computed_directional_response_norm": 4.94735556431394e-13,
+      "adjoint_projection": 4.947354813727275e-13,
+      "pass": true,
+      "original_fp64_reference_gate_pass": false,
+      "decimal_reference": {
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "decimal_digits": 76,
+        "nominal_total_tau": 100000.0,
+        "scattering_albedo": 0.9999999999,
+        "moment_operator_condition_2": 157673.43440824474,
+        "physical_linear_residual": 9.336041592194316e-12,
+        "forward_relative_error": 1.0522914372692482e-11,
+        "exact_tangent_norm": 4.947354814793626e-13,
+        "computed_tangent_norm": 4.94735556431394e-13,
+        "tangent_absolute_error": 1.4542106007711817e-18,
+        "tangent_relative_error": 2.9393699364815878e-06,
+        "adjoint_relative_error": 2.855668754757142e-11,
+        "exact_adjoint_projection": 4.947354814793626e-13,
+        "computed_adjoint_projection": 4.947354814934906e-13,
+        "pass": true,
+        "fp64_reference_error_relative_to_decimal": 0.7066560424940527
+      }
+    },
+    "mixed_vacuum_and_flux_balance_cells": {
+      "forward_error": 1.7571478723781543e-13,
+      "tangent_relative_error": 7.959623446943346e-11,
+      "adjoint_relative_error": 3.260380492228667e-11,
+      "relative_linear_residual": 8.315590426221066e-14,
+      "independent_directional_response_norm": 0.5923812840748189,
+      "computed_directional_response_norm": 0.5923812840855149,
+      "adjoint_projection": 0.5923812840941327,
+      "pass": true,
+      "normal_optical_depths": [
+        0.0,
+        0.0,
+        1.0,
+        1.4,
+        2.73,
+        1.1655,
+        8.0
+      ]
+    }
+  },
+  "general_stokes_tau": {
+    "0": {
+      "forward_absolute_error": 0.0,
+      "derivative_absolute_error": 0.0,
+      "pass": true
+    },
+    "1e-18": {
+      "forward_absolute_error": 0.0,
+      "derivative_absolute_error": 0.0,
+      "pass": true
+    },
+    "1e-08": {
+      "forward_absolute_error": 6.938893903907228e-18,
+      "derivative_absolute_error": 1.1102230246251565e-16,
+      "pass": true
+    },
+    "1": {
+      "forward_absolute_error": 3.469446951953614e-18,
+      "derivative_absolute_error": 2.7755575615628914e-17,
+      "pass": true
+    },
+    "60": {
+      "forward_absolute_error": 7.771561172376096e-16,
+      "derivative_absolute_error": 2.0507176657718913e-18,
+      "pass": true
+    },
+    "1000.0": {
+      "forward_absolute_error": 1.1213252548714081e-14,
+      "derivative_absolute_error": 3.196275145462473e-19,
+      "pass": true
+    },
+    "100000.0": {
+      "forward_absolute_error": 1.4187540031684875e-12,
+      "derivative_absolute_error": 1.984561825487738e-22,
+      "pass": true
+    },
+    "1000000.0": {
+      "forward_absolute_error": 1.1350365092255288e-11,
+      "derivative_absolute_error": 5.369295423166579e-22,
+      "pass": true
+    }
+  },
+  "timings": {
+    "compile_seconds": 0.4641360200000122,
+    "first_execution_seconds": 0.008226220999972611,
+    "median_execution_seconds": 0.0014873769999894648,
+    "process_peak_rss_kib": 583072,
+    "rss_scope": "cumulative process high-water RSS including SciPy, compilation, and every stress case"
+  }
+}

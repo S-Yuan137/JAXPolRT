@@ -1,0 +1,77 @@
+{
+  "jax_version": "0.12.1",
+  "backend": "cpu",
+  "dtype": "float64",
+  "device_environment": {
+    "system": "Linux",
+    "machine": "x86_64",
+    "processor": "AMD EPYC 9V74 80-Core Processor",
+    "jax_device_kind": "cpu"
+  },
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "catalog_source": {
+    "repository": "https://github.com/dullemond/radmc3d-2.0",
+    "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+    "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+  },
+  "grid_shape": [
+    2,
+    2,
+    3
+  ],
+  "cell_size_pc": [
+    0.021,
+    0.018,
+    0.025
+  ],
+  "angles": 16,
+  "channels": 81,
+  "levels": 3,
+  "ray_batch_size": 5,
+  "hydrogen_density_m3_range": [
+    1600000000.0,
+    4310000000.0
+  ],
+  "kinetic_temperature_k_range": [
+    9.6,
+    18.4
+  ],
+  "peak_optical_depth_1_0_and_2_1": [
+    6.055718845218681,
+    14.801263674681216
+  ],
+  "iterations": 17,
+  "minimum_profile_coverage": 0.9999999999999996,
+  "maximum_profile_coverage": 1.0000000000000004,
+  "relative_balance_error": 1.081980762548813e-11,
+  "scipy_scaled_balance_residual": 3.2391961839645277e-13,
+  "max_absolute_population_error": 8.457345934687055e-12,
+  "peak_relative_occupation_error": 2.799659989356342e-11,
+  "peak_relative_spectrum_error": 4.8172014669912724e-11,
+  "peak_relative_contrast_error": 4.937825637760274e-11,
+  "peak_relative_jvp_errors_population_occupation_spectrum": [
+    4.0263721353967965e-10,
+    2.840772067050601e-10,
+    2.6796338593052097e-09
+  ],
+  "projected_vjp_relative_error": 1.1926523988651605e-09,
+  "remote_population_partial_derivative": -0.0005735318926725075,
+  "remote_population_partial_relative_error": 2.5419531617271162e-09,
+  "plane_parallel_limit": {
+    "all_converged": true,
+    "max_absolute_fraction_error": 1.1102230246251565e-16,
+    "peak_relative_occupation_error": 2.1018517340100187e-15,
+    "peak_relative_spectrum_error": 1.085738300028757e-15
+  },
+  "compile_seconds": 2.956025383999986,
+  "warm_median_seconds": 0.027267619999975068,
+  "measured_path_array_bytes": 11520,
+  "compiler_estimated_temporary_bytes": 48648,
+  "checks": {
+    "converged_finite_depth_and_resolved_profiles": true,
+    "populations_radiation_and_spectra_match_independent_solution": true,
+    "implicit_jvp_and_projected_vjp_match_independent_reference": true,
+    "abundance_perturbation_changes_a_different_voxels_population": true,
+    "wide_box_recovers_the_plane_parallel_limit": true
+  }
+}

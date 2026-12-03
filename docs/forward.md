@@ -1,0 +1,515 @@
+# Forward workflow
+
+English · [简体中文](forward.zh-CN.md)
+
+Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids.
+
+The native output is the emergent Stokes radiation at the model boundary. The ideal camera selects directions and samples the image plane. Physical illumination and background radiation enter the transfer equation. Native Stokes and direct background contrast are the observables used to validate the physics. Optional beam and receiver products are post-processing.
+
+```sh
+python -m pip install -e .
+jaxpolrt forward --help
+```
+
+## Run the CoreFinder example
+
+The example renders thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. It uses the CoreFinder snapshot at revision `e28ef77c03b624b548e5e9427e202e055755042a`. The fixture includes a $135\times189\times90$ grid, a cell size of 0.005 pc, density in solar masses per cubic parsec, and Cartesian velocity in pc/Myr. The loader converts these to SI. The example supplies the simulation gas temperature of 10 K and the magnetic calibration of 14.4 μG per 5.044982 code units, which gives $2.854321383108998\times10^{-10}$ T per code unit. The simulation has no dust physics, so the example uses an estimated uniform dust temperature of 12 K. Dust opacities, alignment and the OH abundance are model choices in the text file. [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder fixture](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
+
+Download the pinned snapshot into the example data directory and verify its checksum. Run the following from the repository root. The configured output is `build/corefinder/products.npz`.
+
+```sh
+curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
+  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
+echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -
+
+jaxpolrt forward --config examples/corefinder_forward.toml
+```
+
+Relative paths are resolved from the TOML file's directory. Repeat `--set section.key=value` to override any setting and use TOML literals for the values. For example, `--set 'observation.los_axis="-x"'` directs the line of sight along the grid's negative x axis, and `--set 'observation.line_channels=33'` changes the spectral sampling. With command-line settings alone, paths are relative to the current directory. Add `--print-config` to inspect the resolved configuration before running.
+
+The default uses the entire stored cuboid. Set `input.core_mask_only=true` to use the stored threshold mask, with zero density outside the selected region. If a file contains several masks, use `input.core_mask_threshold` to select one. The example fixture has one mask at threshold `-2`. The CoreFinder reader uses a restricted decoder for the stored CoreCube state and numeric NumPy data. [CoreFinder reader](../jaxpolrt/corefinder.py)
+
+## Configure a scene
+
+| Section | Settings |
+| --- | --- |
+| `[input]` | Choose `arrays` in Python or `npz` or `corefinder` for a file path. Specify `cell_size_m` if the data omit it or to override the geometry. Unit conversion factors and mask settings apply to CoreFinder inputs. |
+| `[dust]` | Set `temperature_k`, scalar or per-band `kappa_i_m2_kg` and `kappa_p_m2_kg`, `alignment`, and the incident blackbody `background_temperature_k`. The dust opacities are per unit mass of the supplied material density. |
+| `[zeeman]` | Set `temperature_k`, `rest_frequency_hz`, signed `coefficient_hz_per_t`, and the incident blackbody temperature. Supply either a total Gaussian velocity width `sigma_velocity_m_s` or `micro_sigma_m_s` and `molecular_mass_kg` for thermal plus microturbulent broadening. For prescribed opacity use `integrated_extinction_hz_m2_kg`. For LTE opacity supply `abundance_per_h2`, `einstein_a_s`, `level_energies_k`, `level_weights`, and zero-based `upper_level` and `lower_level`. The abundance conversion uses 2.8 hydrogen masses of gas per H₂ molecule. |
+| `[lines.<name>]` | Select a catalog, transition IDs and an excitation or Zeeman mode. Models may override the common velocity grid. |
+| `[observation]` | Select a signed world axis with `los_axis`, an ordered list with `los_axes`, or an orthographic camera with `[observation.oblique]`. These directions point from the observer into the cloud. Supply `dust_frequencies_hz` for dust. The native velocity grid runs inclusively from `line_velocity_min_m_s` to `line_velocity_max_m_s` with `line_channels` points. Optional beam or receiver settings add observed products. |
+| `[run]` | Set `precision`, `channel_batch_size`, the NPZ `output` path for CLI runs, and `overwrite` to permit replacement of a previous output. The default is `float64`. |
+
+Omit a physics section or set its top-level key to false to disable it. For example, `--set 'zeeman=false'` runs only dust with the CoreFinder example configuration. A CLI call can use only `--set` to supply the complete configuration. This command renders dust from a native SI data file with a scalar cell size supplied on the command line.
+
+```sh
+jaxpolrt forward \
+  --set 'input.format="npz"' \
+  --set 'input.path="my_core.npz"' \
+  --set 'input.cell_size_m=1e14' \
+  --set 'dust.temperature_k=15.0' \
+  --set 'dust.kappa_i_m2_kg=0.01' \
+  --set 'observation.los_axis="+z"' \
+  --set 'observation.dust_frequencies_hz=[3.526970094e11]' \
+  --set 'run.output="my_dust.npz"'
+```
+
+### Catalog-backed models and receiver products
+
+Each named model supplies `catalog` as a file path and `transitions` as a list of one-based transition IDs in output order. In all LTE and local escape models, `abundance_per_h2` specifies a number ratio and JAXPolRT uses 2.8 hydrogen masses of gas per H₂ molecule. `micro_sigma_m_s` is a one-dimensional Gaussian standard deviation. Select the excitation and propagation with `mode`.
+
+| Mode | Catalogs and model |
+| --- | --- |
+| `lte` | LAMDA gas data and LTE level populations. Supply the molecule abundance. |
+| `populations` | LAMDA gas data and supplied level number densities. Supply `<name>_populations_m3` in the grid arrays, with the catalog level axis last. |
+| `escape_probability` | LAMDA gas data and local finite-column excitation. Supply the abundance, `escape_length_m` and `collider_fractions`, a table that maps LAMDA partner IDs to number fractions relative to H₂. An input such as `{ "2" = 0.95, "3" = 0.05 }` selects para- and ortho-H₂ in the example CO catalog. Population convergence is reported per cell. |
+| `nonlocal` | Solve steady scalar molecular excitation by exchanging line radiation across a Cartesian cloud. Supply abundance, `collider_fractions` and an independent quadrature under `nonlocal_excitation`. Each observed transition has its own camera window. |
+| `triplet` | POLARIS gas and `zeeman_catalog` splitting data for Gaussian triplets with equal upper and lower Landé factors, such as the OH main lines. Each transition has its own spectral window. |
+| `zeeman` | POLARIS gas and `zeeman_catalog` splitting data. Combine the selected LTE transitions in one window with the first selected rest frequency as its origin. The default includes magneto-optical dispersion and natural Lorentz damping. Use `dispersion = false` or `damping = "none"` to control these terms. |
+| `zeeman_populations` | Use supplied level number densities with the overlapping polarized transfer of `zeeman`. Both gas and Zeeman catalogs are required. |
+| `zeeman_escape_probability` | Solve local finite-column excitation using the gas catalog's collision rates, then use those populations for overlapping polarized transfer. Supply the same excitation settings as for `escape_probability` and a Zeeman catalog. |
+| `zeeman_nonlocal` | Use the same three-dimensional scalar excitation as `nonlocal` and pass the resulting level number densities to the overlapping Zeeman camera. Supply the corresponding Zeeman catalog and a magnetic field. |
+
+For scalar LAMDA models and `zeeman_escape_probability`, use `levels` to retain the first catalog levels, or omit it to use all levels. For any model, supply a gas temperature in the scene or set `temperature_k` in the model. Each line group has its own propagation calculation, with optional thermal dust at the line frequency. Overlapping transitions within an anomalous Zeeman group share a propagation matrix. [Multi-line example](../examples/multiline_forward.toml)
+
+This command inspects the example with only OH enabled. The named `--set` overrides accept the same TOML literals as the rest of the workflow. Omit `--print-config` to render once the input and catalog paths point to your files.
+
+```sh
+jaxpolrt forward --config examples/multiline_forward.toml \
+  --set 'input.path="/data/cloud_si.npz"' \
+  --set 'lines.co=false' --set 'lines.cn=false' \
+  --set 'lines.oh.catalog="/data/oh@hfs.dat"' \
+  --set 'lines.oh.zeeman_catalog="/data/oh@hfs_zeeman.dat"' \
+  --set 'run.output="/tmp/oh_views.npz"' --print-config
+```
+
+Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
+
+### Non-LTE polarized spectra
+
+Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.
+
+```toml
+[input]
+format = "npz"
+path = "cloud_cn.npz"
+cell_size_m = 1e14
+
+[lines.cn]
+mode = "zeeman_populations"
+catalog = "catalogs/cn.dat"
+zeeman_catalog = "catalogs/cn_zeeman.dat"
+transitions = [14, 15]
+temperature_k = 10.0
+micro_sigma_m_s = 180.0
+line_velocity_min_m_s = -10000.0
+line_velocity_max_m_s = 10000.0
+line_channels = 257
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/cn_nonlte.npz"
+```
+
+Run with `jaxpolrt forward --config cn_nonlte.toml`.
+
+This `oh_nonlte.toml` solves local OH excitation with illumination. It retains the four ground-state levels in the collision-enabled `oh@hfs.dat` gas catalog and observes transition 3. Supply `density`, `velocity` and `magnetic_field` in `cloud_oh.npz`. The example selects para-H₂ and ortho-H₂ with catalog IDs 2 and 3. Choose the escape length for the local velocity-coherent gas, in metres. The example boundary file supplies a radio continuum on the configured bands. A source model or other illumination input can also supply the continuum. [Illumination file formats](#illumination-from-toml-and-model-files)
+
+```toml
+[input]
+format = "npz"
+path = "cloud_oh.npz"
+cell_size_m = 1e14
+
+[lines.oh]
+mode = "zeeman_escape_probability"
+catalog = "catalogs/oh@hfs.dat"
+zeeman_catalog = "catalogs/oh@hfs_zeeman.dat"
+transitions = [3]
+levels = 4
+abundance_per_h2 = 1e-7
+temperature_k = 10.0
+micro_sigma_m_s = 80.0
+escape_length_m = 1e14
+collider_fractions = { "2" = 0.75, "3" = 0.25 }
+excitation_radiation = "illumination"
+background_temperature_k = 2.725
+line_velocity_min_m_s = -500.0
+line_velocity_max_m_s = 500.0
+line_channels = 257
+
+[illumination]
+frequencies_hz = [1.612231e9, 1.665402e9, 1.667359e9, 1.720530e9]
+boundary = "models/radio_continuum.npz"
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/oh_nonlte.npz"
+```
+
+The gas catalog supplies the statistical weights, upper and lower levels, Einstein A values and, for local excitation, the collision tables in the retained level ordering. Use a gas catalog with the same level and transition IDs as its Zeeman catalog. The pinned OH file includes collisional data. The pinned CN file is spectroscopy-only and supports the prescribed-population example above.
+
+| `excitation_radiation` | Continuum field in the local rate balance |
+| --- | --- |
+| `blackbody` | Default. Use the Planck occupation at `background_temperature_k` at each retained radiative transition. |
+| `prescribed` | Read `<name>_excitation_mean_intensity` from the scene NPZ or Python arrays in W m⁻² Hz⁻¹ sr⁻¹, with shape `(..., ntransition)`. Entries follow all retained radiative rows in the gas catalog's order. A scalar or trailing singleton gives the same intensity at all of those frequencies. |
+| `illumination` | Use the total scalar `illumination_mean_intensity`, including direct, scattered, thermal and boundary contributions. Interpolate the continuum at the rest frequencies of all retained radiative transitions. Configure bands spanning those frequencies and resolve their continuum variation. For four-level OH, the supplied bands cover all four ground-state transitions. Retaining higher OH levels can also require far-infrared bands. |
+
+Each choice supplies the incident field for the local scalar population balance, including its finite-column escape factor. The rate model treats magnetic sublevels within an energy level as statistically populated. Given those level densities, the camera evaluates spontaneous emissivity, net extinction including stimulated emission, and dispersion separately. It propagates the resulting affine Stokes equation through each ordered cell. Emissivity can remain finite at zero net extinction. This excitation closure describes a local column. Use `zeeman_nonlocal` when three-dimensional exchange of scalar molecular line radiation sets the populations. [Non-local rates and settings](#three-dimensional-non-local-molecular-excitation)
+
+The camera boundary is independent of the selected rate-balance field. Use `background_temperature_k` for a camera blackbody or `<name>_boundary_iquv` in the scene NPZ for prescribed incident Stokes. Supply these arrays in the camera basis. An overlapping group accepts an IQUV vector or `(nchannel, 4)` array. Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
+
+```sh
+jaxpolrt forward --config oh_nonlte.toml --print-config
+jaxpolrt forward --config oh_nonlte.toml \
+  --set 'lines.oh.excitation_radiation="prescribed"' \
+  --set 'illumination=false' \
+  --set 'input.path="cloud_oh_with_mean_intensity.npz"' \
+  --set 'run.output="products/oh_nonlte_prescribed.npz"'
+```
+
+For the first command, omit `--print-config` to render with the configured illumination. The second command expects `oh_excitation_mean_intensity` in the replacement NPZ. Catalogs, illumination files, inputs and outputs use paths relative to the TOML file. The same fields and model settings apply to `run_forward` in Python.
+
+### Line and dust transfer at the same frequencies
+
+Set `dust_kappa_i_m2_kg` and optionally signed `dust_kappa_p_m2_kg` in `[zeeman]` or a named `[lines.<name>]` to include co-spatial thermal dust in that window. The gas uses its configured excitation and temperature. The dust uses the temperature and alignment from `[dust]` and the corresponding fields. Each cell adds the two propagation matrices and emissivities before advancing the same Stokes vector. This includes mutual absorption of the emergent line and thermal continuum, and preserves ordered dichroism and magneto-optical terms.
+
+The window opacities are in m²/kg on the same density basis as the standalone dust model. They are constant across the group's selected transitions and channels. Use distinct named groups when widely separated windows need distinct values. The line group's incident boundary illuminates the combined ray. The dust section's `background_temperature_k` applies to standalone dust bands. For a line-only set of output frequencies with coupled dust, provide dust temperature and alignment and omit `observation.dust_frequencies_hz` and `dust.kappa_i_m2_kg`.
+
+Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances absolute Stokes with the physical emissivity and incident boundary. It advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero with the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. This preserves the residual emergent intensity through an opaque cold layer in front of a bright background. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
+
+### Equilibrium temperatures and populations
+
+For dust at a steady radiative equilibrium, `solve_dust_equilibrium` takes an SI absorption spectrum, frequency quadrature weights in Hz and an incident spectrum in SI specific intensity. Opacity and density must use the same material mass basis. Supply a scalar or `(frequency,)` for isotropic open-boundary illumination, or `(frequency, angle)` for direction-dependent illumination. Optional deposited heat is specified in W/kg. The solver uses the Cartesian cell-centre paths to find $J_\nu$ and solves $4\pi\int\kappa_\nu[B_\nu(T_d)-J_\nu]d\nu$ equal to the prescribed deposited heat per unit mass. It returns cell temperatures, radiation and the local energy residual. Independently refine the spatial, angular and frequency quadratures. The heating calculation covers absorption and thermal emission.
+
+```python
+from jaxpolrt import cell_center_ray_paths, render_forward, solve_dust_equilibrium
+
+paths = cell_center_ray_paths(fields["density"].shape, cell_size_m, directions)
+equilibrium = solve_dust_equilibrium(
+    heating_frequency_hz, integration_weights_hz, absorption_m2_kg,
+    fields["density"], solid_angle_weights, paths, incident_spectrum,
+)
+images = render_forward(config, {**fields, "dust_temperature_k": equilibrium.temperature_k})
+```
+
+Prepare geometry and any named-line catalogs before tracing a repeated solve. A solve used in a forward calculation should satisfy `equilibrium.converged`. The implicit derivative holds the geometry fixed.
+
+For a stratified cloud, `solve_nonlocal_slab` solves multilevel populations on a plane-parallel depth grid. The solver exchanges line radiation between layers in both directions and uses complete redistribution within each line. Lines share the populations but have separate transfer windows. Supply downward collisional rates in s⁻¹, molecular number density in m⁻³, layer lengths, gas temperatures and the one-dimensional Doppler standard deviation in m/s. The model includes line radiation with blackbody boundaries and omits dust in the excitation step. The solved populations can also feed a separate forward camera with thermal dust at the same frequencies.
+
+The slab is ordered in increasing world z and emits its face-on spectrum toward +z. Its `velocity_m_s` is the Cartesian gas speed along +z. The ascending `channel_velocity_m_s` corresponds to increasing frequency via $\Delta\nu=\nu_0 v/c$. Take its negative to obtain the observer's receding-positive channel velocities. Supply positive direction cosines and half-range angular weights. Check `converged`, `relative_balance_error` and `minimum_profile_coverage` together, and check convergence when increasing the number of layers, angles or channels.
+
+For a single column, the output fractions can feed a named line group in `populations` mode. Use the same catalog levels and convert fractions to absolute level number densities. This example assumes arrays on a `(1, 1, ndepth)` grid.
+
+```python
+from jaxpolrt import prepare_line_catalogs, render_forward, solve_nonlocal_slab
+
+levels = solve_nonlocal_slab(
+    energies_k, statistical_weights, upper_levels, lower_levels, rest_frequency_hz, einstein_a_s,
+    collision_down_s, molecule_number_m3, layer_thickness_m, sigma_velocity_m_s, gas_temperature_k,
+    velocity_m_s=gas_velocity_z_m_s, channel_velocity_m_s=channel_velocity_toward_m_s,
+    mu=outward_direction_cosines, angle_weights=half_range_weights,
+)
+populations = (molecule_number_m3[:, None] * levels.fractions)[None, None, :, :]
+catalogs = prepare_line_catalogs(config)
+images = render_forward(config, {**fields, "co_populations_m3": populations}, line_catalogs=catalogs)
+```
+
+### Three-dimensional non-local molecular excitation
+
+Choose `mode = "nonlocal"` for scalar line cubes or `mode = "zeeman_nonlocal"` for a polarized camera using the same scalar excitation. The named group retains the first `levels` rows of its collision-enabled LAMDA file, or all rows if omitted. It solves with every retained radiative transition. `transitions` selects the camera output. A separate `[lines.<name>.nonlocal_excitation]` table specifies the velocity samples for the rate equations, the angular rule, ray batch size and solver tolerances. These samples integrate a moving local Gaussian profile in frequency-offset velocity units. `line_velocity_*` settings select receding-positive camera channels independently.
+
+`run_forward` and `jaxpolrt forward` prepare the non-local geometry automatically. For repeated JAX calls, prepare line catalogs and `prepare_nonlocal_geometry(config, fields)` outside JIT. Pass the prepared results as `line_catalogs=` and `nonlocal_geometry=` to `render_forward`. The material state and rate-equation derivatives are shared across camera views. When a separate oblique camera is configured, prepare that camera as usual.
+
+Alongside the world-grid population fractions, non-local runs save `line_<name>_excitation_mean_photon_occupation`, the retained transition order, a world-grid balance residual and two scalar profile-integral extrema. `line_<name>_excitation_iterations` and `line_<name>_excitation_converged` are scalar because radiation couples the cloud. Start with the tutorial to generate a small SI cloud, run the CLI, inspect the archive, compare the local closure and trace a physical abundance derivative. [Runnable tutorial](tutorials/nonlocal-3d.md) · [API, equations and limitations](nonlocal_cartesian.md)
+
+## Illumination sources
+
+Diffuse external illumination and discrete stars are two inputs to the radiation field. `solve_dust_equilibrium` accepts externally specified directional specific intensities as `(frequency, angle)`. Each angle index follows the photon propagation direction supplied to `cell_center_ray_paths`. The paths run backward from the voxel to the upstream face. The intensity at a given angle is the same at every boundary entry point. Use weights in steradians and resolve the angular width of an incident beam in the quadrature. At a single frequency, the Cartesian Rayleigh solver accepts the same directional intensities as an `(angle,)` array for `incident_intensity`.
+
+`prepare_point_source_paths` takes source positions in world XYZ metres. Pass `grid_origin_m` for the lower corner of a translated grid. A source can sit inside or outside the box. For each source and cell centre the module uses the full geometric distance $r$, and accumulates the optical depth only along the intervening path inside the grid. With spectral luminosity $L_\nu$ in W/Hz and extinction in m$^{-1}$, the direct flux from one star is
+
+$$
+F_\nu=\frac{L_\nu}{4\pi r^2}\,e^{-\tau_\nu},\qquad
+J_{\nu,\mathrm{direct}}=\frac{1}{4\pi}\sum_{s}F_{\nu,s}.
+$$
+
+The stellar emission is steady, isotropic and unpolarized. At a voxel the direct field arrives from each source along its own direction. Use one position per cluster member, with blackbody luminosities or spectra sampled from a user-specified table on the same frequency grid. The point approximation assumes the stellar photosphere is unresolved at the target. `point_source_flux` preserves the source axis for scattering. `point_source_mean_intensity` returns the direct angle average. Input extinction includes all loss from the direct beam. Use FP64 for radiometry and prepare the paths outside JIT. Luminosity and extinction are differentiable at fixed geometry. A point exactly at a voxel centre is singular and must be treated as a resolved source.
+
+```python
+import jax
+from jaxpolrt import (
+    blackbody_spectral_luminosity, cell_center_ray_paths, point_source_flux,
+    prepare_point_source_paths, rayleigh_point_source_moments, solve_rayleigh_cartesian,
+)
+
+jax.config.update("jax_enable_x64", True)
+geometry = prepare_point_source_paths(density.shape, cell_size_m, stellar_positions_m)
+luminosity = blackbody_spectral_luminosity(frequency_hz, stellar_temperature_k, stellar_radius_m)
+direct_flux = point_source_flux(luminosity, absorption_m_inv + scattering_m_inv, geometry)
+stellar_moments = rayleigh_point_source_moments(direct_flux, geometry.directions)
+paths = cell_center_ray_paths(density.shape, cell_size_m, propagation_directions)
+solution = solve_rayleigh_cartesian(
+    absorption_m_inv[band], scattering_m_inv[band], thermal_intensity[band],
+    propagation_directions, solid_angle_weights, paths,
+    incident_intensity=diffuse_intensity[band], direct_moments=stellar_moments[band],
+)
+```
+
+Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Dust properties stay explicit inputs. [Milestone table](milestones.md#forward-roadmap)
+
+### Illumination from TOML and model files
+
+Add `[illumination]` to a scene, or use it as the only continuum model. It uses the configured observation and outputs its own products alongside any named line or polarized thermal dust calculation. The frequencies and material opacities in this section define the illumination continuum. The default phase function is `"rayleigh"`. Use `"mueller"` for angle-only phase tables with scalar loss and `"aligned_dipole"` for tensor scattering and extinction. The optional thermal source uses `illumination_temperature_k`, then `dust_temperature_k`, then `temperature_k`, then `[illumination].temperature_k`. The configured temperature defaults to zero.
+
+```toml
+[input]
+format = "npz"
+path = "data/cloud.npz"
+cell_size_m = 1e14
+
+[illumination]
+frequencies_hz = [3.52697e11, 6.66205e11]
+optical_model = "models/dust_optics.npz"
+source_model = "models/stars.toml"
+boundary = "models/cloud_boundary.npz"
+temperature_k = 12.0
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+output = "products/illumination.npz"
+```
+
+An external source file contains named `[sources.<name>]` tables. The main TOML can also define `[illumination.sources.<name>]` inline. Inline keys override fields of the same named source. Model paths are relative to the file declaring them. For example, `spectra/member_2.npz` below is relative to `models/stars.toml`.
+
+```toml
+[sources.member_1]
+position_m = [1.2e14, 1.6e14, 2.1e14]
+temperature_k = 5700.0
+radius_m = 7e8
+
+[sources.member_2]
+position_m = [-8e14, 5e14, 9e14]
+spectrum = "spectra/member_2.npz"
+```
+
+Supply each source's spectrum through `temperature_k` and `radius_m`, an NPZ `spectrum`, or `spectral_luminosity_w_hz` sampled on the configured bands in order. Positions use world XYZ metres. Set `grid_origin_m` to identify the lower corner of a translated grid.
+
+| File | Required arrays |
+| --- | --- |
+| `optical_model` | `frequency_hz`, `kappa_abs_m2_kg`, `kappa_sca_m2_kg`, all one-dimensional. Opacities use the same mass basis as density. Instead of the file, set `kappa_abs_m2_kg` and `kappa_sca_m2_kg` as scalar or per-band values in TOML. |
+| Stellar `spectrum` | One-dimensional `frequency_hz` and `spectral_luminosity_w_hz`. |
+| `boundary` | One-dimensional `frequency_hz` and `specific_intensity` in W m$^{-2}$ Hz$^{-1}$ sr$^{-1}$, shaped `(frequency, 6, nu, nv)`. |
+
+File frequencies must strictly increase and cover every requested band. The reader interpolates linearly. The six boundary faces are ordered `-x,+x,-y,+y,-z,+z`. For each face, $u,v$ follow the two remaining world axes in XYZ order. Samples are nodes evenly spaced from 0 to 1 on each face, with bilinear interpolation and singleton axes held constant. For a directional beam, set `boundary_direction` to its unit photon propagation vector in world XYZ and `boundary_half_angle_deg` to the cone half-angle. The solver samples the beam only on ordinates inside the cone. The default six ordinates are the Cartesian axes and their opposites. For narrow beams or strongly anisotropic scattering, supply `directions` and `weights_sr` with weights summing to $4\pi$, and refine the quadrature to check angular convergence. The boundary field covers the cloud faces. Camera subrays that miss the box receive zero from this field.
+
+```sh
+jaxpolrt forward --config forward.toml \
+  --set illumination.sources.member_1.temperature_k=5900.0 \
+  --set 'run.output="products/illumination_5900k.npz"'
+```
+
+For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
+
+The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
+
+### Tabulated polarized scattering
+
+Set `phase_function = "mueller"` under `[illumination]` and keep `optical_model` pointed at the NPZ containing the opacities. Add these arrays to the same file.
+
+| Key | Shape and convention |
+| --- | --- |
+| `scattering_cosine` | `(n_mu,)`, with strictly increasing $μ = \hat{k}_{\rm in}\cdot\hat{k}_{\rm out}$ from `-1` to `+1` inclusive |
+| `mueller_matrix` | `(frequency, n_mu, 4, 4)`, dimensionless, Stokes order IQUV and +Q perpendicular to the scattering plane |
+
+The reader checks physical admissibility for random, mirror-symmetric ensembles and requires $\frac12\int_{-1}^{1} P_{11}(\mu)\,d\mu=1$ at each input frequency under linear angular interpolation. File values are used at their supplied normalization. For scene or Python arrays, use `illumination_scattering_cosine` and `illumination_mueller_matrix` together, with the leading table axis already sampled at the configured bands. Use [the tutorial](tutorials/tabulated-mueller.md) for the complete CLI and JAX examples.
+
+`illumination_angular_conservation_error` is a per-band maximum absolute defect in the outgoing intensity quadrature over incoming ordinates and the four incident Stokes components. Refine `directions` and `weights_sr` and compare the maps, especially for narrowly peaked tables. The scattering residual measures convergence of the discrete transport solve. The angular diagnostic measures the quadrature separately. Temperature, opacities and the phase table are user inputs. [Detailed table format, convention conversion and numerical limits](mueller_cartesian.md)
+
+### Oriented electric-dipole optical tables
+
+Use `phase_function = "aligned_dipole"` with an `optical_model` path under `[illumination]`. Its NPZ supplies `frequency_hz`, `absorption_tensor_m2_kg`, `scattering_jones_real_sqrt_m2_kg` and optional `scattering_jones_imag_sqrt_m2_kg` and `retardance_tensor_rad_m2_kg`. Alternatively, use those coefficient names prefixed with `illumination_` in the scene or Python arrays. Supply `illumination_grain_frame` with columns giving the orthonormal local axes in world XYZ, shared or per voxel. The identity frame is the default.
+
+The solver includes polarized thermal emission, direction-dependent extinction and retardance, and multiple scattering in one continuum calculation. The direct stellar product can carry Q, U and V. Its total continuum mean supplies `excitation_radiation = "illumination"` in the existing local molecular-excitation workflow. The phase mode expects an angular rule that integrates the second direction moments. The default six axes satisfy this condition, and custom product quadratures can check angular convergence. `illumination.ray_batch_size` controls the streamed volume ray blocks. Input shapes, units, tensor passivity and GPU-compatible traced APIs are described with a complete example. [Aligned-grain tutorial](tutorials/aligned-dipole.md) · [Optical and numerical reference](aligned_dipole.md)
+
+## Native array inputs
+
+### Continuous forward parameters
+
+Use a validated configuration to select the static physics, catalogs, shapes and camera geometry. `forward_parameters(config)` provides a PyTree of continuous physical and supported instrument defaults. Pass all or a subset of that mapping as `parameters=` to `render_forward` or `run_forward`. A field such as `dust_temperature_k` overrides the corresponding model temperature, including when that temperature is present in the parameter tree.
+
+A PyTree containing polarized dust opacity requires `magnetic_field`, including when the opacity starts at zero. This preserves the projected grain orientation for opacity derivatives. For CoreFinder files, supply `input.magnetic_field_unit_t` when the snapshot lacks magnetic units. For an unpolarized model, omit the polarized opacity leaf from the parameter subset.
+
+```python
+from jaxpolrt import forward_parameters, prepare_line_catalogs, render_forward
+
+parameters = forward_parameters(config)
+catalogs = prepare_line_catalogs(config)
+
+def predict(params, data):
+    return render_forward(config, data, line_catalogs=catalogs, parameters=params)
+
+image = jax.jit(predict)(parameters, fields)
+```
+
+The tree includes active opacities, abundances, alignment, thermal background temperatures, local escape lengths and collider fractions. Beam widths, position angle, distance, receiver edges and supported frequency/velocity grids are included when configured. Hold tree structure, leaf shapes, pixel geometry and beam support fixed during differentiation. For an oblique camera, prepare it outside JIT and supply it to `render_forward` too. Keep parameters within the physical domain and receiver edges ordered. The domain boundaries and changes in overlap topology can have one-sided or undefined derivatives. [Independent gradient and residual audit](scientific_review.md)
+
+File inputs and direct Python inputs use the same physical names once loaded. Native NPZ data use the array names below and SI units. CoreFinder conversion is applied at its file-loading boundary.
+
+| Key | Shape | Unit and meaning |
+| --- | --- | --- |
+| `density` | `(nx, ny, nz)` | kg m⁻³. Nonnegative mass density. |
+| `magnetic_field` | Broadcastable to `(nx, ny, nz, 3)` | T. Cartesian `(Bx, By, Bz)` in world coordinates. Required for Zeeman transfer and dust with polarized opacity. |
+| `velocity` | Broadcastable to `(nx, ny, nz, 3)` | m s⁻¹. Cartesian `(vx, vy, vz)` in world coordinates for line transfer. |
+| `cell_size_m` | Scalar or `(3,)` | m. Cell spacing in world XYZ order. Can be supplied by configuration. |
+| `temperature_k`, `dust_temperature_k`, `gas_temperature_k` | Scalar or broadcastable to density | K. The model-specific field takes precedence over the shared field, then the scalar model configuration provides the fallback. |
+| `dust_alignment` | Scalar or broadcastable to density | Optional grain alignment in $[0,1]$. |
+
+For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `<name>_populations_m3` with shape `(..., nlevel)` in `populations` or `zeeman_populations` mode, with leading dimensions broadcastable to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over the model's spectral axes. The rate balance uses the field selected by `excitation_radiation`. [Non-LTE configuration](#non-lte-polarized-spectra)
+
+Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
+
+```python
+import jax
+import jax.numpy as jnp
+from jaxpolrt import config_from_mapping, render_forward
+
+jax.config.update("jax_enable_x64", True)
+config = config_from_mapping({
+    "dust": {"temperature_k": 15.0, "kappa_i_m2_kg": 0.01, "kappa_p_m2_kg": 0.001},
+    "observation": {"los_axis": "+z", "dust_frequencies_hz": [3.526970094e11]},
+})
+fields = {
+    "density": jnp.full((2, 3, 4), 1e-16),
+    "magnetic_field": jnp.broadcast_to(jnp.array([1e-9, 0.0, 0.0]), (2, 3, 4, 3)),
+    "cell_size_m": jnp.asarray(1e14),
+}
+images = jax.jit(lambda data: render_forward(config, data))(fields)
+print(images["dust_iquv"].shape)
+```
+
+For a catalog-backed calculation, `run_forward(config, fields=fields)` or `run_forward(config)` prepares the catalogs automatically. In repeated JIT evaluations, prepare them once outside the traced function.
+
+```python
+from jaxpolrt import load_config, prepare_line_catalogs, render_forward
+
+config = load_config("examples/multiline_forward.toml")
+catalogs = prepare_line_catalogs(config)
+predict = jax.jit(lambda data: render_forward(config, data, line_catalogs=catalogs))
+```
+
+## Observer convention
+
+The line-of-sight direction $\hat{\mathbf n}$ points from the observer into the cloud. Think of Earth at depth zero, with the near surface followed by the far surface at increasing depth. The parallel-ray calculation only needs that direction. The CoreFinder grid retains its local spatial origin, and photons travel from the far side to the observer in the direction $-\hat{\mathbf n}$.
+
+The projections $v_\mathrm{los}=\mathbf v\cdot\hat{\mathbf n}$ and $B_\mathrm{los}=\mathbf B\cdot\hat{\mathbf n}$ are **positive away from the observer** and negative toward the observer. With `observation.los_axis="+z"` as in the CoreFinder example, $v_\mathrm{los}=v_z$ and $B_\mathrm{los}=B_z$ in simulation coordinates. The radio convention is $\nu=\nu_0(1-v_\mathrm{los}/c)$, so a positive velocity is redshifted. The magnetic polarity follows the projected-field convention of Crutcher et al. (2010, §1). The configured Zeeman coefficient $C_Z$ also depends on the adopted Stokes V convention, with $V \simeq C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu$ in the optically thin, weak-splitting limit. [Crutcher et al. (2010)](https://doi.org/10.1088/0004-637X/725/1/466)
+
+The renderer uses a right-handed photon basis whose camera z axis points toward the observer. For `los_axis="+z"`, the camera axes in simulation coordinates are $(-x,+y,-z)$. Positive Q is along the first sky axis and positive U is at +45° toward the second. The output records the full basis as `camera_axes_in_world`.
+
+The legacy `observation.view` key identifies the side of the grid where the observer sits. For example, legacy `view="-z"` is equivalent to `los_axis="+z"`. Supply `los_axis` for new configurations. Omitting both keys selects the legacy `+z` observer side.
+
+### Oblique orthographic camera
+
+Use an oblique table in place of the axis selector. The `los_direction` vector points away from the observer. Optional `sky_up` is projected into the image plane and becomes camera +y. Camera +z points toward the observer and +x completes the right-handed basis. The default sky up reproduces the corresponding legacy basis for an exactly axis-aligned direction. Use `pixel_size_m` and `image_shape` to specify pixel spacing and the number of pixels on each camera axis. With neither set, square pixels at the smallest input grid spacing cover the projected box.
+
+```toml
+[observation.oblique]
+los_direction = [1, 1, 1]
+subpixels = 2
+ray_batch_size = 64
+column_density = true
+```
+
+Each pixel uses `subpixels` squared equal-area midpoint rays. Static Cartesian traversal gives the exact cell lengths for each ray. The radiative solver uses those lengths in far-to-near order, then averages the emergent IQUV across the pixel. Missed rays contribute the incident boundary. Increase `subpixels` to check pixel-area convergence, especially at sharp cloud edges, and adjust `ray_batch_size` to control working memory. A comparison to an endpoint-ray projection should match the sample positions, pixel spacing and field of view before comparing pixels.
+
+With `column_density = true`, the column map is the exact finite-pixel integral of the piecewise-constant grid,
+
+$$
+\Sigma_p = \frac{1}{A_p} \sum_i \rho_i\,\operatorname{Vol}(V_i \cap P_p).
+$$
+
+Here $V_i$ is a voxel and $P_p$ is the prism defined by the pixel footprint. The sum of $A_p\Sigma_p$ equals the mass covered by the aperture and recovers the full cloud mass in an enclosing image. This operator also supports other scalar volumetric weights through `project_column`. Finite-depth Stokes uses the ordered subray calculation above.
+
+Build and reuse the camera outside JIT when differentiating material fields. Rebuild it when the view, grid shape or spacing changes. The same setup is automatic from `run_forward` and the CLI.
+
+```python
+from jaxpolrt import prepare_forward_camera, prepare_line_catalogs, render_forward
+
+camera = prepare_forward_camera(config, fields)
+catalogs = prepare_line_catalogs(config)
+predict = jax.jit(lambda data: render_forward(config, data, camera=camera, line_catalogs=catalogs))
+```
+
+To adapt an existing axis TOML using the CLI, use `--set observation.los_axis=false` together with `--set 'observation.oblique={los_direction=[1,1,1], subpixels=2}'`.
+
+## Read the outputs
+
+The Python result is a mapping of JAX arrays. CLI NPZ files store the same arrays with an additional scalar `metadata_json` string. The metadata records `jaxpolrt_version` when package metadata is available and `jaxpolrt_source_sha256` for the Python sources. The source digest uses the package-relative `.py` paths and their file hashes, so identical sources have the same digest in a checkout and in an installed wheel. Source edits change the digest even when the version stays the same. Enabled products have these keys.
+
+| Output | Shape | Meaning |
+| --- | --- | --- |
+| `dust_iquv`, `zeeman_iquv` | `(nfreq, nx_camera, ny_camera, 4)` | Absolute emergent specific intensity in W m⁻² Hz⁻¹ sr⁻¹, ordered I, Q, U, V. |
+| `dust_contrast_iquv`, `zeeman_contrast_iquv` | `(nfreq, nx_camera, ny_camera, 4)` | Direct Stokes contrast relative to the incident boundary in the same units. |
+| `dust_frequency_hz`, `line_frequency_hz` | `(nfreq,)` | Frequencies in Hz for the corresponding product. |
+| `line_frequency_offset_hz` | `(nfreq,)` | Native channel offsets in Hz from `zeeman.rest_frequency_hz`. Use for spectral derivatives and channel averaging with edges referenced to the same frequency. |
+| `dust_boundary_iquv`, `zeeman_boundary_iquv` | `(nfreq, 4)` | Incident Stokes intensity in the same units. Subtract `boundary[:, None, None, :]` from the corresponding cube for contrast. |
+| `line_velocity_receding_m_s` | `(nfreq,)` | Radio velocity in m s⁻¹. Increasing velocity means decreasing frequency. |
+| `pixel_size_m` | `(2,)` | Pixel spacing in sky-axis order and metres. |
+| `pixel_x_edges_m`, `pixel_y_edges_m` | `(nx_camera + 1,)`, `(ny_camera + 1,)` | Oblique camera pixel boundaries relative to the centre of the projected grid. |
+| `column_density_kg_m2` | `(nx_camera, ny_camera)` | Exact pixel-averaged mass column when requested for an oblique camera. |
+
+```python
+import json
+import numpy as np
+
+with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
+    metadata = json.loads(product["metadata_json"].item())
+    velocity = product["line_velocity_receding_m_s"]
+    frequency_offset = product["line_frequency_offset_hz"]
+    stokes = product["zeeman_iquv"]
+    contrast = stokes - product["zeeman_boundary_iquv"][:, None, None, :]
+    print(metadata["los_axis"], metadata["observer_side"], contrast.shape)
+```
+
+The metadata records the schema version, array axes and units, the resolved configuration, and a checksum for the file input. For axis-aligned cameras, `los_axis` points into the cloud and `observer_side` points toward the observer. For an oblique camera, `los_direction` is a normalized world vector and the rows of `camera_axes_in_world` give the numeric photon basis. `positive_los` records the sign convention shared by velocity and $B_\mathrm{los}$.
+
+Named groups write `line_<name>_iquv`, `line_<name>_boundary_iquv`, `line_<name>_frequency_hz`, `line_<name>_frequency_offset_hz`, `line_<name>_velocity_receding_m_s` and `line_<name>_rest_frequency_hz`. Direct contrast appears as `line_<name>_contrast_iquv`. Independent windows add a leading transition axis to the cube, contrast, boundary and both frequency grids. An overlapping group has a single channel axis in these arrays. Local escape results include the world-grid `line_<name>_population_fraction`, `line_<name>_excitation_converged`, `line_<name>_excitation_iterations` and `line_<name>_excitation_relative_balance_error`. Converged vacuum cells report zero fractions, iterations and balance error. Check the convergence mask before interpreting that model's spectra.
+
+When there are several views, a key such as `view_pz__line_oh_iquv` denotes the `+z` depth direction and `view_mx__line_oh_iquv` denotes `-x`. A single view uses unprefixed keys. World-grid excitation is shared by the views and always has unprefixed keys. The `views` and `catalogs` metadata record the camera bases, model file paths and catalog checksums. Enabled observation products use `_beam_iquv` and `_receiver_iquv` suffixes. The receiver velocity edges are recorded as `receiver_velocity_edges_receding_m_s` with the same view prefix as the corresponding cube.
+
+## CoreFinder validation
+
+The full fixture yields dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with shape `(49, 135, 189, 4)`. Independent transfer on 16 sampled rays through all 90 depth cells gives maximum differences of $4.20\times10^{-13}$ in dust and $7.02\times10^{-14}$ in OH, normalized by the peak of each nonzero Stokes component. A separate two-layer analytic test uses both opposite views to check propagation order, the velocity sign and the signed circular components.
+
+## Dust polarization and Zeeman maps
+
+Use finer sampling for the derivative fit than for an overview spectrum. The following reproduces the 385-channel maps for the full stored cuboid at the native 0.005 pc pixel scale. The example uses the calibrated CoreFinder TOML and its input path above. The map script reads the source path from the forward metadata. If the archive was generated from a different checkout, add `--core examples/data/core_snap042id001.pickle` to use the downloaded copy in this checkout.
+
+```sh
+python -m pip install -e '.[prototype]'
+jaxpolrt forward --config examples/corefinder_forward.toml \
+  --set 'observation.line_channels=385' \
+  --set 'run.output="../build/corefinder/products_fine.npz"'
+python examples/corefinder_maps.py build/corefinder/products_fine.npz --output-dir build/corefinder/maps
+```
+
+The dust maps use continuum contrast relative to the unpolarized incident background. The linear polarization fraction is $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$ wherever this denominator is positive. The sticks show electric vectors at angle $\tfrac12\operatorname{atan2}(U,Q)$ in the camera sky basis. They have a $180^\circ$ ambiguity. The sky plane is $(-x,+y)$ for this view. [Dust polarization figure](corefinder_dust_polarization.png)
+
+The OH map fits $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$ using the background-subtracted line, with $a$ a fitted nuisance coefficient. The fit uses `line_frequency_offset_hz` in decreasing order as receding velocity increases. A constant frequency shift leaves $\mathrm{d}I/\mathrm{d}\nu$ unchanged. The comparison map shows the simulated field weighted by mass along the same rays. The plots include both fields, their signed difference and the relative residual in Stokes V. This noiseless calculation has a median absolute difference of 0.64 μG between the two fields and a median relative V residual of 10.3%. The fit is an effective one-field summary of each finite-depth spectrum. Over the same field of view, keeping 193 of the 385 channels changes the median fitted field by 0.12 μG in absolute value, and keeping 49 changes it by 2.33 μG. [Zeeman figure](corefinder_zeeman.png) · [Map statistics](corefinder_maps_report.json)
+
+### Unit conversion and precision
+
+The snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc}^{-3}$ and length and time in pc and Myr. CoreFinder's velocity convention for this snapshot is pc/Myr. JAXPolRT converts these astronomical units to SI at load time and uses the supplied magnetic normalization. Independently integrating the dust transfer in g–cm–s CGS along 16 sampled rays gave a maximum agreement error of $2.35\times10^{-13}$ of peak after conversion of the emergent intensity to SI.
+
+The line renderer computes the detuning directly from the receding-positive velocities, $\Delta\nu=(\nu_0/c)(v_\mathrm{los}-v_\mathrm{channel})$. It applies the Zeeman shifts and divides by the Doppler width in this relative coordinate. The absolute frequency is still used for Planck evaluation and recorded in the output. If supplying an external frequency grid, construct accurate offsets from its native velocity or convert its full-precision coordinates before casting.
+
+Near OH 1667 MHz, adjacent FP32 absolute frequencies are 128 Hz apart, while 14.4 μG gives a one-sided Zeeman shift of about 14.1 Hz. On the same 49-channel CoreFinder grid, the former absolute-frequency FP32 run differed from FP64 by 19.4% of peak Stokes V. With native offsets the FP32 difference is $3.58\times10^{-6}$ of the FP64 peak, while the two FP64 implementations agree within $2.75\times10^{-10}$ of peak V. The precision audit uses the 49-channel grid to hold sampling fixed. The example and default still use FP64. The 385-channel run with 69.5 Hz spacing yields valid fits for all 25,515 sightlines, with a median absolute change in fitted $B_\mathrm{los}$ of $6.02\times10^{-11}$ μG between the two FP64 implementations.

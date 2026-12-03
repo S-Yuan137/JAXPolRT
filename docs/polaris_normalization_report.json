@@ -1,0 +1,147 @@
+{
+  "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "jax_version": "0.12.1",
+  "dipole_solid_angle_averages": [
+    0.9999999999999991,
+    1.0000000000000004,
+    1.0000000000000004
+  ],
+  "cases": [
+    {
+      "length_m": 100000000000000.0,
+      "oh_column_m2": 3000000106112566.0,
+      "polarized_cases": [
+        {
+          "field_xyz_t": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "lines": [
+            {
+              "rest_frequency_hz": 1665402000.0,
+              "peak_tau_polaris_scalar": 0.0002977413824003985,
+              "peak_tau_polaris_zeeman": 0.0005954827648006532,
+              "peak_tau_jax_polrt": 0.0002974843469024164,
+              "integrated_polaris_scalar_to_einstein": 0.999999999999266,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 0.9991367801091946,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.0000000000014697,
+              "integrated_polaris_zeeman_to_scalar": 1.9999999999999665,
+              "line_center_contrast_zeeman_to_scalar": 1.9997023029395384,
+              "line_center_contrast_ratio_from_tau": 1.9997023029381662
+            },
+            {
+              "rest_frequency_hz": 1667359000.0,
+              "peak_tau_polaris_scalar": 0.0005358272294525493,
+              "peak_tau_polaris_zeeman": 0.0010716544589048564,
+              "peak_tau_jax_polrt": 0.000535991247044024,
+              "integrated_polaris_scalar_to_einstein": 1.000000000054468,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 1.0003061663003954,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.000000000056694,
+              "integrated_polaris_zeeman_to_scalar": 1.9999999999999984,
+              "line_center_contrast_zeeman_to_scalar": 1.9994643162977543,
+              "line_center_contrast_ratio_from_tau": 1.9994643163003205
+            }
+          ]
+        },
+        {
+          "field_xyz_t": [
+            3e-08,
+            2e-08,
+            2e-08
+          ],
+          "lines": [
+            {
+              "rest_frequency_hz": 1665402000.0,
+              "peak_tau_polaris_scalar": 0.0002977413824003985,
+              "peak_tau_polaris_zeeman": 0.00040104078641433813,
+              "peak_tau_jax_polrt": 0.00020034729664556987,
+              "integrated_polaris_scalar_to_einstein": 0.999999999999266,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 0.9991367801134603,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.000000000005739,
+              "integrated_polaris_zeeman_to_scalar": 2.000000000008505
+            },
+            {
+              "rest_frequency_hz": 1667359000.0,
+              "peak_tau_polaris_scalar": 0.0005358272294525493,
+              "peak_tau_polaris_zeeman": 0.0009149577247299558,
+              "peak_tau_jax_polrt": 0.000457618907422301,
+              "integrated_polaris_scalar_to_einstein": 1.000000000054468,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 1.0003061662909727,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.0000000000472742,
+              "integrated_polaris_zeeman_to_scalar": 1.9999999999811586
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "length_m": 1e+18,
+      "oh_column_m2": 3.0000001061125657e+19,
+      "polarized_cases": [
+        {
+          "field_xyz_t": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "lines": [
+            {
+              "rest_frequency_hz": 1665402000.0,
+              "peak_tau_polaris_scalar": 2.977413824003985,
+              "peak_tau_polaris_zeeman": 5.954827648006534,
+              "peak_tau_jax_polrt": 2.974843469024164,
+              "integrated_polaris_scalar_to_einstein": 0.9999999999992664,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 0.9991367801091946,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.0000000000014695,
+              "integrated_polaris_zeeman_to_scalar": 1.9999999999999658,
+              "line_center_contrast_zeeman_to_scalar": 1.0509243594983588,
+              "line_center_contrast_ratio_from_tau": 1.0509243630781475
+            },
+            {
+              "rest_frequency_hz": 1667359000.0,
+              "peak_tau_polaris_scalar": 5.358272294525493,
+              "peak_tau_polaris_zeeman": 10.716544589048567,
+              "peak_tau_jax_polrt": 5.35991247044024,
+              "integrated_polaris_scalar_to_einstein": 1.0000000000544682,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 1.0003061663003954,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.000000000056694,
+              "integrated_polaris_zeeman_to_scalar": 1.999999999999998,
+              "line_center_contrast_zeeman_to_scalar": 1.00470884612712,
+              "line_center_contrast_ratio_from_tau": 1.0047090349088657
+            }
+          ]
+        },
+        {
+          "field_xyz_t": [
+            3e-08,
+            2e-08,
+            2e-08
+          ],
+          "lines": [
+            {
+              "rest_frequency_hz": 1665402000.0,
+              "peak_tau_polaris_scalar": 2.977413824003985,
+              "peak_tau_polaris_zeeman": 4.010407864143381,
+              "peak_tau_jax_polrt": 2.0034729664556985,
+              "integrated_polaris_scalar_to_einstein": 0.9999999999992664,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 0.9991367801134603,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.000000000005739,
+              "integrated_polaris_zeeman_to_scalar": 2.0000000000085048
+            },
+            {
+              "rest_frequency_hz": 1667359000.0,
+              "peak_tau_polaris_scalar": 5.358272294525493,
+              "peak_tau_polaris_zeeman": 9.149577247299556,
+              "peak_tau_jax_polrt": 4.57618907422301,
+              "integrated_polaris_scalar_to_einstein": 1.0000000000544682,
+              "integrated_jax_polrt_to_einstein_catalog_gap": 1.0003061662909727,
+              "integrated_jax_polrt_to_einstein_spectroscopic_gap": 1.0000000000472742,
+              "integrated_polaris_zeeman_to_scalar": 1.9999999999811582
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

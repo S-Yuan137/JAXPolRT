@@ -1,0 +1,21 @@
+# Generate the NPZ inputs with `python examples/mueller_scattering_scene.py`.
+[input]
+format = "npz"
+path = "../build/mueller_scattering/cloud.npz"
+
+[illumination]
+frequencies_hz = [2.30e11, 3.45e11]
+phase_function = "mueller"
+optical_model = "../build/mueller_scattering/optical_model.npz"
+
+[illumination.sources.compact]
+position_m = [9.1e12, 1.7e13, 4.55e13]
+spectrum = "../build/mueller_scattering/compact_source.npz"
+
+[observation]
+los_axis = "+z"
+output_contrast = true
+
+[run]
+precision = "float64"
+output = "../build/mueller_scattering/products.npz"

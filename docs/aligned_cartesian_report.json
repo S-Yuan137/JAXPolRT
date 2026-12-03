@@ -1,0 +1,92 @@
+{
+  "jax_version": "0.12.1",
+  "backend": "cpu",
+  "dtype": "float64",
+  "grid_shape": [
+    2,
+    2,
+    2
+  ],
+  "angular_ordinates": 8,
+  "finite_depth": {
+    "converged": true,
+    "relative_residual": 1.4730080097593313e-11,
+    "angular_conservation_error": 5.551115123125783e-17,
+    "peak_unpolarized_camera_optical_depth": 1.4957748843230274,
+    "voxel_density_reference_is_one_sided_at_vacuum": true,
+    "direct_mean_error_relative_to_peak": 2.8712854579084317e-16,
+    "mean_coherency_error_relative_to_peak": 2.1747057499508442e-11,
+    "camera_peak_abs_iquv": [
+      0.9979870587651982,
+      0.23835707255932068,
+      0.18905125278493864,
+      0.07390292769103372
+    ],
+    "camera_errors_relative_to_component_peaks": [
+      5.3217973705723085e-12,
+      1.6468401775823195e-11,
+      8.18273872375164e-12,
+      1.31401858111994e-11
+    ],
+    "contrast_errors_relative_to_component_peaks": [
+      9.1886458203654e-12,
+      2.238511247536737e-11,
+      1.582368717332155e-11,
+      1.3140936947222906e-11
+    ],
+    "camera_jvp_errors_relative_to_component_peaks": [
+      3.081121377200231e-11,
+      5.5328219761191695e-11,
+      1.6717495133926024e-11,
+      3.196221623312196e-11
+    ],
+    "camera_projected_vjp_relative_errors": {
+      "voxel_density": 2.7982165724122822e-11,
+      "absorption": 3.5327252219835988e-12,
+      "scattering_amplitude": 4.136652704777863e-12,
+      "retardance": 1.6582822170693747e-12,
+      "grain_rotation": 1.0335334934246237e-12,
+      "thermal": 1.1990235056993407e-11,
+      "luminosity": 2.3382298148682186e-11
+    }
+  },
+  "conservative_limit": {
+    "converged": true,
+    "angular_conservation_error": 2.220446049250313e-16,
+    "absolute_moment_error": 1.6325218954449383e-11,
+    "absolute_camera_error": 1.0352649293388083e-11
+  },
+  "dichroic_slab": {
+    "absolute_error": 5.551115123125783e-16,
+    "expected_iquv": [
+      0.42920876125505963,
+      0.21482765982808166,
+      0.16854574585975005,
+      -0.331151881866121
+    ]
+  },
+  "forced_unconverged_transport": {
+    "converged": false,
+    "relative_residual": 0.9999999999999999,
+    "invalid_camera": true,
+    "invalid_jvp": true,
+    "invalid_vjp": true
+  },
+  "resources": {
+    "lowering_seconds": 5.711834265006473,
+    "compile_seconds": 6.49408329900325,
+    "first_execution_seconds": 0.0744973740002024,
+    "warm_median_seconds": 0.03970937000121921,
+    "compiler_estimated_temporary_bytes": 75440,
+    "linux_process_peak_rss_bytes": 922177536,
+    "rss_scope": "process high-water mark including independent references, compilation and JAX derivatives"
+  },
+  "checks": {
+    "finite_depth_and_nonzero_polarization": true,
+    "full_angle_reference": true,
+    "camera_jvp_vjp": true,
+    "conservative_equilibrium": true,
+    "closed_form_dichroic_slab": true,
+    "unconverged_solve_invalidates_camera_and_derivatives": true
+  }
+}

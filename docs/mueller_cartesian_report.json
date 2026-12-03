@@ -1,0 +1,90 @@
+{
+  "jax_version": "0.12.1",
+  "backend": "cpu",
+  "dtype": "float64",
+  "grid_shape": [
+    2,
+    2,
+    2
+  ],
+  "angles": 8,
+  "finite_depth": {
+    "converged": true,
+    "relative_residual": 1.248250331158739e-11,
+    "peak_camera_optical_depth": 2.273036301073962,
+    "angular_conservation_error": 0.0034602076124565784,
+    "angular_conservation_reference_error": 5.551115123125783e-16,
+    "camera_peak_iquv": [
+      1.0874422439237252,
+      0.07419902324030318,
+      0.06527214761564912,
+      0.005572235228618013
+    ],
+    "radiation_relative_errors_iquv": [
+      1.0475887267392765e-11,
+      7.275762608834602e-11,
+      1.7582935220495518e-10,
+      5.244712228351407e-10
+    ],
+    "camera_relative_errors_iquv": [
+      2.589841218978515e-12,
+      7.608400937811235e-11,
+      2.7239976476134505e-11,
+      1.7104322305988433e-10
+    ],
+    "contrast_relative_errors_iquv": [
+      3.7679202232273876e-12,
+      1.5341064204923093e-10,
+      1.8119303061731396e-11,
+      1.7104322305988433e-10
+    ],
+    "radiation_jvp_relative_errors_iquv": [
+      4.8332943349833425e-12,
+      5.952640511553791e-11,
+      6.447547350189846e-11,
+      1.7650082428612603e-10
+    ],
+    "camera_jvp_relative_errors_iquv": [
+      2.4662121806787297e-12,
+      2.1797741361492845e-10,
+      1.166661951244589e-11,
+      4.944582235112502e-10
+    ],
+    "camera_projected_vjp_relative_errors": {
+      "voxel_absorption": 2.657471006261283e-12,
+      "scattering_scale": 2.4760323027330577e-11,
+      "thermal_intensity_scale": 2.1633693606825725e-10,
+      "stellar_luminosity_scale": 4.578520724627515e-12,
+      "phase_mixture": 1.4642523088021605e-10
+    }
+  },
+  "rayleigh": {
+    "legacy_and_tabulated_converged": true,
+    "matched_rayleigh_stokes_relative_errors": [
+      5.549953177460718e-12,
+      2.3369762682305437e-10,
+      6.110428200170356e-11
+    ],
+    "matched_rayleigh_circular_peak": 0.0,
+    "conservative_equilibrium_converged": true,
+    "conservative_equilibrium_absolute_error": 2.9022964142548234e-11,
+    "conservative_angular_conservation_error": 1.1102230246251565e-16
+  },
+  "resources": {
+    "tracing_and_lowering_seconds": 0.9317976950005686,
+    "compilation_seconds": 2.150515182998788,
+    "first_execution_seconds": 0.004892041000857716,
+    "warm_execution_median_seconds": 0.000730226998712169,
+    "measured_path_array_bytes": 3216,
+    "compiler_estimated_forward_temporary_bytes": 149928,
+    "linux_process_peak_rss_bytes": 619999232,
+    "rss_scope": "process high-water mark including references, compiler and forward/derivative checks"
+  },
+  "checks": {
+    "finite_depth_converges_and_generates_circular_polarization": true,
+    "independent_radiation_and_camera_agree": true,
+    "implicit_derivatives_agree": true,
+    "recovers_legacy_rayleigh": true,
+    "conservative_quadrature_and_equilibrium": true
+  }
+}

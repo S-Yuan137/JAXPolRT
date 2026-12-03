@@ -1,0 +1,142 @@
+{
+  "loc_revision": "4fec8e76f0545ad14ec7760c4c1494e27e20d948",
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "comparison_geometry": "central +z rays through a finite Cartesian LOC cloud versus an infinite plane slab",
+  "cases": [
+    {
+      "transverse_extent_in_slab_depths": 1.8888888888888888,
+      "grid_shape_xyz": [
+        17,
+        17,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 25,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.808e-05,
+        "maximum_population_update": 0.0002419,
+        "meets_loc_average_update_stop": true
+      },
+      "central_populations_max_absolute_fraction_difference": 0.00949187469927082,
+      "central_population_conservation_relative_error": 1.0137238048990582e-07,
+      "central_spectra_peak_relative_difference": [
+        0.020749807136917056,
+        0.025948765938261724
+      ],
+      "central_spectra_difference_with_same_populations": [
+        0.013894114360414034,
+        0.01587432638548037
+      ],
+      "central_optical_depth_peak": [
+        6.085252285003662,
+        11.399014472961426
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.6664057819652762,
+        2.8379031265836536
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.015219685235899783,
+        0.02535783233050881
+      ]
+    },
+    {
+      "transverse_extent_in_slab_depths": 3.6666666666666665,
+      "grid_shape_xyz": [
+        33,
+        33,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 27,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.318e-05,
+        "maximum_population_update": 0.0003084,
+        "meets_loc_average_update_stop": true
+      },
+      "central_populations_max_absolute_fraction_difference": 0.0027444758621701926,
+      "central_population_conservation_relative_error": 1.495130933504285e-07,
+      "central_spectra_peak_relative_difference": [
+        0.014523204737041606,
+        0.017506154016752984
+      ],
+      "central_spectra_difference_with_same_populations": [
+        0.013853719193753968,
+        0.015778823382657643
+      ],
+      "central_optical_depth_peak": [
+        6.046607494354248,
+        11.349616050720215
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.7018110720015462,
+        2.8839085970159393
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.005709981526142105,
+        0.009557831616335166
+      ]
+    },
+    {
+      "transverse_extent_in_slab_depths": 3.6666666666666665,
+      "grid_shape_xyz": [
+        33,
+        33,
+        9
+      ],
+      "healpix_nside": 4,
+      "line_channels": 241,
+      "loc_population_iteration": {
+        "iteration": 27,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.588e-05,
+        "maximum_population_update": 0.0002175,
+        "meets_loc_average_update_stop": true
+      },
+      "central_populations_max_absolute_fraction_difference": 0.001981031130683153,
+      "central_population_conservation_relative_error": 1.4161038142113114e-07,
+      "central_spectra_peak_relative_difference": [
+        0.010652156250343709,
+        0.010683199898394155
+      ],
+      "central_spectra_difference_with_same_populations": [
+        0.010963473022788509,
+        0.01238330333626833
+      ],
+      "central_optical_depth_peak": [
+        6.022129535675049,
+        11.300973892211914
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.7211525333262134,
+        2.902866351655333
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313885934,
+        2.9117385033408203
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.0026760643982945975,
+        0.0037386632730939118
+      ]
+    }
+  ],
+  "checks": {
+    "all_cases_meet_loc_average_population_update_stop": true
+  }
+}

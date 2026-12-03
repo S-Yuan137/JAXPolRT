@@ -1,0 +1,142 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "dtype": "float64",
+  "radmc_revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+  "photons_per_seed": 1500000,
+  "seeds": [
+    743,
+    3473,
+    6719
+  ],
+  "fixture": {
+    "grid_shape": [
+      5,
+      6,
+      7
+    ],
+    "cell_size_m": 110000000000000.0,
+    "frequency_count": 72,
+    "deterministic_angles": 72,
+    "coarse_angles": 32,
+    "map_wavelengths_micron": [
+      163.3035464451991,
+      335.7582890716923,
+      826.6385444493242
+    ],
+    "peak_axial_tau_at_warm_spectrum_peak": 1.4460652718585327
+  },
+  "convergence": {
+    "iterations": 12,
+    "relative_cell_energy_error_max": 4.3094030777152615e-09,
+    "jax_temperature_k_range": [
+      26.448681158792606,
+      28.495740525703187
+    ],
+    "radmc_seed_mean_temperature_k_range": [
+      26.550328802758603,
+      28.49410534078667
+    ],
+    "temperature_max_difference_k": 0.12662425376768383,
+    "temperature_rms_error_k": 0.05286574335316226,
+    "radmc_temperature_mc_standard_error_k_rms": 0.027385258763417672,
+    "temperature_angle_refinement_max_difference_k": 0.04588738162548722,
+    "temperature_relative_error_same_geometry_explicit_lambda": 1.224810363037144e-09,
+    "relative_directional_derivative_error_explicit_lambda_fd": 6.058945669565097e-09
+  },
+  "observables": {
+    "contrast_peak_normalized_image_error": [
+      0.012315301669553518,
+      0.006441154393604773,
+      0.0046233778429341415
+    ],
+    "radmc_mc_image_standard_error_rms_over_peak": [
+      0.0015224955519085649,
+      0.0007453283452428037,
+      0.0005230298438034587
+    ],
+    "radmc_image_error_when_using_radmc_temperatures": 0.0003658706718038892,
+    "radmc_image_error_with_matching_planck_constants": 1.351879614284865e-05,
+    "radmc_image_error_with_matching_planck_and_opacity_lookup": 1.613604555380708e-13,
+    "radmc_camera_opacity_relative_shift": [
+      1.2771565257807538e-05,
+      1.3561326641209348e-05,
+      1.3851443586121448e-05
+    ],
+    "camera_max_error_over_contrast_peak_per_band": {
+      "unmatched_vendor_conventions": [
+        0.0003658706718038892,
+        0.0002145812596647563,
+        0.0001713807641852246
+      ],
+      "matching_planck_only": [
+        9.146189614856294e-06,
+        1.218715945156537e-05,
+        1.351879614284865e-05
+      ],
+      "matching_planck_and_opacity_lookup": [
+        3.719860645201214e-14,
+        1.1529329029993257e-14,
+        1.613604555380708e-13
+      ],
+      "exact_si_camera_integral": [
+        5.858048260159392e-16,
+        6.651535978842264e-16,
+        2.433142710381372e-15
+      ],
+      "vendor_camera_integral": [
+        3.719860645201214e-14,
+        1.1751046895954666e-14,
+        1.621713120985636e-13
+      ],
+      "predicted_signed_raw_residual": [
+        3.719860645201214e-14,
+        1.1972764761916075e-14,
+        1.6379302521954924e-13
+      ]
+    },
+    "camera_crosscheck_at_1e-5": {
+      "unmatched_vendor_conventions": false,
+      "matching_planck_only": false,
+      "matching_planck_and_opacity_lookup": true,
+      "exact_si_camera_integral": true,
+      "vendor_camera_integral": true,
+      "predicted_signed_raw_residual": true
+    },
+    "unexplained_fraction_of_predicted_camera_residual_per_band": [
+      1.0167146295687942e-10,
+      5.579961814372038e-11,
+      9.557901651020589e-10
+    ],
+    "surface_energy_budget": {
+      "jax_72_directions": {
+        "absorbed_external_w": 1.8968248816073055e+28,
+        "escaping_thermal_w": 1.8717208863320576e+28,
+        "fractional_net_energy": -0.013234745873839252,
+        "coarse_fractional_net_energy": -0.014401335803347633
+      },
+      "radmc3d_seed_mean": {
+        "absorbed_external_w": 1.8968248816073055e+28,
+        "escaping_thermal_w": 1.8875491217371695e+28,
+        "fractional_net_energy": -0.004890150883235986,
+        "coarse_fractional_net_energy": -0.006060191443570219
+      }
+    },
+    "jax_temperature_seconds_first_call": 2.827162980999958,
+    "radmc_three_runs_seconds": 3.53573081899998
+  },
+  "checks": {
+    "nontrivial_external_shielding": true,
+    "converged_energy_equilibrium": true,
+    "explicit_lambda_agreement": true,
+    "radmc_temperature_agreement": true,
+    "radmc_equilibrium_continuum_contrast_agreement": true,
+    "physical_camera_closed_form_agreement": true,
+    "source_derived_vendor_camera_agreement": true,
+    "source_derived_camera_residual_agreement": true,
+    "surface_energy_balance": true
+  },
+  "historical_checks": {
+    "radmc_continuum_contrast_agreement": false
+  }
+}

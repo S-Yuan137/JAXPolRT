@@ -1,0 +1,394 @@
+{
+  "loc_revision": "4fec8e76f0545ad14ec7760c4c1494e27e20d948",
+  "loc_source_sha256": "5caa902c188374c19ef9032965bf35ea002729b742e94384f2e9a7babda82b05",
+  "loc_camera_kernel_sha256": "b28a68c063b33fd47a0a8377132381dff776d67caa72a6a1d915d09e7ee43a44",
+  "comparison_scope": "central +z camera at fixed populations; the finite LOC versus infinite slab entries also include excitation, geometry, and quadrature differences",
+  "line_order": [
+    "CO(1-0)",
+    "CO(2-1)"
+  ],
+  "m17_catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "public_lamda_catalog_sha256": "04911ae0eda8b1a3cb6c98ef29f70869694aed68b7983fae68cf8e3184f71c37",
+  "historical_collisional_setup": "clsolve 1, identical para/ortho-H2 proportions in all cells, with pair-aligned batches for the two measured shapes",
+  "host_collisional_setup": "clsolve 0, fully occupied fixture",
+  "checks": {
+    "all_cases_meet_loc_average_update_stop": true,
+    "all_same_population_cameras_match_loc_discretization": true
+  },
+  "historical_configurations_with_final_snapshots": [
+    {
+      "transverse_extent_in_slab_depths": 1.8888888888888888,
+      "grid_shape_xyz": [
+        17,
+        17,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 25,
+        "last_periodic_checkpoint_iteration": 24,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.791e-05,
+        "maximum_population_update": 0.0002271,
+        "meets_loc_average_update_stop": true
+      },
+      "camera_population_snapshot": {
+        "iteration": 25,
+        "verified_unchanged_at_each_camera_call": true,
+        "population_cm3_float32_sha256": "c828019288ebfb35dcd4662103516a169329cfe25da0ae3b2f25b178c31729e5",
+        "spectrum_sha256": {
+          "01-00": "a9c78d77076d215a5fcd00b6c783bb4a477a5d605a661a642230ebf393ff752e",
+          "02-01": "35f44c676e543ea647ebee5491f592f954298d067ac5354032b80d248ff902de"
+        }
+      },
+      "central_populations_max_absolute_fraction_difference": 0.009491965090369758,
+      "central_population_conservation_relative_error": 7.596858986325117e-08,
+      "central_spectra_peak_relative_difference": [
+        0.020749807136917056,
+        0.02594893328675178
+      ],
+      "fixed_population_camera": {
+        "peak_normalization": "per-transition peak absolute LOC contrast",
+        "loc_camera_discretization_tolerance": 0.0001,
+        "periodic_checkpoint_vs_final_population_effect": [
+          1.6648750902546815e-05,
+          2.87190508146317e-05
+        ],
+        "continuous_doppler_peak_relative_difference": [
+          0.013925065506336605,
+          0.015915429637231866
+        ],
+        "rounded_doppler_peak_relative_difference": [
+          0.0009944934119032977,
+          0.0016414801874400134
+        ],
+        "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+          2.3655113589007188e-05,
+          2.1675066290993e-05
+        ],
+        "loc_camera_discretization_peak_relative_difference": [
+          1.7289741352891713e-07,
+          1.4667043111393591e-07
+        ]
+      },
+      "central_optical_depth_peak": [
+        6.0852532386779785,
+        11.399015426635742
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.6664056993729366,
+        2.8379028625860374
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.015219707419835471,
+        0.025357922997172766
+      ]
+    },
+    {
+      "transverse_extent_in_slab_depths": 3.6666666666666665,
+      "grid_shape_xyz": [
+        33,
+        33,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 27,
+        "last_periodic_checkpoint_iteration": 24,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.313e-05,
+        "maximum_population_update": 0.0003082,
+        "meets_loc_average_update_stop": true
+      },
+      "camera_population_snapshot": {
+        "iteration": 27,
+        "verified_unchanged_at_each_camera_call": true,
+        "population_cm3_float32_sha256": "26f878d559268fd5eb0b9a3b01fbe6ee50e23b8e179b8fc4c39c6c58c94e35b6",
+        "spectrum_sha256": {
+          "01-00": "9b33fa5422d9bda34aa7a68f6fd5a8f014cf766cf9a39acde50f30ef879a4e5f",
+          "02-01": "fcb0ee7cd814ea225bd81afb807a2b70dce315b787baed98043ac6cb2deab7aa"
+        }
+      },
+      "central_populations_max_absolute_fraction_difference": 0.0027450174141452344,
+      "central_population_conservation_relative_error": 1.515931573603524e-07,
+      "central_spectra_peak_relative_difference": [
+        0.014523204737041606,
+        0.017506154016752984
+      ],
+      "fixed_population_camera": {
+        "peak_normalization": "per-transition peak absolute LOC contrast",
+        "loc_camera_discretization_tolerance": 0.0001,
+        "periodic_checkpoint_vs_final_population_effect": [
+          5.465865026705491e-05,
+          9.234389897470512e-05
+        ],
+        "continuous_doppler_peak_relative_difference": [
+          0.01389594736555359,
+          0.01577914217500502
+        ],
+        "rounded_doppler_peak_relative_difference": [
+          0.0009928418842262698,
+          0.0016401285674293889
+        ],
+        "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+          2.2612368730285125e-05,
+          2.1424985503599944e-05
+        ],
+        "loc_camera_discretization_peak_relative_difference": [
+          1.9404867288347794e-07,
+          1.4644068654207375e-07
+        ]
+      },
+      "central_optical_depth_peak": [
+        6.046607494354248,
+        11.349617004394531
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.70181113643425,
+        2.883908544626737
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.005709964219803965,
+        0.009557849608748392
+      ]
+    }
+  ],
+  "same_clouds_with_host_collision_solver": [
+    {
+      "transverse_extent_in_slab_depths": 1.8888888888888888,
+      "grid_shape_xyz": [
+        17,
+        17,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 25,
+        "last_periodic_checkpoint_iteration": 24,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.528e-05,
+        "maximum_population_update": 0.0001625,
+        "meets_loc_average_update_stop": true
+      },
+      "camera_population_snapshot": {
+        "iteration": 25,
+        "verified_unchanged_at_each_camera_call": true,
+        "population_cm3_float32_sha256": "f07e85a24021ac999599bf544fd710ae173bd0d880c7e7d3e03c8873d9f1696b",
+        "spectrum_sha256": {
+          "01-00": "04193d1677e142f32e982645fd8b4e4d29301fb286301d519a3515d4016b3c3f",
+          "02-01": "7f64435fdf582173076f09f16ec51832a41c74a5ca2cf52bee328640b4989964"
+        }
+      },
+      "central_populations_max_absolute_fraction_difference": 0.009492020772425724,
+      "central_population_conservation_relative_error": 2.0126942579246077e-07,
+      "central_spectra_peak_relative_difference": [
+        0.02074974033648938,
+        0.025949519006466967
+      ],
+      "fixed_population_camera": {
+        "peak_normalization": "per-transition peak absolute LOC contrast",
+        "loc_camera_discretization_tolerance": 0.0001,
+        "periodic_checkpoint_vs_final_population_effect": [
+          1.6531409519979134e-05,
+          2.858140021453224e-05
+        ],
+        "continuous_doppler_peak_relative_difference": [
+          0.013924999737769343,
+          0.015915449343347956
+        ],
+        "rounded_doppler_peak_relative_difference": [
+          0.0009944724480647465,
+          0.0016414756768829428
+        ],
+        "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+          2.3627196376518463e-05,
+          2.1774375708415966e-05
+        ],
+        "loc_camera_discretization_peak_relative_difference": [
+          2.011434375613181e-07,
+          1.7088974406017427e-07
+        ]
+      },
+      "central_optical_depth_peak": [
+        6.08525276184082,
+        11.399019241333008
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.666406068706598,
+        2.837901499432307
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.015219608218453806,
+        0.025358391155192006
+      ]
+    },
+    {
+      "transverse_extent_in_slab_depths": 3.6666666666666665,
+      "grid_shape_xyz": [
+        33,
+        33,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 27,
+        "last_periodic_checkpoint_iteration": 24,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 4.113e-05,
+        "maximum_population_update": 0.0001195,
+        "meets_loc_average_update_stop": true
+      },
+      "camera_population_snapshot": {
+        "iteration": 27,
+        "verified_unchanged_at_each_camera_call": true,
+        "population_cm3_float32_sha256": "bd512c3df124a41d8de8b3faba6266fb28e984694afed2705a8690e129ddb5ef",
+        "spectrum_sha256": {
+          "01-00": "235bef60ac120fa9f645013878272c4b7e67a56be5dea65ec4a414249439e946",
+          "02-01": "c602b103dc26bcf54832554561c73a36138d04cd854cecca3f30c24850d9c6c2"
+        }
+      },
+      "central_populations_max_absolute_fraction_difference": 0.002744725672958692,
+      "central_population_conservation_relative_error": 1.5565433653108585e-07,
+      "central_spectra_peak_relative_difference": [
+        0.014523104536400145,
+        0.01750598666826293
+      ],
+      "fixed_population_camera": {
+        "peak_normalization": "per-transition peak absolute LOC contrast",
+        "loc_camera_discretization_tolerance": 0.0001,
+        "periodic_checkpoint_vs_final_population_effect": [
+          5.4956802786426555e-05,
+          9.25061137206379e-05
+        ],
+        "continuous_doppler_peak_relative_difference": [
+          0.013895826247001666,
+          0.015779140276762343
+        ],
+        "rounded_doppler_peak_relative_difference": [
+          0.0009928352194038229,
+          0.0016401381482925483
+        ],
+        "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+          2.273366238975461e-05,
+          2.1470694201413282e-05
+        ],
+        "loc_camera_discretization_peak_relative_difference": [
+          1.9344743722669412e-07,
+          2.010645981776966e-07
+        ]
+      },
+      "central_optical_depth_peak": [
+        6.046603679656982,
+        11.34961223602295
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.70181332487465,
+        2.8839106448920573
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.7230697313883123,
+        2.9117385033416787
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.005709376414428813,
+        0.009557128299016115
+      ]
+    }
+  ],
+  "host_workflow_with_current_public_lamda_catalog": [
+    {
+      "transverse_extent_in_slab_depths": 0.5555555555555556,
+      "grid_shape_xyz": [
+        5,
+        5,
+        9
+      ],
+      "healpix_nside": 2,
+      "line_channels": 121,
+      "loc_population_iteration": {
+        "iteration": 18,
+        "last_periodic_checkpoint_iteration": 16,
+        "iteration_limit": 60,
+        "average_population_update_tolerance": 5e-05,
+        "average_population_update": 3.481e-05,
+        "maximum_population_update": 0.000204,
+        "meets_loc_average_update_stop": true
+      },
+      "camera_population_snapshot": {
+        "iteration": 18,
+        "verified_unchanged_at_each_camera_call": true,
+        "population_cm3_float32_sha256": "d74a760812d757e4d85b830ae5c3e6a74a85ff8ad6fa60049610e87df81b1727",
+        "spectrum_sha256": {
+          "01-00": "aeefb386304c17a3017b75fe6f5ea5edc9ab02bc9eab108c244f440354d8fa56",
+          "02-01": "43ee0359230b1f372bc994ee77dc309ac0563ae94b1dbbd7a44069c63b24c324"
+        }
+      },
+      "central_populations_max_absolute_fraction_difference": 0.07889163268524474,
+      "central_population_conservation_relative_error": 1.8521642330959764e-07,
+      "central_spectra_peak_relative_difference": [
+        0.15081497045881223,
+        0.16029659797052834
+      ],
+      "fixed_population_camera": {
+        "peak_normalization": "per-transition peak absolute LOC contrast",
+        "loc_camera_discretization_tolerance": 0.0001,
+        "periodic_checkpoint_vs_final_population_effect": [
+          1.464367889566231e-05,
+          3.229520769745584e-05
+        ],
+        "continuous_doppler_peak_relative_difference": [
+          0.014218446472782698,
+          0.01728930990714933
+        ],
+        "rounded_doppler_peak_relative_difference": [
+          0.0010250589710328957,
+          0.0016726144139769985
+        ],
+        "rounded_doppler_with_loc_profile_on_exact_cells_peak_relative_difference": [
+          3.0935675556310695e-05,
+          2.386939933692286e-05
+        ],
+        "loc_camera_discretization_peak_relative_difference": [
+          1.412494787090869e-07,
+          1.3217061342529829e-07
+        ]
+      },
+      "central_optical_depth_peak": [
+        6.542165756225586,
+        12.069623947143555
+      ],
+      "central_integrated_brightness_k_km_s": [
+        3.3193990858118463,
+        2.339344550339166
+      ],
+      "slab_integrated_brightness_k_km_s": [
+        3.722177350820935,
+        2.9068183275994954
+      ],
+      "central_map_3x3_max_integrated_relative_difference": [
+        0.1263616812733177,
+        0.23517174476986447
+      ]
+    }
+  ]
+}

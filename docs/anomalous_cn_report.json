@@ -1,0 +1,173 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "polaris_catalog_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+  "gas_catalog_sha256": "8c12dede498e00619074a30b38b2e945ee8dcae2e071fc60760e856cb0544179",
+  "zeeman_catalog_sha256": "69a2c6a054f7243cd1ca4eb9b9d302e6093e4e96e07933956f59554e3c1cd818",
+  "rest_frequencies_hz": [
+    113488142000.0,
+    113490985000.0
+  ],
+  "natural_hwhm_hz": [
+    9.48961348185426e-07,
+    9.485634608276962e-07
+  ],
+  "sigma_centroid_separation_hz_per_microgauss": [
+    2.1771936537644083,
+    0.5598497966822764
+  ],
+  "cn_113490985_ghz_anomalous_moments_qbar_delta_q": [
+    4.266666666666666,
+    -0.5333333333333343
+  ],
+  "cn_abundance_per_h2": 1e-08,
+  "compact_continuum_fractional_polarization": 0.08,
+  "overlap": {
+    "layer_velocities_toward_observer_m_s": [
+      -3754.967665921011,
+      3810.061731903399
+    ],
+    "layer_temperature_k": [
+      22.0,
+      12.0
+    ],
+    "layer_h2_density_per_cm3": [
+      20000.0,
+      60000.0
+    ],
+    "layer_field_xyz_microgauss": [
+      [
+        130.0,
+        85.0,
+        150.00000000000003
+      ],
+      [
+        -105.0,
+        155.0,
+        -120.0
+      ]
+    ],
+    "layer_lengths_pc": [
+      0.12,
+      0.07
+    ],
+    "peak_scalar_tau_in_overlap": 1.6108451651959503,
+    "full_iquv_peak_normalized_error": [
+      7.37492172517935e-11,
+      1.130623947243837e-11,
+      1.1304020216970613e-11,
+      9.698988105803908e-11
+    ],
+    "no_dispersion_iquv_peak_normalized_error": [
+      7.375007820999859e-11,
+      1.1304721426286025e-11,
+      1.13060715226941e-11,
+      9.69924941258805e-11
+    ],
+    "omit_dispersion_peak_normalized_change_in_overlap": [
+      9.953733660792958e-11,
+      0.0006227479962941394,
+      0.0008109240675609087,
+      0.00011631741836062347
+    ],
+    "omit_dispersion_absolute_brightness_change_in_overlap_k_rj": [
+      3.6011643927270735e-10,
+      0.00018482352858006422,
+      0.00021086343385478642,
+      3.8238898393940024e-07
+    ],
+    "dispersion_quv_difference_matches_reference_peak_normalized_error": [
+      1.2126297551202314e-10,
+      1.2105983046134144e-10,
+      1.541813057684145e-10
+    ],
+    "sum_independent_lines_peak_normalized_error_in_overlap": [
+      0.9327391722414938,
+      0.3409057554867119,
+      0.34077956770235207,
+      1.1916631428405473
+    ]
+  },
+  "cats": {
+    "ray_grid_shape": [
+      4,
+      4,
+      16
+    ],
+    "channel_count": 258,
+    "ray_stride": 4,
+    "density_scale_relative_to_original_fixture": 100.0,
+    "peak_scalar_tau": 6.3418335693537955,
+    "full_iquv_peak_normalized_error": [
+      4.648762707620908e-11,
+      4.9862602032643396e-11,
+      4.9883717773979807e-11,
+      8.326374652149159e-11
+    ],
+    "structured_vs_augmented_iquv_peak_normalized_error": [
+      4.382343606018243e-15,
+      2.6304702410029904e-15,
+      2.5492879990071957e-15,
+      4.419723618650192e-15
+    ],
+    "structured_vs_augmented_gradient_relative_l2_error": 3.273687159679879e-16
+  },
+  "gradient": {
+    "parameters": [
+      "log_cn_abundance",
+      "log_temperature",
+      "log_field_strength",
+      "field_azimuth_rad",
+      "log_micro_sigma",
+      "bulk_velocity_in_100_m_s",
+      "continuum_angle_rad",
+      "field_offset_scale"
+    ],
+    "values": [
+      0.009029068417660031,
+      0.03567076713131053,
+      0.0031075868879612543,
+      2.624194250703942e-07,
+      -0.000819681821433257,
+      0.00016917482114090965,
+      -0.03801390718317887,
+      0.0009836332347554265
+    ],
+    "directional_ad": -0.009932341892743406,
+    "directional_independent_fd": -0.009932340825496988,
+    "directional_relative_error": 1.0745165079686321e-07,
+    "zero_field_quv_derivative_peak_normalized_error": [
+      7.334009776395262e-10,
+      8.291774976154496e-10,
+      1.0524018652608477e-10
+    ]
+  },
+  "runtime": {
+    "structured": {
+      "forward_first_seconds": 1.6345118040007947,
+      "value_and_gradient_first_seconds": 4.0174696009999025,
+      "forward_warm_median_seconds": 0.22937839800033544,
+      "value_and_gradient_warm_median_seconds": 0.34787774899996293,
+      "forward_compiler_temporary_bytes": 220355752,
+      "reverse_compiler_temporary_bytes": 284229072
+    },
+    "augmented": {
+      "forward_first_seconds": 1.8951405300012993,
+      "value_and_gradient_first_seconds": 5.310731379999197,
+      "forward_warm_median_seconds": 0.5714383199992881,
+      "value_and_gradient_warm_median_seconds": 1.8389459590016486,
+      "forward_compiler_temporary_bytes": 220887160,
+      "reverse_compiler_temporary_bytes": 1008220208
+    }
+  },
+  "checks": {
+    "catalog_splittings_match_published_cn_centroids_and_moments": true,
+    "real_blend_is_opaque_and_nonlinear": true,
+    "signed_dispersion_effect_matches_independently_resolved_quv": true,
+    "both_overlap_variants_match_independent_iquv": true,
+    "cats_ray_grid_matches_independent_iquv": true,
+    "full_directional_ad_matches_independent_reference": true,
+    "weak_field_derivative_is_finite_and_correct_at_zero": true,
+    "structured_transfer_preserves_spectra_and_gradient": true
+  }
+}

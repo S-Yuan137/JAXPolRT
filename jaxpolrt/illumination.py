@@ -1,0 +1,144 @@
+"""Direct radiation from steady isotropic point sources on Cartesian grids."""
+
+from typing import NamedTuple
+
+from jax import Array, checkpoint, lax, vmap
+import jax.numpy as jnp
+from jax.typing import ArrayLike
+import numpy as np
+
+from .cartesian_rays import _grid, trace_cartesian_rays
+from .dust import planck_nu
+
+
+class PointSourcePaths(NamedTuple):
+    """Fixed stellar geometry, indexed by source, x, y, z, then segment or XYZ."""
+
+    cell_index: np.ndarray
+    length: np.ndarray
+    distance_m: np.ndarray
+    directions: np.ndarray
+
+
+def blackbody_spectral_luminosity(
+    frequency_hz: ArrayLike, temperature_k: ArrayLike, radius_m: ArrayLike,
+) -> Array:
+    """Return L_nu for spherical blackbodies in W/Hz with axes frequency, source.
+
+    Frequencies and source properties are scalars or one-dimensional arrays.
+    Temperature and radius broadcast along the source axis. The emitted
+    spectral flux per unit surface is pi B_nu, integrated over 4*pi*R**2.
+    When used in a point-source calculation, this radius sets luminosity.
+    The angular size of the photosphere must be negligible at the targets.
+    """
+    frequency, temperature, radius = (
+        jnp.atleast_1d(jnp.asarray(value)) for value in (frequency_hz, temperature_k, radius_m)
+    )
+    if frequency.ndim != 1 or temperature.ndim != 1 or radius.ndim != 1:
+        raise ValueError("frequency_hz, temperature_k and radius_m must be scalars or one-dimensional")
+    temperature, radius = jnp.broadcast_arrays(temperature, radius)
+    return 4 * jnp.pi**2 * ((planck_nu(frequency[:, None], temperature) * radius) * radius)
+
+
+def prepare_point_source_paths(
+    shape, cell_size_m, source_positions_m, *, grid_origin_m=(0.0, 0.0, 0.0),
+) -> PointSourcePaths:
+    """Trace finite rays between point sources and voxel centres.
+
+    Positions have shape (n_sources, 3), or (3,) for one source, in metres.
+    Grid origin is the lower corner in the same Cartesian world coordinates.
+    Sources may lie inside or outside the grid. Material attenuation only
+    uses segments inside the box between each source and target. Directions
+    are unit photon propagation vectors from each source to each cell.
+
+    Prepare this geometry outside JIT. A source that coincides with a cell
+    centre requires a resolved source model because its point flux diverges.
+    """
+    shape, spacing = _grid(shape, cell_size_m)
+    positions = np.atleast_2d(np.asarray(source_positions_m, dtype=np.float64))
+    origin = np.asarray(grid_origin_m, dtype=np.float64)
+    if positions.ndim != 2 or positions.shape[-1] != 3 or not positions.size or not np.isfinite(positions).all():
+        raise ValueError("source_positions_m must contain one or more finite XYZ positions")
+    if origin.shape != (3,) or not np.isfinite(origin).all():
+        raise ValueError("grid_origin_m must contain three finite coordinates")
+
+    centres = (np.moveaxis(np.indices(shape, dtype=np.float64), 0, -1) + 0.5) * spacing
+    delta = centres - (positions - origin)[:, None, None, None, :]
+    scale = np.max(np.abs(delta), axis=-1, keepdims=True)
+    if not np.isfinite(scale).all() or np.any(scale == 0):
+        raise ValueError("source-to-centre separations must be finite and nonzero")
+    scaled_directions = delta / scale
+    distance = scale[..., 0] * np.linalg.norm(scaled_directions, axis=-1)
+    rays = trace_cartesian_rays(
+        shape, spacing, centres, scaled_directions, max_distance=distance,
+    )
+    directions = scaled_directions / np.linalg.norm(scaled_directions, axis=-1, keepdims=True)
+    return PointSourcePaths(rays.cell_index, rays.length, distance, directions)
+
+
+def point_source_flux(
+    spectral_luminosity_w_hz: ArrayLike, extinction_m_inv: ArrayLike, paths: PointSourcePaths,
+) -> Array:
+    """Return the attenuated direct spectral flux of each source at each cell.
+
+    Spectral luminosity has shape (n_frequencies, n_sources) in W/Hz.
+    Extinction is nonnegative and broadcasts to (n_frequencies, nx, ny, nz)
+    in inverse metres. Include absorption and any scattering loss from the
+    original beam when constructing extinction. The output has shape
+    (n_frequencies, n_sources, nx, ny, nz) in W m^-2 Hz^-1. Flux for each
+    source is measured perpendicular to its own propagation direction.
+    Derivatives with respect to luminosity and extinction hold paths fixed.
+    """
+    return _point_source_field(spectral_luminosity_w_hz, extinction_m_inv, paths, sum_sources=False)
+
+
+def point_source_mean_intensity(
+    spectral_luminosity_w_hz: ArrayLike, extinction_m_inv: ArrayLike, paths: PointSourcePaths,
+) -> Array:
+    """Sum direct contributions to J_nu in W m^-2 Hz^-1 sr^-1.
+
+    Each point source contributes its beam flux divided by 4*pi. The array
+    axes are frequency, x, y, z. The scalar mean is independent of the
+    relative direction of the sources.
+    """
+    return _point_source_field(spectral_luminosity_w_hz, extinction_m_inv, paths, sum_sources=True) / (4 * jnp.pi)
+
+
+def _point_source_field(spectral_luminosity_w_hz, extinction_m_inv, paths, *, sum_sources):
+    indices = jnp.asarray(paths.cell_index)
+    length = jnp.asarray(paths.length)
+    distance = jnp.asarray(paths.distance_m)
+    luminosity = jnp.asarray(spectral_luminosity_w_hz)
+    extinction = jnp.asarray(extinction_m_inv)
+    if luminosity.ndim != 2 or luminosity.shape[0] == 0 or luminosity.shape[1] != distance.shape[0]:
+        raise ValueError("spectral_luminosity_w_hz must have shape (n_frequencies, n_sources)")
+
+    def transmission(field):
+        field = field.reshape(-1)
+
+        def along_source(source):
+            cell_index, ds = source
+            local = jnp.where(ds != 0, field[cell_index], 0)
+            tau = jnp.sum(local * ds, axis=-1)
+            return jnp.exp(-tau)
+
+        # A single gather covers one star at a time. Avoid materializing
+        # the product of frequencies, stars, cells and path segments.
+        return lax.map(checkpoint(along_source), (indices, length))
+
+    def flux_at_frequency(spectral_power, attenuation):
+        unattenuated = ((spectral_power[:, None, None, None] / distance) / distance) / (4 * jnp.pi)
+        attenuated = unattenuated * attenuation
+        return jnp.sum(attenuated, axis=0) if sum_sources else attenuated
+
+    grid_shape = distance.shape[1:]
+    if extinction.ndim <= 3:
+        attenuation = transmission(jnp.broadcast_to(extinction, grid_shape))
+        return vmap(flux_at_frequency, in_axes=(0, None))(luminosity, attenuation)
+
+    def at_frequency(inputs):
+        spectral_power, field = inputs
+        return flux_at_frequency(spectral_power, transmission(field))
+
+    extinction = jnp.broadcast_to(extinction, (luminosity.shape[0], *grid_shape))
+    return lax.map(checkpoint(at_frequency), (luminosity, extinction))

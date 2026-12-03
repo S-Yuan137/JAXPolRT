@@ -1,0 +1,18 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "decimal_digits": 76,
+  "nominal_total_tau": 100000.0,
+  "scattering_albedo": 0.9999999999,
+  "moment_operator_condition_2": 157673.43440824474,
+  "physical_linear_residual": 9.336041592194316e-12,
+  "forward_relative_error": 1.0522914372692482e-11,
+  "exact_tangent_norm": 4.947354814793626e-13,
+  "computed_tangent_norm": 4.94735556431394e-13,
+  "tangent_absolute_error": 1.4542106007711817e-18,
+  "tangent_relative_error": 2.9393699364815878e-06,
+  "adjoint_relative_error": 2.855668754757142e-11,
+  "exact_adjoint_projection": 4.947354814793626e-13,
+  "computed_adjoint_projection": 4.947354814934906e-13,
+  "pass": true
+}

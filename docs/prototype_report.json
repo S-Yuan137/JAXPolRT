@@ -1,0 +1,88 @@
+{
+  "jax": "0.12.1",
+  "crop": "cats_cho_b1p.1_t900_16.npz",
+  "grid_shape_xyz": [
+    16,
+    16,
+    16
+  ],
+  "dust_temperature_range_k": [
+    13.720962000169799,
+    25.927457667910147
+  ],
+  "alignment_range": [
+    0.5723370356960793,
+    0.6799694738270259
+  ],
+  "dust": {
+    "wavelengths_um": [
+      450.0,
+      850.0
+    ],
+    "max_scalar_optical_depth": [
+      0.9962195403703463,
+      0.3379124208272951
+    ],
+    "peak_normalized_radmc3d_error": {
+      "450": {
+        "I": 0.00017813243987465093,
+        "Q": 0.00017834638685861826,
+        "U": 0.00018647007355556962
+      },
+      "850": {
+        "I": 0.00013984634150260368,
+        "Q": 0.0001406565789544972,
+        "U": 0.00014151913546029925
+      }
+    },
+    "intensity_error_from_thin_450_um": 0.7250408789238618,
+    "intensity_error_from_reversed_layers_450_um": 0.18137246817032385
+  },
+  "zeeman": {
+    "max_shift_over_line_width": 0.027513633099347564,
+    "peak_normalized_finite_split_error": {
+      "I": 0.00010317839019291442,
+      "V": 0.00014010493832077573
+    }
+  },
+  "inference": {
+    "converged": true,
+    "evaluations": 7,
+    "initial_residual_l2": 0.6212185624412183,
+    "final_residual_l2": 5.900246085782619e-05,
+    "directional_derivative_relative_error": 4.213679257397962e-11,
+    "truth": {
+      "density_scale": 1.25,
+      "sky_angle_deg": 16.0,
+      "field_scale": 0.8
+    },
+    "recovered": {
+      "density_scale": 1.2502438600713017,
+      "sky_angle_deg": 16.00028373286392,
+      "field_scale": 0.7998116251093876
+    },
+    "dust_only_singular_values": [
+      1.6863215666375386,
+      0.38445013813766893,
+      1.730304683601553e-17
+    ],
+    "joint_singular_values": [
+      1.6863277758212678,
+      0.42278502534023416,
+      0.10643577932364433
+    ],
+    "dust_only_rank": 2,
+    "joint_rank": 3
+  },
+  "checks": {
+    "dust_radmc3d_i_q_u_within_0.03_percent": true,
+    "short_band_max_tau_between_0.7_and_1.3": true,
+    "short_band_intensity_sensitive_to_layer_order": true,
+    "short_band_intensity_beyond_thin_limit": true,
+    "weak_zeeman_iv_matches_finite_split_within_0.1_percent": true,
+    "zeeman_shift_below_0.1_line_width": true,
+    "joint_jacobian_passes_central_difference": true,
+    "rank_increases_from_2_to_3": true,
+    "optimizer_converges_and_recovers_truth": true
+  }
+}

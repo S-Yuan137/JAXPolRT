@@ -1,0 +1,398 @@
+"""File-backed Zeeman camera regressions with prescribed non-LTE populations."""
+
+from dataclasses import dataclass
+import json
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from jaxpolrt import load_config, prepare_forward_illumination, prepare_line_catalogs, render_forward
+from jaxpolrt.workflow import main
+
+
+_C = 299792458.0
+_H = 6.62607015e-34
+_K = 1.380649e-23
+_AMU = 1.66053906892e-27
+_MU_B = 9.2740100657e-24
+_MASS_PER_H2 = 2.8 * 1.6735575e-27
+
+
+@dataclass(frozen=True)
+class _Transition:
+    identifier: int
+    upper: int
+    lower: int
+    frequency_hz: float
+    einstein_a_s: float
+    lande_upper: float
+    lande_lower: float
+    weights: tuple
+
+
+# Compact spectroscopy excerpts retain the measured rest frequencies, A
+# coefficients and component tables of the pinned POLARIS OH and CN files
+# (revision 03280f5a555952bd5c6c3dcd7c881454ed637c24). Level indices are remapped.
+_OH = (_Transition(
+    3, 1, 0, 1.667359e9, 7.663e-11, 0.700973560462, 0.700973560462,
+    ((0.4, 0.1, 0., 0.1, 0.4), (0.1, 0.15, 0.15, 0.1), (0.1, 0.15, 0.15, 0.1)),
+),)
+_CN = (
+    _Transition(
+        14, 3, 1, 113.488142e9, 6.734e-6, 0.4888888888888889, -2 / 3,
+        ((0.5, 0.5), (0.375, 0.125), (0.125, 0.375)),
+    ),
+    _Transition(
+        15, 2, 0, 113.490985e9, 1.192e-5, 0.4, 2 / 3,
+        ((0.2, 0.3, 0.3, 0.2), (0.25, 0.15, 0.075, 0.025), (0.025, 0.075, 0.15, 0.25)),
+    ),
+)
+
+
+def _write_catalogs(directory, species, mass_amu, wavenumber, weights, lines):
+    gas, zeeman = directory / "gas.dat", directory / "splitting.dat"
+    entries = [species, str(mass_amu), str(len(weights))]
+    entries.extend(f"{i} {energy:.17g} {weight}" for i, (energy, weight) in enumerate(
+        zip(wavenumber, weights, strict=True), 1,
+    ))
+    entries.append(str(len(lines)))
+    entries.extend(f"{line.identifier} {line.upper + 1} {line.lower + 1} {line.einstein_a_s:.17g} "
+                   f"{line.frequency_hz / 1e9:.17g}" for line in lines)
+    gas.write_text("\n".join(entries) + "\n", encoding="utf-8")
+    entries = [species, "9.7e-11", str(len(lines))]
+    for line in lines:
+        entries.extend(map(str, (line.identifier, line.lande_upper, line.lande_lower,
+                                 weights[line.upper], weights[line.lower])))
+        entries.extend(str(value) for group in line.weights for value in group)
+    zeeman.write_text("\n".join(entries) + "\n", encoding="utf-8")
+
+
+def _projected_dipoles(field):
+    inclination = np.arctan2(np.hypot(*field[:2]), field[2])
+    azimuth = np.arctan2(field[1], field[0])
+    radial = np.array([np.cos(azimuth), np.sin(azimuth)])
+    tangent = np.array([-np.sin(azimuth), np.cos(azimuth)])
+    linear = np.sin(inclination) * radial
+    circular = (np.cos(inclination) * radial + 1j * tangent) / np.sqrt(2)
+    ex, ey = np.array([linear, circular, circular.conj()]).T
+    xx, yy, xy = abs(ex)**2, abs(ey)**2, ex * ey.conj()
+    return np.column_stack((xx + yy, xx - yy, 2 * xy.real, -2 * xy.imag)) / 2
+
+
+def _component_shifts(line, degeneracy):
+    upper = np.arange(degeneracy[line.upper]) - (degeneracy[line.upper] - 1) / 2
+    lower = np.arange(degeneracy[line.lower]) - (degeneracy[line.lower] - 1) / 2
+    pairs = [(m, n) for m in upper for n in lower]
+    return tuple(np.array([(_MU_B / _H) * (line.lande_upper * m - line.lande_lower * n)
+                           for m, n in pairs if m - n == branch]) for branch in (0, 1, -1))
+
+
+def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, population, micro, ds, channels, incident):
+    expm = pytest.importorskip("scipy.linalg").expm
+    wofz = pytest.importorskip("scipy.special").wofz
+    intensity_scale = np.max(incident[:, 0])
+    state = np.column_stack((incident / intensity_scale, np.ones(len(channels))))
+    depth = []
+    for t, v, b, levels in zip(temperature, velocity, field, population, strict=True):
+        angle = _projected_dipoles(b)
+        opacity = np.zeros((len(channels), 4), complex)
+        emissivity = np.zeros((len(channels), 4))
+        for line in lines:
+            frequency = line.frequency_hz
+            upper, lower = line.upper, line.lower
+            sigma = (frequency / _C) * np.sqrt(_K * t / mass + micro**2)
+            detuning = (lines[0].frequency_hz - frequency) - (
+                lines[0].frequency_hz * channels + frequency * v
+            ) / _C
+            # The compact fixture contains only the selected decay rates.
+            # Natural damping sums the decay out of both participating levels.
+            damping = sum(other.einstein_a_s for other in lines if other.upper in (upper, lower)) / (4 * np.pi)
+            strengths = (np.asarray(line.weights[i]) for i in (0, 2, 1))
+            profile = []
+            for shifts, weights in zip(_component_shifts(line, degeneracy), strengths, strict=True):
+                argument = (detuning[:, None] - shifts * np.linalg.norm(b) + 1j * damping) / (np.sqrt(2) * sigma)
+                profile.append((wofz(argument) @ (weights / weights.sum())) / (np.sqrt(2 * np.pi) * sigma))
+            projected = np.column_stack(profile) @ angle
+            extinction = line.einstein_a_s * (_C / frequency)**2 / (8 * np.pi) * (
+                degeneracy[upper] / degeneracy[lower] * levels[lower] - levels[upper]
+            )
+            spontaneous = _H * frequency / (4 * np.pi) * line.einstein_a_s * levels[upper]
+            opacity += extinction * projected
+            emissivity += spontaneous * projected.real
+        for channel, (vector, emission) in enumerate(zip(opacity, emissivity, strict=True)):
+            eta_i, eta_q, eta_u, eta_v = vector.real
+            rho_q, rho_u, rho_v = vector.imag[1:]
+            matrix = np.array([
+                [eta_i, eta_q, eta_u, eta_v], [eta_q, eta_i, rho_v, -rho_u],
+                [eta_u, -rho_v, eta_i, rho_q], [eta_v, rho_u, -rho_q, eta_i],
+            ])
+            generator = np.zeros((5, 5))
+            generator[:4, :4] = -ds * matrix
+            generator[:4, 4] = ds * emission / intensity_scale
+            state[channel] = expm(generator) @ state[channel]
+        depth.append(ds * opacity[:, 0].real)
+    return state[:, :4] * intensity_scale - incident, np.stack(depth)
+
+
+@pytest.mark.parametrize("species", ["OH", "CN"])
+def test_nlte_zeeman_populations_camera_and_tangent(tmp_path, species):
+    temperature = np.array([10., 18., 8.])
+    if species == "OH":
+        mass, lines, degeneracy = 17, _OH, (5, 5)
+        wavenumber = (0., lines[0].frequency_hz / (100 * _C))
+        # Equal populations give exactly zero net extinction in the centre
+        # cell. Spontaneous polarized emission is still present there.
+        population = np.array([[2900., 2300.], [1100., 1100.], [2100., 1950.]])
+        direction = np.array([[61., -23.], [71., 71.], [-15., 32.]])
+        field_scale, ranges, micro, ds = 2e-8, (-430., 560.), 53., 1.8e14
+        velocity = np.array([42., -93., 134.])
+    else:
+        mass, lines, degeneracy = 26, _CN, (4, 2, 6, 4)
+        wavenumber = (0., 0.0007, 3.78565177, 3.78625049)
+        population = np.array([[405., 360., 384., 230.], [351., 185., 279., 132.], [250., 176., 293., 207.]])
+        direction = np.array([[9., -6., -4., 3.], [7., 3., -2., 5.], [-9., 11., 5., -3.]])
+        field_scale, ranges, micro, ds = 2e-6, (-8300., 950.), 330., 8e14
+        blend_velocity = _C * (lines[1].frequency_hz - lines[0].frequency_hz) / lines[0].frequency_hz
+        velocity = np.array([35., blend_velocity - 52., 120.])
+
+    _write_catalogs(tmp_path, species, mass, wavenumber, degeneracy, lines)
+    field = field_scale * np.array([[0.9, 0.45, -1.1], [-1.0, 1.4, 0.77], [1.6, 0.31, 0.44]])
+    xyz = np.zeros((3, 3))
+    xyz[:, 2] = velocity
+    channels = np.linspace(*ranges, 41)
+    nu = lines[0].frequency_hz * (1 - channels / _C)
+    background = 2 * _H * nu**3 / (_C**2 * np.expm1(_H * nu / (_K * 6.3)))
+    incident = background[:, None] * np.array([1., 0.12, -0.10, 0.06])
+    fields = {
+        "density": np.full((1, 1, 3), 2e-16),
+        "gas_temperature_k": temperature[None, None, :],
+        "velocity": xyz[None, None, :, :],
+        "magnetic_field": field[None, None, :, :],
+        "mol_populations_m3": population[None, None, :, :],
+        "mol_boundary_iquv": incident,
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    source = tmp_path / "scene.toml"
+    source.write_text(f"""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = {ds}
+[observation]
+los_axis = "-z"
+line_velocity_min_m_s = {ranges[0]}
+line_velocity_max_m_s = {ranges[1]}
+line_channels = {len(channels)}
+output_contrast = true
+[lines.mol]
+mode = "zeeman_populations"
+catalog = "gas.dat"
+zeeman_catalog = "splitting.dat"
+transitions = {[line.identifier for line in lines]}
+micro_sigma_m_s = {micro}
+[run]
+channel_batch_size = 4
+output = "result.npz"
+""", encoding="utf-8")
+    config = load_config(source)
+    catalogs = prepare_line_catalogs(config)
+
+    def reference(value):
+        return _reference_spectrum(
+            lines, degeneracy, mass * _AMU, temperature, velocity, field,
+            population + value * direction, micro, ds, channels, incident,
+        )
+
+    expected, depth = reference(0.)
+    peak = np.max(abs(expected), axis=0)
+    assert np.all(peak > 0.) and np.max(depth.sum(axis=0)) > 1.
+    if species == "OH":
+        np.testing.assert_array_equal(depth[1], 0.)
+    else:
+        assert np.max(np.minimum(depth[0], depth[1])) > 0.2
+
+    main(["forward", "--config", str(source)])
+    with np.load(tmp_path / "result.npz", allow_pickle=False) as archive:
+        metadata = json.loads(archive["metadata_json"].item())
+        assert metadata["products"]["line_mol_iquv"]["axes"] == ["channel", "x", "y", "stokes"]
+        np.testing.assert_allclose(archive["line_mol_contrast_iquv"][:, 0, 0] / peak,
+                                   expected / peak, rtol=0., atol=2e-10)
+        np.testing.assert_allclose(archive["line_mol_iquv"][:, 0, 0] / peak,
+                                   (expected + incident) / peak, rtol=0., atol=2e-10)
+
+    @jax.jit
+    def native(value):
+        values = {**fields, "mol_populations_m3": (population + value * direction)[None, None, :, :]}
+        images = render_forward(config, values, line_catalogs=catalogs)
+        return images["line_mol_contrast_iquv"][:, 0, 0] / peak
+
+    _, tangent = jax.jvp(native, (0.,), (1.,))
+    step = 2e-3
+    below2, below, above, above2 = [reference(multiple * step)[0] for multiple in (-2., -1., 1., 2.)]
+    derivative = (below2 - above2 + 8 * (above - below)) / (12 * step * peak)
+    np.testing.assert_allclose(tangent, derivative, rtol=0., atol=4e-9)
+    sensitivity = np.linspace(0.63, 1.27, len(channels))[:, None] * np.array([0.5, 0.2, -0.1, 0.4])
+    _, transpose = jax.vjp(native, 0.)
+    np.testing.assert_allclose(transpose(jnp.asarray(sensitivity))[0], np.sum(sensitivity * derivative),
+                               rtol=0., atol=4e-8)
+
+    if species == "OH":
+        # At line centre, an independently constructed thermal population
+        # gives exactly B_nu times the extinction. Away from centre the
+        # established LTE path evaluates its source at the channel frequency.
+        line = lines[0]
+        t = 12.
+        ratio = np.exp(-_H * line.frequency_hz / (_K * t))
+        total = 4e-8 * fields["density"] / _MASS_PER_H2
+        lower = total / (1 + ratio)
+        thermal = np.stack((lower, ratio * lower), axis=-1)
+        thermal_fields = {**fields, "mol_populations_m3": thermal, "gas_temperature_k": t}
+        compare_config = load_config(source, overrides=(
+            "observation.line_velocity_min_m_s=-400.0", "observation.line_velocity_max_m_s=400.0",
+        ))
+        lte_config = load_config(source, overrides=(
+            "observation.line_velocity_min_m_s=-400.0", "observation.line_velocity_max_m_s=400.0",
+            'lines.mol.mode="zeeman"', "lines.mol.abundance_per_h2=4e-8",
+        ))
+        given = render_forward(compare_config, thermal_fields, line_catalogs=prepare_line_catalogs(compare_config))
+        lte = render_forward(lte_config, thermal_fields, line_catalogs=prepare_line_catalogs(lte_config))
+        given, lte = (products["line_mol_contrast_iquv"][:, 0, 0] for products in (given, lte))
+        scale = np.max(abs(lte), axis=0)
+        np.testing.assert_allclose(given[len(channels) // 2] / scale, lte[len(channels) // 2] / scale,
+                                   rtol=0., atol=2e-12)
+        np.testing.assert_allclose(given / scale, lte / scale, rtol=0., atol=3e-6)
+
+
+def test_illuminated_oh_local_populations_and_stokes(tmp_path):
+    brentq = pytest.importorskip("scipy.optimize").brentq
+    line = _OH[0]
+    nu, einstein_a = line.frequency_hz, line.einstein_a_s
+    energy = _H * nu / _K
+    _write_catalogs(tmp_path, "OH", 17, (0., nu / (100 * _C)), (5, 5), (line,))
+    collision_coefficient = 3.0e-18
+    with (tmp_path / "gas.dat").open("a", encoding="utf-8") as stream:
+        stream.write(f"1\n1 H2\n1\n1\n10\n1 2 1 {collision_coefficient * 1e6:.17g}\n")
+
+    ds, escape, abundance, micro = 2e14, 2.5e14, 1.5e-5, 42.
+    density = np.array([1.8e-18, 3.7e-18])
+    kinetic = np.array([9., 13.])
+    velocity = np.array([-44., 93.])
+    magnetic = np.array([[1.3, 0.6, 0.8], [-0.4, 1.2, -1.2]]) * 2e-8
+    xyz = np.zeros((2, 3))
+    xyz[:, 2] = velocity
+    fields = {
+        "density": density[None, None, :], "gas_temperature_k": kinetic[None, None, :],
+        "velocity": xyz[None, None, :, :], "magnetic_field": magnetic[None, None, :, :],
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    bands = np.array([nu - 5e7, nu + 8e7])
+    luminosity = np.array([3.6e9, 2.5e9])
+    opacity = np.array([600., 1800.])
+    radius = ds * np.array([1.3, 2.3])
+    columns = ds * np.array([density[0] / 2, density[0] + density[1] / 2])
+    config_path = tmp_path / "forward.toml"
+    config_path.write_text(f"""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = {ds}
+[illumination]
+frequencies_hz = {bands.tolist()}
+kappa_abs_m2_kg = {opacity.tolist()}
+[illumination.sources.lamp]
+position_m = {[ds / 2, ds / 2, -0.8 * ds]}
+spectral_luminosity_w_hz = {luminosity.tolist()}
+[lines.oh]
+mode = "zeeman_escape_probability"
+catalog = "gas.dat"
+zeeman_catalog = "splitting.dat"
+transitions = [3]
+levels = 2
+abundance_per_h2 = {abundance}
+micro_sigma_m_s = {micro}
+escape_length_m = {escape}
+collider_fractions = {{ "1" = 1.0 }}
+excitation_radiation = "illumination"
+background_temperature_k = 3.4
+[observation]
+los_axis = "-z"
+line_velocity_min_m_s = -350.0
+line_velocity_max_m_s = 350.0
+line_channels = 31
+output_contrast = true
+[run]
+channel_batch_size = 4
+output = "result.npz"
+""", encoding="utf-8")
+    nominal = 1.2
+    override = f"illumination.sources.lamp.spectral_luminosity_w_hz={(nominal * luminosity).tolist()}"
+    config = load_config(config_path, (override,))
+    catalogs = prepare_line_catalogs(config)
+    paths = prepare_forward_illumination(config, fields)
+
+    channels = np.linspace(-350., 350., 31)
+    frequency = nu * (1 - channels / _C)
+    incident = 2 * _H * frequency**3 / (_C**2 * np.expm1(_H * frequency / (_K * 3.4)))
+    stokes_in = np.column_stack((incident, np.zeros((incident.size, 3))))
+    width = np.sqrt(_K * kinetic / (17 * _AMU) + micro**2)
+    hydrogen = density / _MASS_PER_H2
+    molecules = hydrogen * abundance
+    depth_factor = einstein_a * (_C / nu)**3 * molecules * escape / (8 * np.pi * np.sqrt(2 * np.pi) * width)
+    band_mean = luminosity[:, None] * np.exp(-opacity[:, None] * columns) / (16 * np.pi**2 * radius**2)
+
+    def reference(scale):
+        intensity = scale * np.array([np.interp(nu, bands, band_mean[:, cell]) for cell in range(2)])
+        photon = intensity / (2 * _H * nu**3 / _C**2)
+        upper = []
+        for occupation, down, t, factor in zip(photon, hydrogen * collision_coefficient, kinetic, depth_factor, strict=True):
+            def imbalance(fraction):
+                tau = factor * (1 - 2 * fraction)
+                beta = -np.expm1(-tau) / tau if tau != 0 else 1.
+                return ((1 - fraction) * (down * np.exp(-energy / t) + beta * einstein_a * occupation)
+                        - fraction * (down + beta * einstein_a * (1 + occupation)))
+
+            upper.append(brentq(imbalance, 0., 0.5, xtol=5e-16))
+        fractions = np.column_stack((1 - np.asarray(upper), upper))
+        spectrum, depth = _reference_spectrum(
+            (line,), (5, 5), 17 * _AMU, kinetic, velocity, magnetic,
+            fractions * molecules[:, None], micro, ds, channels, stokes_in,
+        )
+        return intensity, fractions, spectrum, depth
+
+    intensity, fractions, spectrum, depth = reference(nominal)
+    assert depth.sum(axis=0).max() > 1.
+    scale = np.max(np.abs(spectrum), axis=0)
+    main(["forward", "--config", str(config_path), "--set", override])
+    with np.load(tmp_path / "result.npz", allow_pickle=False) as archive:
+        assert archive["line_oh_excitation_converged"].all()
+        np.testing.assert_array_equal(archive["line_oh_excitation_transition_ids"], [3])
+        np.testing.assert_array_equal(archive["line_oh_excitation_rest_frequency_hz"], [nu])
+        np.testing.assert_allclose(archive["illumination_mean_intensity"][:, 0, 0], nominal * band_mean, rtol=2e-14)
+        np.testing.assert_allclose(archive["line_oh_population_fraction"][0, 0], fractions, rtol=4e-11)
+        np.testing.assert_allclose(archive["line_oh_contrast_iquv"][:, 0, 0] / scale, spectrum / scale, atol=3e-9)
+
+    # Keep the camera boundary independent of the excitation field. A
+    # prescribed per-transition array must give the same local populations.
+    np.savez(tmp_path / "prescribed.npz", **fields, oh_excitation_mean_intensity=intensity[None, None, :, None])
+    main([
+        "forward", "--config", str(config_path), "--set", 'input.path="prescribed.npz"',
+        "--set", "illumination=false", "--set", 'lines.oh.excitation_radiation="prescribed"',
+        "--set", 'run.output="prescribed_result.npz"',
+    ])
+    with np.load(tmp_path / "prescribed_result.npz", allow_pickle=False) as given:
+        np.testing.assert_allclose(given["line_oh_contrast_iquv"][:, 0, 0] / scale, spectrum / scale, atol=3e-9)
+
+    @jax.jit
+    def observe(value):
+        arrays = {**fields, "illumination_source_luminosity_w_hz": value * luminosity[:, None]}
+        return render_forward(config, arrays, line_catalogs=catalogs, illumination=paths)["line_oh_contrast_iquv"][:, 0, 0] / scale
+
+    _, tangent = jax.jvp(observe, (nominal,), (1.,))
+    step = 1e-4
+    expected = (reference(nominal + step)[2] - reference(nominal - step)[2]) / (2 * step * scale)
+    np.testing.assert_allclose(tangent, expected, rtol=2e-7, atol=4e-9)
+    cotangent = np.broadcast_to([0.5, 0.2, -0.1, 0.4], expected.shape)
+    reverse = jax.vjp(observe, nominal)[1](cotangent)[0]
+    np.testing.assert_allclose(reverse, np.sum(cotangent * expected), rtol=2e-7, atol=4e-9)

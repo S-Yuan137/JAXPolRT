@@ -1,0 +1,208 @@
+{
+  "cpu_execution": "Single logical core affinity, 15 synchronized warm calls per operation, separate worker per operation",
+  "baseline_revision": "d3dbbbf1697ec4033bb7ac04e7a363917db66ff4",
+  "baseline": {
+    "forward": {
+      "fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10",
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "device_kind": "cpu",
+      "device_index": 0,
+      "operation": "forward",
+      "tracing_and_lowering_seconds": 0.5150203719999809,
+      "compilation_seconds": 2.6612694699999793,
+      "first_execution_seconds": 0.0220836809999696,
+      "warm_execution_seconds": [
+        0.00013220899995758373,
+        6.476800001564698e-05,
+        5.4612000042197906e-05,
+        8.319500000197877e-05,
+        5.853799996202724e-05,
+        5.0656000041726656e-05,
+        4.822199997533971e-05,
+        0.00010759200000620694,
+        5.488199997216725e-05,
+        4.393599999730213e-05,
+        4.942399999663394e-05,
+        4.448699996828509e-05,
+        4.643900001610746e-05,
+        4.3555000047490466e-05,
+        4.540899999483372e-05
+      ],
+      "warm_execution_median_seconds": 5.0656000041726656e-05,
+      "process_peak_rss_bytes": {
+        "before_tracing": 181501952,
+        "after_tracing_and_lowering": 209149952,
+        "after_compilation": 359170048,
+        "after_first_execution": 359170048,
+        "after_warm_executions": 359170048
+      },
+      "process_peak_rss_scope": "Linux process-wide cumulative high-water resident set, including imports and JAX runtime",
+      "allocator_peak_in_use_bytes": null,
+      "compiler_executable_buffer_estimates": {
+        "argument_bytes": 8,
+        "output_bytes": 41,
+        "alias_bytes": 0,
+        "temporary_bytes": 24160
+      },
+      "converged": true,
+      "relative_scattering_balance_error": 3.1183365407415955e-12,
+      "observable": 0.3163006422657027,
+      "gradient": null
+    },
+    "gradient": {
+      "fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10",
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "device_kind": "cpu",
+      "device_index": 0,
+      "operation": "gradient",
+      "tracing_and_lowering_seconds": 0.6045652299999915,
+      "compilation_seconds": 3.5117675509999913,
+      "first_execution_seconds": 0.0008659819999934371,
+      "warm_execution_seconds": [
+        0.00016132299998616872,
+        0.00011967000000367989,
+        0.00010863300002483811,
+        0.00011337099999764177,
+        0.00010550899997952001,
+        0.00012412699999231336,
+        0.00010629999997036066,
+        0.0001387290000138819,
+        0.00011444199998322802,
+        0.0001058189999980641,
+        0.00010491800003364915,
+        0.00010389699997404023,
+        0.00010362599999780286,
+        0.00010304500000302141,
+        0.00010408700001107718
+      ],
+      "warm_execution_median_seconds": 0.00010629999997036066,
+      "process_peak_rss_bytes": {
+        "before_tracing": 181415936,
+        "after_tracing_and_lowering": 212934656,
+        "after_compilation": 416792576,
+        "after_first_execution": 416792576,
+        "after_warm_executions": 416792576
+      },
+      "process_peak_rss_scope": "Linux process-wide cumulative high-water resident set, including imports and JAX runtime",
+      "allocator_peak_in_use_bytes": null,
+      "compiler_executable_buffer_estimates": {
+        "argument_bytes": 8,
+        "output_bytes": 57,
+        "alias_bytes": 0,
+        "temporary_bytes": 49920
+      },
+      "converged": true,
+      "relative_scattering_balance_error": 3.1183365407415955e-12,
+      "observable": 0.3163006422657027,
+      "gradient": [
+        0.0
+      ]
+    }
+  },
+  "flux_balance": {
+    "forward": {
+      "fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10",
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "device_kind": "cpu",
+      "device_index": 0,
+      "operation": "forward",
+      "tracing_and_lowering_seconds": 0.3804826990000265,
+      "compilation_seconds": 1.7357954189999987,
+      "first_execution_seconds": 0.00259493399994426,
+      "warm_execution_seconds": [
+        0.00018991500002130124,
+        0.00010099200000013298,
+        8.881299999075054e-05,
+        8.237399998733963e-05,
+        8.179299999255818e-05,
+        7.963000001609544e-05,
+        8.959399997365836e-05,
+        7.560400001693779e-05,
+        7.159799997680238e-05,
+        6.989500002418936e-05,
+        9.637499999826105e-05,
+        7.978000002140107e-05,
+        7.612399997469765e-05,
+        6.830299997773182e-05,
+        6.840300000021671e-05
+      ],
+      "warm_execution_median_seconds": 7.978000002140107e-05,
+      "process_peak_rss_bytes": {
+        "before_tracing": 182128640,
+        "after_tracing_and_lowering": 208568320,
+        "after_compilation": 372494336,
+        "after_first_execution": 374984704,
+        "after_warm_executions": 374984704
+      },
+      "process_peak_rss_scope": "Linux process-wide cumulative high-water resident set, including imports and JAX runtime",
+      "allocator_peak_in_use_bytes": null,
+      "compiler_executable_buffer_estimates": {
+        "argument_bytes": 8,
+        "output_bytes": 41,
+        "alias_bytes": 0,
+        "temporary_bytes": 24432
+      },
+      "converged": true,
+      "relative_scattering_balance_error": 9.336041592194316e-12,
+      "observable": 0.31630064226946036,
+      "gradient": null
+    },
+    "gradient": {
+      "fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10",
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "device_kind": "cpu",
+      "device_index": 0,
+      "operation": "gradient",
+      "tracing_and_lowering_seconds": 0.5167911749999803,
+      "compilation_seconds": 2.611323447000018,
+      "first_execution_seconds": 0.004654302000005828,
+      "warm_execution_seconds": [
+        0.0003867819999641142,
+        0.00021463199999516291,
+        0.00015783800000690462,
+        0.00014964500002179193,
+        0.00014011100000743681,
+        0.00016563000002633999,
+        0.0001496049999900606,
+        0.00013822799996887625,
+        0.0001401810000061232,
+        0.00013797799999792915,
+        0.00013289900005020172,
+        0.00013234900001179994,
+        0.0001561050000304931,
+        0.00014336599997477606,
+        0.00013762699995822913
+      ],
+      "warm_execution_median_seconds": 0.00014336599997477606,
+      "process_peak_rss_bytes": {
+        "before_tracing": 181555200,
+        "after_tracing_and_lowering": 212549632,
+        "after_compilation": 426102784,
+        "after_first_execution": 429043712,
+        "after_warm_executions": 429174784
+      },
+      "process_peak_rss_scope": "Linux process-wide cumulative high-water resident set, including imports and JAX runtime",
+      "allocator_peak_in_use_bytes": null,
+      "compiler_executable_buffer_estimates": {
+        "argument_bytes": 8,
+        "output_bytes": 57,
+        "alias_bytes": 0,
+        "temporary_bytes": 43328
+      },
+      "converged": true,
+      "relative_scattering_balance_error": 9.336041592194316e-12,
+      "observable": 0.31630064226946036,
+      "gradient": [
+        1.7693184282238527e-13
+      ]
+    }
+  }
+}

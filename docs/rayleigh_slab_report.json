@@ -1,0 +1,90 @@
+{
+  "jax": "0.12.1",
+  "angular_nodes": 8,
+  "stokes_order": [
+    "I",
+    "Q"
+  ],
+  "optical_depth": 1.4771999999999998,
+  "layer_albedos": [
+    0.725,
+    0.6585365853658537
+  ],
+  "depth_cells": [
+    16,
+    32,
+    64,
+    128
+  ],
+  "peak_normalized_errors": [
+    [
+      0.0024177017169709617,
+      0.011802315613462176
+    ],
+    [
+      0.0006205699070941701,
+      0.003040485664036899
+    ],
+    [
+      0.00015617997493206842,
+      0.0007659032022334158
+    ],
+    [
+      3.911029662168808e-05,
+      0.00019183977946967212
+    ]
+  ],
+  "observed_depth_refinement_orders": [
+    [
+      1.961970619641377,
+      1.9566962517075561
+    ],
+    [
+      1.9903842528468276,
+      1.9890678117155844
+    ],
+    [
+      1.9975891030501334,
+      1.9972601649631299
+    ]
+  ],
+  "relative_source_residuals": [
+    3.279289416607456e-13,
+    1.5400900102487112e-13,
+    3.5470728601581055e-14,
+    7.358055286841503e-14
+  ],
+  "log_parameter_direction_absorption_scattering_blackbody": [
+    [
+      0.23,
+      -0.16
+    ],
+    [
+      -0.13,
+      0.24
+    ],
+    [
+      0.3,
+      -0.25
+    ]
+  ],
+  "peak_normalized_tangent_errors": [
+    3.3143884465051015e-05,
+    0.00020854513144157193
+  ],
+  "peak_normalized_discretized_tangent_errors": [
+    2.8400231527846666e-10,
+    1.6751293766870962e-10
+  ],
+  "flux_adjoint_tangent_relative_difference": 9.196777482484654e-15,
+  "flux_adjoint_exact_reference_relative_error": 1.1991158062088104e-05,
+  "checks": {
+    "reference_rayleigh_intensity_conserved": true,
+    "source_solve_residual_below_1e-10": true,
+    "near_second_order_depth_convergence": true,
+    "finest_errors_below_5e-4": true,
+    "directional_ad_agrees_with_exact_slab_derivative": true,
+    "directional_ad_agrees_with_discretized_finite_difference": true,
+    "flux_adjoint_matches_tangent_and_exact_reference": true
+  }
+}

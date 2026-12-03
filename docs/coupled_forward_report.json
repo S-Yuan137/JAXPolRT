@@ -1,0 +1,56 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "crop": "cats_cho_b1p.1_t900_16.npz",
+  "los_direction": [
+    1.0,
+    -0.6,
+    0.47
+  ],
+  "grid_shape": [
+    6,
+    5,
+    7
+  ],
+  "image_shape": [
+    6,
+    7
+  ],
+  "line_channels": 33,
+  "scaled_opacities_for_finite_depth": true,
+  "peak_depth": 7.428818349224262,
+  "selected_ray_relative_commutator": 0.0002689823960269615,
+  "reference_exponential_relative_error": 1.5549120258234774e-15,
+  "contrast_peak_normalized_error_iquv": [
+    2.0550958988639296e-15,
+    2.782059292093384e-14,
+    2.79364726714639e-14,
+    2.501120947630616e-14
+  ],
+  "absolute_peak_normalized_error_iquv": [
+    2.0550958988639296e-15,
+    2.782059292093384e-14,
+    2.79364726714639e-14,
+    2.501120947630616e-14
+  ],
+  "directional_derivative_relative_error": 2.9182971589082243e-10,
+  "zero_dust_peak_normalized_error": 7.892881678998256e-15,
+  "zero_line_peak_normalized_error": 3.7595395839099785e-15,
+  "adding_independent_contrasts_peak_normalized_i_error": 0.9002644402848233,
+  "weak_signal": {
+    "exact_coupled_contrast_si": 6.069042344191688e-54,
+    "absolute_output_subtraction_si": 0.0,
+    "maximum_relative_contrast_error": 4.440892098500626e-16,
+    "maximum_relative_equal_temperature_gradient_error": 4.440892098500626e-16,
+    "equal_temperature_zero_contrast": true,
+    "receiver_relative_error": 4.440892098500626e-16
+  },
+  "checks": {
+    "finite_depth_noncommuting_transfer": true,
+    "independent_ordered_transfer": true,
+    "analytic_single_process_limits": true,
+    "coupling_changes_observable": true,
+    "matches_independent_directional_derivative": true,
+    "retains_weak_contrast_and_equal_temperature_gradient": true
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "jax": "0.12.1",
+  "polar_nodes": 8,
+  "azimuth_nodes": 4,
+  "transverse_shape": [
+    2,
+    2
+  ],
+  "material_layer_thicknesses_m": [
+    0.72,
+    0.72
+  ],
+  "optical_depth": 1.4544,
+  "layer_albedos": [
+    0.725,
+    0.6585365853658537
+  ],
+  "stokes_order": [
+    "I",
+    "Q"
+  ],
+  "depth_cells": [
+    8,
+    16,
+    32,
+    64
+  ],
+  "peak_normalized_errors": [
+    [
+      0.018797113123882353,
+      0.08789343141444797
+    ],
+    [
+      0.004998440159907207,
+      0.023499815367083465
+    ],
+    [
+      0.0012699986614307457,
+      0.005978656764158224
+    ],
+    [
+      0.0003188031611431354,
+      0.0015012871945973524
+    ]
+  ],
+  "observed_depth_refinement_orders": [
+    [
+      1.9109612535552014,
+      1.903105929822989
+    ],
+    [
+      1.9766509735467355,
+      1.9747561289082707
+    ],
+    [
+      1.9940891366256126,
+      1.9936213985317237
+    ]
+  ],
+  "relative_source_residuals": [
+    4.674038742365675e-14,
+    8.679741129061535e-14,
+    2.2255925966174774e-14,
+    3.4682733084650835e-13
+  ],
+  "max_relative_camera_path_length_error": 2.220446049250313e-16,
+  "max_transverse_stokes_spread_over_peak_i": 0.0,
+  "max_meridian_u_v_over_peak_i": 6.83565721588167e-17,
+  "log_parameter_direction_absorption_scattering_blackbody": [
+    [
+      0.23,
+      -0.16
+    ],
+    [
+      -0.13,
+      0.24
+    ],
+    [
+      0.3,
+      -0.25
+    ]
+  ],
+  "peak_normalized_tangent_errors": [
+    0.00016043991200932452,
+    0.0010060896934535632
+  ],
+  "peak_normalized_discrete_tangent_errors": [
+    2.6825717313621287e-10,
+    1.8078144675096245e-10
+  ],
+  "checks": {
+    "periodic_camera_ray_lengths_match_slab": true,
+    "source_residuals_below_1e-10": true,
+    "transverse_translation_symmetry": true,
+    "meridian_u_and_v_below_1e-10": true,
+    "near_second_order_depth_convergence": true,
+    "finest_iq_agrees_with_continuous_slab": true,
+    "directional_ad_agrees_with_exact_slab_derivative": true,
+    "directional_ad_matches_discrete_finite_difference": true
+  }
+}

@@ -1,0 +1,34 @@
+# Generate the SI input with `python -m examples.cats_scene`.
+# Paths are relative to this TOML file.
+[input]
+format = "npz"
+path = "../build/cats/cloud.npz"
+
+[dust]
+temperature_k = 18.0
+kappa_i_m2_kg = 0.01
+kappa_p_m2_kg = 0.0015
+alignment = 0.8
+background_temperature_k = 2.725
+
+[zeeman]
+temperature_k = 10.0
+rest_frequency_hz = 1667359000.0
+coefficient_hz_per_t = 9.81e9
+sigma_velocity_m_s = 95.0
+# Prescribed LTE normal-triplet opacity for an illustrative line of order-unity depth.
+integrated_extinction_hz_m2_kg = 8e4
+background_temperature_k = 2.725
+
+[observation]
+los_axes = ["+z", "+x"]
+dust_frequencies_hz = [352697009411.7647]
+line_velocity_min_m_s = -1600.0
+line_velocity_max_m_s = 1600.0
+line_channels = 41
+output_contrast = true
+
+[run]
+precision = "float64"
+channel_batch_size = 8
+output = "../build/cats/products.npz"

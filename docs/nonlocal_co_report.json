@@ -1,0 +1,134 @@
+{
+  "jax_version": "0.12.1",
+  "backend": "cpu",
+  "geometry": "plane_parallel",
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "levels": 5,
+  "depth_cells": 9,
+  "positive_angles": 4,
+  "velocity_channels": 151,
+  "slab_thickness_pc": 0.22500000000000003,
+  "hydrogen_density_m3_range": [
+    270000000.0,
+    2050000000.0
+  ],
+  "temperature_k_range": [
+    8.1,
+    21.7
+  ],
+  "center_zone_fractions": [
+    0.2307813037514639,
+    0.4339198937434856,
+    0.27286117474742894,
+    0.0603152799838693,
+    0.002122347773752261
+  ],
+  "peak_optical_depth_1_0_and_2_1": [
+    6.020950733093732,
+    11.311567180482404
+  ],
+  "iterations": 40,
+  "relative_statistical_balance_error": 5.164311549292753e-11,
+  "scipy_scaled_balance_residual": 2.2067007495077712e-13,
+  "minimum_profile_coverage": 0.9999999999995417,
+  "max_absolute_population_error": 1.2383205572064071e-11,
+  "peak_normalized_occupation_error": [
+    2.351089741899509e-11,
+    3.998631314968153e-11,
+    8.314310293937141e-11,
+    5.260547621911786e-11
+  ],
+  "peak_normalized_spectral_error": [
+    3.757506408563433e-11,
+    5.410666662556495e-11,
+    1.1200845661688904e-10,
+    5.4501804663599217e-11
+  ],
+  "peak_normalized_optical_depth_error": [
+    2.1945311433504392e-11,
+    2.3677864516986342e-11,
+    3.624954984291318e-11,
+    6.31745522714868e-11
+  ],
+  "integrated_brightness_k_km_s": [
+    3.723027454814966,
+    2.9116948055093217
+  ],
+  "integrated_2_1_over_1_0": 0.7820771780083562,
+  "directional_derivative_relative_error": 7.330360300906868e-10,
+  "adjoint_projected_relative_error": 1.584136138661852e-09,
+  "refinement": {
+    "double_angle_and_channel_resolution_fractional_brightness_change": [
+      1.1355428915171828e-05,
+      1.5007696347879573e-05
+    ],
+    "half_cell_thickness_fractional_brightness_change": [
+      -0.004638704221473944,
+      -0.015597269925006763
+    ]
+  },
+  "local_escape_comparison": [
+    {
+      "escape_length_pc": 0.025,
+      "converged": true,
+      "maximum_absolute_population_difference": 0.1928612856357066,
+      "spectrum_peak_normalized_error": [
+        0.4227100125198743,
+        0.42859228971892355
+      ],
+      "integrated_brightness_k_km_s": [
+        2.2372267582030547,
+        1.276276968345626
+      ],
+      "fractional_integrated_brightness_change": [
+        -0.39908400210434536,
+        -0.5616721347543923
+      ],
+      "integrated_2_1_over_1_0": 0.5704727800461025
+    },
+    {
+      "escape_length_pc": 0.11250000000000002,
+      "converged": true,
+      "maximum_absolute_population_difference": 0.1283515384428856,
+      "spectrum_peak_normalized_error": [
+        0.22932234216716268,
+        0.24215142607353543
+      ],
+      "integrated_brightness_k_km_s": [
+        3.102894720246803,
+        2.2024202522281104
+      ],
+      "fractional_integrated_brightness_change": [
+        -0.16656679062792024,
+        -0.2435950883104807
+      ],
+      "integrated_2_1_over_1_0": 0.7097953526611855
+    },
+    {
+      "escape_length_pc": 0.22500000000000003,
+      "converged": true,
+      "maximum_absolute_population_difference": 0.0798140924562245,
+      "spectrum_peak_normalized_error": [
+        0.10913279772923007,
+        0.15881678630734256
+      ],
+      "integrated_brightness_k_km_s": [
+        3.4964904689749723,
+        2.6451372132452384
+      ],
+      "fractional_integrated_brightness_change": [
+        -0.060847519549450335,
+        -0.09154722938672011
+      ],
+      "integrated_2_1_over_1_0": 0.7565120616561224
+    }
+  ],
+  "checks": {
+    "finite_optical_depth_both_observed_lines": true,
+    "converged_and_two_sided_profiles_resolved": true,
+    "populations_and_radiation_match_independent_solution": true,
+    "full_spectra_and_depth_match_independent_solution": true,
+    "implicit_directional_derivative_matches_independent_reference": true,
+    "local_escape_comparison_converged": true
+  }
+}
