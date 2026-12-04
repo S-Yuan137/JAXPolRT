@@ -232,4 +232,4 @@ PY
 - 非局域激发阶段使用开放黑体边界。速率平衡暂不包含内部的尘埃或恒星连续谱传输、跃迁重叠和脉泽反馈。根据求解后的布居进行相机计算时，可以单独指定谱线窗口中的热尘埃模型。
 - 几何准备面向规则笛卡尔网格。更换网格形状、网格间距或角度规则时重新准备几何。为分子云模型增加能级或方向时，请同时检查速率残差、线型面积、有限差分、空间分辨率和内存占用。
 
-[M19 非 LTE Zeeman 相机与输入](../forward.zh-CN.md#non-lte-polarized-spectra) · [里程碑与验收算例](../milestones.zh-CN.md#forward-roadmap) · [三维激发技术参考](../nonlocal_cartesian.zh-CN.md)
+[M19 非 LTE Zeeman 相机与输入](../forward.zh-CN.md#non-lte-polarized-spectra) · [里程碑与验收算例](../../benchmarks/milestones.zh-CN.md#forward-roadmap) · [三维激发技术参考](../nonlocal_cartesian.zh-CN.md)

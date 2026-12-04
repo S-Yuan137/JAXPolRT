@@ -25,9 +25,14 @@ jobs:
       - run: python -m pytest -q
         env:
           JAX_ENABLE_X64: '1'
-      - run: python benchmarks/scattering_decimal_audit.py --strict
-      - run: python -m benchmarks.mueller_cartesian
-      - run: python -m benchmarks.aligned_cartesian
+      - run: python benchmarks/scattering_decimal_audit.py --strict --report benchmarks/results/local/scattering_decimal_report.json
+      - run: python -m benchmarks.mueller_cartesian --report benchmarks/results/local/mueller_cartesian_report.json
+      - run: python -m benchmarks.aligned_cartesian --report benchmarks/results/local/aligned_cartesian_report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cpu-benchmark-reports
+          path: benchmarks/results/local/*.json
   scientific-stress:
     if: github.event_name == 'workflow_dispatch' && inputs.strict_stress
     runs-on: ubuntu-latest
@@ -37,9 +42,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test,prototype]'
-      - run: python benchmarks/scientific_stress.py --strict --report stress_report.json
+      - run: python benchmarks/scientific_stress.py --strict --report benchmarks/results/local/scientific_stress_report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: scientific-stress-report
-          path: stress_report.json
+          path: benchmarks/results/local/scientific_stress_report.json

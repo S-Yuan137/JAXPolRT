@@ -178,4 +178,4 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 
 对于 $N$ 个体素、$A$ 个漫射方向和每条体素射线 $L$ 个填充后路径段，几何信息存储 $O(ANL)$ 个索引与长度。漫射状态含 $4AN$ 个强度值，角度相矩阵算子含 $16A^2$ 个系数。完整计算角度散射源项约需 $O(NA^2)$，一次形式传输约需 $O(ANL)$。实现按方向分阶段传输，避免在每个体素构建完整的角度对张量。相机对每个方向复用发射率，并按射线块工作。反向求导通过求解转置方程进行，无需保存迭代历史。内存还包括 Krylov 向量、几何数据和编译中间缓冲区。评估不同规模云体时，请分别报告主机内存和设备内存。[几何存储估算与流式方案](scattering_scalability.zh-CN.md)
 
-独立基准采用有限光深笛卡尔立方体、一个恒星光源和偏振边界照明，比较完整角向场、相机的绝对 Stokes 量和对比度，以及五个物理控制参数的导数。[基准与复现命令](milestones.zh-CN.md#m21a-validation-for-tabulated-polarized-scattering) · [数值与资源报告](mueller_cartesian_report.json)
+独立基准采用有限光深笛卡尔立方体、一个恒星光源和偏振边界照明，比较完整角向场、相机的绝对 Stokes 量和对比度，以及五个物理控制参数的导数。[基准与复现命令](../benchmarks/milestones.zh-CN.md#m21a-validation-for-tabulated-polarized-scattering) · [数值与资源报告](../benchmarks/results/mueller_cartesian_report.json)

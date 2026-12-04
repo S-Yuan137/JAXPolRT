@@ -15,7 +15,7 @@ DENSITY_UNIT = 1e9 * 2.8 * HYDROGEN_MASS
 VELOCITY_UNIT = np.sqrt(BOLTZMANN_CONSTANT * 10.0 / (2.33 * HYDROGEN_MASS * 0.1))
 MAGNETIC_FIELD_UNIT = VELOCITY_UNIT * np.sqrt(VACUUM_PERMEABILITY * DENSITY_UNIT)
 CELL_LENGTH = 2.0 * PARSEC / 256
-CATS_CROP = Path(__file__).resolve().parents[1] / "examples" / "data" / "cats_cho_b1p.1_t900_16.npz"
+CATS_CROP = Path(__file__).resolve().parent / "data" / "cats_cho_b1p.1_t900_16.npz"
 
 
 def load_crop(path):

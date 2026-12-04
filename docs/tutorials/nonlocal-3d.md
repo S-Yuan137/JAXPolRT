@@ -232,4 +232,4 @@ Start with a collision-enabled M19 `zeeman_escape_probability` line, its matchin
 - The non-local excitation stage uses open blackbody boundaries. Dust or stellar continuum transport, transition overlap and maser feedback inside that rate balance are outside this implementation. The camera's line-window thermal dust settings can still be supplied as separate inputs after solving the populations.
 - Geometry is prepared for a regular Cartesian grid. Use new geometry when changing the grid shape, cell spacing or angular rule. To model a molecular cloud with more levels or directions, check the rate residual, profile area, finite differences, spatial resolution and memory together.
 
-[M19 non-LTE Zeeman camera and inputs](../forward.md#non-lte-polarized-spectra) · [Milestones and acceptance cases](../milestones.md#forward-roadmap)
+[M19 non-LTE Zeeman camera and inputs](../forward.md#non-lte-polarized-spectra) · [Milestones and acceptance cases](../../benchmarks/milestones.md#forward-roadmap)

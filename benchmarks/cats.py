@@ -3,12 +3,18 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from cats_data import (
+# Keep direct benchmark scripts able to consume the checkout's example data.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from benchmarks.radmc3d import run_radmc3d
+from examples.cats_data import (
     BOLTZMANN_CONSTANT, CATS_CROP, CELL_LENGTH, DENSITY_UNIT, HYDROGEN_MASS, MAGNETIC_FIELD_UNIT, PARSEC,
     VELOCITY_UNIT, load_crop,
 )
@@ -19,7 +25,6 @@ from jaxpolrt import (
     thermal_dust_emissivity,
     weak_zeeman_emissivity,
 )
-from radmc3d import run_radmc3d
 
 
 LIGHT_SPEED = 299_792_458.0

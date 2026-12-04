@@ -8,7 +8,7 @@
 
 该 $16^3$ 数据块取自天体物理湍流模拟目录（CATS）的 `MHD/256/b1p.1/t_900` 快照。原始模拟在 $256^3$ 周期网格上计算受驱动的等温 MHD 湍流。按上游说明，`b1p.1` 模型的声速马赫数约为 2，阿尔芬马赫数约为 0.7。[裁剪数据 NPZ](cats_cho_b1p.1_t900_16.npz) · [Cho-ENO 目录](https://www.mhdturbulence.com/cho) · [原始 FITS 文件](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/) · [上游 README](https://www.mhdturbulence.com/_files/ugd/91f447_5c54280d86ed4b3ead65ce901c2a838a.pdf)
 
-裁剪取各轴零基索引 `[120:136]` 的单元，数组 `density`、`velocity` 和 `magnetic_field` 保留原始无量纲代码单位。空间轴为 `(x, y, z)`，速度和磁场的末轴为 XYZ 分量。示例自行指定物理单位换算。[裁剪脚本与 FITS 校验和](../../benchmarks/fetch_cats.py) · [示例物理尺度](../../benchmarks/cats_data.py)
+裁剪取各轴零基索引 `[120:136]` 的单元，数组 `density`、`velocity` 和 `magnetic_field` 保留原始无量纲代码单位。空间轴为 `(x, y, z)`，速度和磁场的末轴为 XYZ 分量。示例自行指定物理单位换算。[裁剪脚本与 FITS 校验和](../../benchmarks/fetch_cats.py) · [示例物理尺度](../cats_data.py)
 
 此裁剪文件的 SHA‑256 为 `b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8`。
 

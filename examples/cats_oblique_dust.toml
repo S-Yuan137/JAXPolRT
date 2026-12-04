@@ -1,0 +1,26 @@
+# Generate the SI input with `python -m examples.cats_scene`.
+# Paths are relative to this TOML file.
+[input]
+format = "npz"
+path = "../build/cats/cloud.npz"
+
+[dust]
+temperature_k = 18.0
+kappa_i_m2_kg = 0.01
+kappa_p_m2_kg = 0.0015
+alignment = 0.8
+background_temperature_k = 2.725
+
+[observation]
+dust_frequencies_hz = [352697009411.7647]
+output_contrast = true
+
+[observation.oblique]
+los_direction = [1.0, 1.0, 1.0]
+sky_up = [0.0, 0.0, 1.0]
+subpixels = 2
+column_density = true
+
+[run]
+precision = "float64"
+output = "../build/cats/oblique_dust.npz"

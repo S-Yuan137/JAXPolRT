@@ -2,7 +2,7 @@
 
 [English](polaris_normalization.md) · 简体中文
 
-在相同分子柱密度下，OH 1665 和 1667 MHz 谱线揭示了 POLARIS 固定版本 `03280f5a555952bd5c6c3dcd7c881454ed637c24` 的 LTE 相机归一化差异。其标量路径与标量 Einstein A 不透明度一致。提供塞曼目录后，Stokes I 光深的频率积分值加倍。该现象在零磁场、有限斜磁场、光学薄柱和光学厚柱中均成立。[审计脚本](../benchmarks/polaris_normalization_audit.py) · [固定版本的 POLARIS 源代码](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24)
+在相同分子柱密度下，OH 1665 和 1667 MHz 谱线揭示了 POLARIS 固定版本 `03280f5a555952bd5c6c3dcd7c881454ed637c24` 的 LTE 相机归一化差异。其标量路径与标量 Einstein A 不透明度一致。提供塞曼目录后，Stokes I 光深的频率积分值加倍。该现象在零磁场、有限斜磁场、光学薄柱和光学厚柱中均成立。[审计脚本](polaris_normalization_audit.py) · [固定版本的 POLARIS 源代码](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24)
 
 ## Einstein A 与偶极归一化
 
@@ -36,7 +36,7 @@ $$
 
 ## 同柱密度下的可执行审计
 
-审计采用两个均匀的 10 K 柱，长度分别为 $10^{14}$ 和 $10^{18}$ m。两柱均取 $n_{\rm H_2}=10^8\,\mathrm{m^{-3}}$、OH 丰度 $3\times10^{-7}$、微湍流高斯标准差 70 m/s、覆盖 $\pm1600$ m/s 的 65 个通道和 2.725 K 背景。用程序原始的标量和塞曼路径渲染每个柱，其中分裂传输分别测试零磁场和 $\mathbf B=(3,2,2)\times10^{-8}\,\mathrm{T}$。JAXPolRT 使用相同的分子柱密度和标准 Einstein A 传输系数。所有比较中，外部程序的存储丰度均为 float32 精度。[审计脚本](../benchmarks/polaris_normalization_audit.py)
+审计采用两个均匀的 10 K 柱，长度分别为 $10^{14}$ 和 $10^{18}$ m。两柱均取 $n_{\rm H_2}=10^8\,\mathrm{m^{-3}}$、OH 丰度 $3\times10^{-7}$、微湍流高斯标准差 70 m/s、覆盖 $\pm1600$ m/s 的 65 个通道和 2.725 K 背景。用程序原始的标量和塞曼路径渲染每个柱，其中分裂传输分别测试零磁场和 $\mathbf B=(3,2,2)\times10^{-8}\,\mathrm{T}$。JAXPolRT 使用相同的分子柱密度和标准 Einstein A 传输系数。所有比较中，外部程序的存储丰度均为 float32 精度。[审计脚本](polaris_normalization_audit.py)
 
 | 谱线 | 光学薄柱的 POLARIS 标量峰值 $\tau$ | 光学厚柱的 POLARIS 标量峰值 $\tau$ | 光学厚柱的 POLARIS 分裂峰值 $\tau$，零磁场 | 分裂与标量的积分比相对于 2 的最大绝对误差 |
 | --- | ---: | ---: | ---: | ---: |
@@ -55,13 +55,13 @@ python benchmarks/polaris_normalization_audit.py \
 
 ## 纵向比较的适用范围
 
-历史 OH 报告保留了同柱密度的绝对值比较及其失败结果。约定匹配图将光深系数加倍，并对齐目录能级差、源项及符号约定，以重现固定版本相机。历史 H I 报告在两次强度比较中都向 JAXPolRT 提供了目录未分裂不透明度的两倍，其中一次标为 “raw”。该比较衡量给定该系数时的分裂线型和传输。[历史 OH 原始与约定匹配计算](../benchmarks/polaris_oh_reference.py) · [历史 H I 外部给定不透明度](../benchmarks/polaris_zeeman.py)
+历史 OH 报告保留了同柱密度的绝对值比较及其失败结果。约定匹配图将光深系数加倍，并对齐目录能级差、源项及符号约定，以重现固定版本相机。历史 H I 报告在两次强度比较中都向 JAXPolRT 提供了目录未分裂不透明度的两倍，其中一次标为 “raw”。该比较衡量给定该系数时的分裂线型和传输。[历史 OH 原始与约定匹配计算](polaris_oh_reference.py) · [历史 H I 外部给定不透明度](polaris_zeeman.py)
 
 ## 固定柱密度下的 H I 统计权重
 
 超精细能级 $F_l=0$ 和 $F_u=1$ 的物理统计权重由 $g=2F+1$ 给出，即 $(g_l,g_u)=(1,3)$。固定版本的气体目录规定 $(3,3)$，塞曼目录则分辨一个下磁子能级和三个上磁子能级。令 $r=e^{-\Delta E/(kT)}$。Einstein 不透明度中的物理布居因子为 $3(1-r)/(1+3r)$，标量目录给出 $(1-r)/(1+r)$。固定版本的分裂 LTE 求解中，下能级只有一个磁子能级，因此保留目录权重 3。其布居为 $3/Z$，每个上磁子能级的布居为 $r/Z$，其中 $Z=3+3r$。每个分辨出的跃迁均有 $B_{lu}=B_{ul}^{\rm major}/3$ 和 $B_{ul}=B_{ul}^{\rm major}$，净占据因子为 $(1-r)/Z$。三个分支和相机因子 2 给出积分分裂不透明度因子 $2(1-r)/(1+r)$。取共同能级差时，外部程序的分裂积分与物理积分之比为 $2(1+3r)/[3(1+r)]$。[H I 气体目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/h1.dat) · [H I 分裂目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/h1_zeeman.dat) · [LTE 布居权重](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/GasSpecies.cpp#L60-L82) · [分裂 Einstein 系数](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/GasSpecies.cpp#L1724-L1773)
 
-在 80 K、柱密度 $8\times10^{24}\,\mathrm{m^{-2}}$ 时，计入目录能级差与静止频率对应的能级差之间的小差异，固定版本可执行程序的标量积分不透明度是物理值的 0.666525 倍，零磁场和有限磁场的分裂结果均为 1.333050 倍。每项测得的积分与源码预测的相对差都在 $2.14\times10^{-10}$ 内。采用同柱密度的物理不透明度时，JAXPolRT 的 Stokes I 和 V 与原始 POLARIS 谱线的差异分别为对应峰值的 10.2% 和 11.7%。这一权重 3 已出现在 2018 年仓库迁移后的首个公开目录快照中，其最初依据仍待核实。[首个公开目录快照](https://github.com/polaris-MCRT/POLARIS/blob/e82fec04a48c2799f89c894138981e0e337402f1/input/gas/h1.dat) · [H I 目录审计代码](../benchmarks/polaris_zeeman.py) · [H I 目录报告](polaris_hi_catalog_report.json)
+在 80 K、柱密度 $8\times10^{24}\,\mathrm{m^{-2}}$ 时，计入目录能级差与静止频率对应的能级差之间的小差异，固定版本可执行程序的标量积分不透明度是物理值的 0.666525 倍，零磁场和有限磁场的分裂结果均为 1.333050 倍。每项测得的积分与源码预测的相对差都在 $2.14\times10^{-10}$ 内。采用同柱密度的物理不透明度时，JAXPolRT 的 Stokes I 和 V 与原始 POLARIS 谱线的差异分别为对应峰值的 10.2% 和 11.7%。这一权重 3 已出现在 2018 年仓库迁移后的首个公开目录快照中，其最初依据仍待核实。[首个公开目录快照](https://github.com/polaris-MCRT/POLARIS/blob/e82fec04a48c2799f89c894138981e0e337402f1/input/gas/h1.dat) · [H I 目录审计代码](polaris_zeeman.py) · [H I 目录报告](results/polaris_hi_catalog_report.json)
 
 ```bash
 python benchmarks/polaris_zeeman.py \
@@ -73,11 +73,11 @@ python benchmarks/polaris_zeeman.py \
 
 ## 斜磁场色散与 Stokes 约定
 
-在正频场约定 $e^{i(kz-\omega t)}$ 下，投影球基偶极的相干矩来定义物理复线型。含阻尼的正频极化率正比于 $1/(\omega_0-\omega-i\gamma)$。将其写作 $i$ 乘以复 Lorentz 线型，再对高斯速度分布取平均，得到 $i$ 乘以复 Voigt 线型。Voigt 线型实部决定吸收，虚部经 Jones 传播决定相位。记 $\eta$ 为实四矢量，$\rho$ 为虚部对应的偏振三矢量，且 $K_{QU}=+\rho_V$。正的 $\rho_V$ 沿光线将 Q 向 U 旋转。[独立的偶极投影](../benchmarks/anomalous_reference.py) · [物理 Stokes 传输](../jaxpolrt/dispersive.py)
+在正频场约定 $e^{i(kz-\omega t)}$ 下，投影球基偶极的相干矩来定义物理复线型。含阻尼的正频极化率正比于 $1/(\omega_0-\omega-i\gamma)$。将其写作 $i$ 乘以复 Lorentz 线型，再对高斯速度分布取平均，得到 $i$ 乘以复 Voigt 线型。Voigt 线型实部决定吸收，虚部经 Jones 传播决定相位。记 $\eta$ 为实四矢量，$\rho$ 为虚部对应的偏振三矢量，且 $K_{QU}=+\rho_V$。正的 $\rho_V$ 沿光线将 Q 向 U 旋转。[独立的偶极投影](anomalous_reference.py) · [物理 Stokes 传输](../jaxpolrt/dispersive.py)
 
 在 $(Q,U,V)$ 上令 $D=\operatorname{diag}(1,1,-1)$。在比较中对齐目录能量、线宽和常数后，固定版本相机的原始对称系数为 $2(\eta_I,D\boldsymbol\eta_P)$。按相机 y 方向量取方位角，并应用其方向乘子，恢复相同的 Q 和 U 吸收符号。其分支频偏和圆偏振投影给出相反的 V 符号。在反对称块中，B 族矩阵相对于 A 族矩阵反转横向分量的符号，分裂路径还将线型虚部除以 2。因此原始 $\rho$ 为 $-\rho_{\rm physical}$。将外部程序输出转换为共同的 V 约定时，反对称旋转矢量按 $\det(D)D=-D$ 变换。在共同基底下，外部程序的不透明度为 $2\eta$，色散为 $(\rho_Q,\rho_U,-\rho_V)$。因子 2 作用于吸收，在共同 V 约定下圆偏振色散的符号仍然相反。[固定版本的方位角](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/GridBasic.cpp#L4729-L4738) · [固定版本的复线型参数和因子](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/GasSpecies.cpp#L1069-L1090) · [固定版本的对称和反对称投影块](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/MathFunctions.cpp#L1182-L1264)
 
-可执行审计使用两个有顺序的传输层，温度不同，磁场为斜向，并以同一入射强度分别输入两种相反偏振。两次输出平均得到无偏振入射时的出射谱。半差分离偏振传输矩阵的作用并消去热发射。峰值标量光深为 3.80 和 10.48。SciPy Voigt 线型和稠密矩阵指数重现相机的带符号 IQUV，误差在无偏振入射时为相应对比度峰值的 $3.91\times10^{-7}$，在偏振入射时为相应半差峰值的 $3.30\times10^{-6}$。在保持外部程序不透明度相同的情况下，仅改变圆偏振色散符号，每条谱线至少一个 QUV 分量的变化达到其半差峰值的 28% 或更高。独立的物理计算使用统一归一化的 Einstein A 不透明度和完整复 Voigt 线型。其全 Stokes 对比度与 JAXPolRT 相符，误差为峰值的 $2.87\times10^{-15}$。对单层磁场加性扰动计算中心有限差分，与 JAX JVP 的差约为峰值的 $2.03\times10^{-10}$。非 LTE 磁子能级取向及固定版本之后的变化仍待研究。[斜磁场审计脚本](../benchmarks/polaris_dispersion_audit.py) · [数值报告](polaris_dispersion_report.json)
+可执行审计使用两个有顺序的传输层，温度不同，磁场为斜向，并以同一入射强度分别输入两种相反偏振。两次输出平均得到无偏振入射时的出射谱。半差分离偏振传输矩阵的作用并消去热发射。峰值标量光深为 3.80 和 10.48。SciPy Voigt 线型和稠密矩阵指数重现相机的带符号 IQUV，误差在无偏振入射时为相应对比度峰值的 $3.91\times10^{-7}$，在偏振入射时为相应半差峰值的 $3.30\times10^{-6}$。在保持外部程序不透明度相同的情况下，仅改变圆偏振色散符号，每条谱线至少一个 QUV 分量的变化达到其半差峰值的 28% 或更高。独立的物理计算使用统一归一化的 Einstein A 不透明度和完整复 Voigt 线型。其全 Stokes 对比度与 JAXPolRT 相符，误差为峰值的 $2.87\times10^{-15}$。对单层磁场加性扰动计算中心有限差分，与 JAX JVP 的差约为峰值的 $2.03\times10^{-10}$。非 LTE 磁子能级取向及固定版本之后的变化仍待研究。[斜磁场审计脚本](polaris_dispersion_audit.py) · [数值报告](results/polaris_dispersion_report.json)
 
 ```bash
 python benchmarks/polaris_dispersion_audit.py \

@@ -1,0 +1,34 @@
+# Scientific benchmarks
+
+English · [简体中文](README.zh-CN.md)
+
+Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md).
+
+## Run from a checkout
+
+Use Python 3.12 or later and the package-pinned JAX 0.12.1. The drivers below enable FP64. The `prototype` extra provides SciPy and Matplotlib. Add `benchmark` for external comparisons that read FITS, including POLARIS.
+
+```sh
+python -m pip install -e '.[test,prototype,benchmark]'
+python benchmarks/rayleigh_slab.py \
+  --output-dir benchmarks/results/local/rayleigh-slab \
+  --plot benchmarks/results/local/rayleigh-slab/diagnostics.png
+python benchmarks/scientific_stress.py --strict \
+  --report benchmarks/results/local/scientific_stress_report.json
+```
+
+The slab driver compares against a continuous polarized transfer solution. The stress driver checks forward solutions, tangent derivatives and projected adjoints against independent references. Keep local reruns under the ignored `benchmarks/results/local/` directory or in a temporary directory. Use a fresh working directory for each external run so its inputs and provenance stay together. Select reports and figures for version control after reviewing the comparison. [Stress coverage and retained failures](scientific_review.md#stress-coverage-and-retained-discrepancies)
+
+## External comparisons
+
+| Reference | What to run | What the comparison tests |
+| --- | --- | --- |
+| RADMC-3D | With the pinned executable, run `python -m benchmarks.radmc_rayleigh_slab --radmc3d /path/to/radmc3d --output-dir benchmarks/results/local/radmc-rayleigh`. | Compares emergent Stokes from a plane-parallel Rayleigh slab against Monte Carlo images from multiple seeds. [Case and sampling](milestones.md#self-consistent-rayleigh-slab) · [Report](results/radmc_rayleigh_slab_report.json) · [Thin CATS comparison](milestones.md#thin-cats-dust-and-zeeman-reference) |
+| POLARIS | Use the pinned executable and corresponding scalar and Zeeman OH catalogs with `python benchmarks/polaris_normalization_audit.py`. The audit page lists the full command and catalog names. | Tests raw integrated opacity at identical OH columns against the Einstein-A calculation. The raw split-opacity discrepancy remains in the archive. [Audit and reproduction](polaris_normalization.md#executable-audit-on-identical-columns) · [Report](results/polaris_normalization_report.json) |
+| LOC | Use an unmodified pinned `LOC_OT.py`, public two-partner LAMDA CO data and a Python environment with PyOpenCL and a CPU OpenCL platform. Run `python benchmarks/nonlocal_loc.py` for the camera and `python benchmarks/loc_reference_checks.py` for the collision and thermal reference checks. | The synchronized camera tests propagation at fixed final populations. The separate full-box thermal test records a failed reference criterion. [Commands and scope](scientific_review.md) · [Camera](results/loc_synchronized_camera_report.json) · [Reference checks](results/loc_reference_checks_report.json) |
+
+See the [pinned reference revisions](scientific_review.md#reproducibility-and-resources), [milestones](milestones.md) and [derivative audit](audit_derivatives.md) for the full comparison scope and remaining discrepancies.
+
+## Continuous integration
+
+The numerical regression workflow runs the CPU test suite and selected independent numerical checks on pushes and pull requests. Download the independent-check reports as `cpu-benchmark-reports`. To run the full `--strict` stress job on GitHub, manually dispatch **Numerical regression** with `strict_stress` enabled. Download its separate `scientific-stress-report` from **Artifacts**. [Workflow](../.github/workflows/numerical-regression.yml)

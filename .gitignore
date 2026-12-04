@@ -5,3 +5,4 @@ __pycache__/
 build/
 dist/
 /examples/data/core_snap042id001.pickle
+/benchmarks/results/local/

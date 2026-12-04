@@ -13,23 +13,11 @@ jaxpolrt forward --help
 
 ## Run the CoreFinder example
 
-The example renders thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. It uses the CoreFinder snapshot at revision `e28ef77c03b624b548e5e9427e202e055755042a`. The fixture includes a $135\times189\times90$ grid, a cell size of 0.005 pc, density in solar masses per cubic parsec, and Cartesian velocity in pc/Myr. The loader converts these to SI. The example supplies the simulation gas temperature of 10 K and the magnetic calibration of 14.4 μG per 5.044982 code units, which gives $2.854321383108998\times10^{-10}$ T per code unit. The simulation has no dust physics, so the example uses an estimated uniform dust temperature of 12 K. Dust opacities, alignment and the OH abundance are model choices in the text file. [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder fixture](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
-
-Download the pinned snapshot into the example data directory and verify its checksum. Run the following from the repository root. The configured output is `build/corefinder/products.npz`.
-
-```sh
-curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
-  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
-echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -
-
-jaxpolrt forward --config examples/corefinder_forward.toml
-```
-
-Relative paths are resolved from the TOML file's directory. Repeat `--set section.key=value` to override any setting and use TOML literals for the values. For example, `--set 'observation.los_axis="-x"'` directs the line of sight along the grid's negative x axis, and `--set 'observation.line_channels=33'` changes the spectral sampling. With command-line settings alone, paths are relative to the current directory. Add `--print-config` to inspect the resolved configuration before running.
-
-The default uses the entire stored cuboid. Set `input.core_mask_only=true` to use the stored threshold mask, with zero density outside the selected region. If a file contains several masks, use `input.core_mask_threshold` to select one. The example fixture has one mask at threshold `-2`. The CoreFinder reader uses a restricted decoder for the stored CoreCube state and numeric NumPy data. [CoreFinder reader](../jaxpolrt/corefinder.py)
+The walkthrough covers downloading and verifying the pinned cloud snapshot, setting its physical calibration and rendering thermal dust at 450 and 850 μm and the OH 1667.359 MHz main line. The CoreFinder reader uses a restricted decoder for the stored CoreCube state and numeric NumPy data. [CoreFinder tutorial](tutorials/corefinder-cloud.md#1-download-and-render-the-snapshot) · [Example TOML](../examples/corefinder_forward.toml) · [CoreFinder reader](../jaxpolrt/corefinder.py)
 
 ## Configure a scene
+
+Relative paths resolve from the TOML file's directory. Repeat `--set section.key=value` to override settings with TOML literals. With command-line settings alone, paths resolve from the current directory. Add `--print-config` to inspect the resolved configuration before running.
 
 | Section | Settings |
 | --- | --- |
@@ -262,7 +250,7 @@ solution = solve_rayleigh_cartesian(
 )
 ```
 
-Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Dust properties stay explicit inputs. [Milestone table](milestones.md#forward-roadmap)
+Here `absorption_m_inv` and `scattering_m_inv` have axes `(frequency, x, y, z)`. The Rayleigh solve includes multiple scattering of the stellar and diffuse fields and uses the supplied dust thermal intensity. `render_rayleigh_cartesian` can transmit a specified diffuse background along the camera direction. The prepared paths store segments for every source and target cell. The radiometry processes spectral and source gathers in blocks. Dust properties stay explicit inputs. [Milestone table](../benchmarks/milestones.md#forward-roadmap)
 
 ### Illumination from TOML and model files
 
@@ -320,7 +308,7 @@ jaxpolrt forward --config forward.toml \
 
 For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
 
-The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](milestones.md#forward-roadmap)
+The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](../benchmarks/milestones.md#forward-roadmap)
 
 ### Tabulated polarized scattering
 
@@ -361,7 +349,7 @@ def predict(params, data):
 image = jax.jit(predict)(parameters, fields)
 ```
 
-The tree includes active opacities, abundances, alignment, thermal background temperatures, local escape lengths and collider fractions. Beam widths, position angle, distance, receiver edges and supported frequency/velocity grids are included when configured. Hold tree structure, leaf shapes, pixel geometry and beam support fixed during differentiation. For an oblique camera, prepare it outside JIT and supply it to `render_forward` too. Keep parameters within the physical domain and receiver edges ordered. The domain boundaries and changes in overlap topology can have one-sided or undefined derivatives. [Independent gradient and residual audit](scientific_review.md)
+The tree includes active opacities, abundances, alignment, thermal background temperatures, local escape lengths and collider fractions. Beam widths, position angle, distance, receiver edges and supported frequency/velocity grids are included when configured. Hold tree structure, leaf shapes, pixel geometry and beam support fixed during differentiation. For an oblique camera, prepare it outside JIT and supply it to `render_forward` too. Keep parameters within the physical domain and receiver edges ordered. The domain boundaries and changes in overlap topology can have one-sided or undefined derivatives. [Independent gradient and residual audit](../benchmarks/scientific_review.md)
 
 File inputs and direct Python inputs use the same physical names once loaded. Native NPZ data use the array names below and SI units. CoreFinder conversion is applied at its file-loading boundary.
 
@@ -476,7 +464,10 @@ with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
     velocity = product["line_velocity_receding_m_s"]
     frequency_offset = product["line_frequency_offset_hz"]
     stokes = product["zeeman_iquv"]
-    contrast = stokes - product["zeeman_boundary_iquv"][:, None, None, :]
+    contrast = (
+        product["zeeman_contrast_iquv"] if "zeeman_contrast_iquv" in product
+        else stokes - product["zeeman_boundary_iquv"][:, None, None, :]
+    )
     print(metadata["los_axis"], metadata["observer_side"], contrast.shape)
 ```
 
@@ -488,28 +479,16 @@ When there are several views, a key such as `view_pz__line_oh_iquv` denotes the 
 
 ## CoreFinder validation
 
-The full fixture yields dust IQUV with shape `(2, 135, 189, 4)` and OH IQUV with shape `(49, 135, 189, 4)`. Independent transfer on 16 sampled rays through all 90 depth cells gives maximum differences of $4.20\times10^{-13}$ in dust and $7.02\times10^{-14}$ in OH, normalized by the peak of each nonzero Stokes component. A separate two-layer analytic test uses both opposite views to check propagation order, the velocity sign and the signed circular components.
+The benchmark record covers independent ray propagation, SI and CGS agreement, frequency precision and the sensitivity of the Zeeman map to channel sampling. [CoreFinder validation record](../benchmarks/results/corefinder-validation.md)
 
 ## Dust polarization and Zeeman maps
 
-Use finer sampling for the derivative fit than for an overview spectrum. The following reproduces the 385-channel maps for the full stored cuboid at the native 0.005 pc pixel scale. The example uses the calibrated CoreFinder TOML and its input path above. The map script reads the source path from the forward metadata. If the archive was generated from a different checkout, add `--core examples/data/core_snap042id001.pickle` to use the downloaded copy in this checkout.
+Use the tutorial's plotting workflow for signed dust Q and U, linear polarization fraction, and a line-of-sight field estimate from the OH spectra. It shows how to refine the velocity sampling and interpret the residual. [CoreFinder map tutorial](tutorials/corefinder-cloud.md#3-render-dust-and-magnetic-field-maps)
 
-```sh
-python -m pip install -e '.[prototype]'
-jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'observation.line_channels=385' \
-  --set 'run.output="../build/corefinder/products_fine.npz"'
-python examples/corefinder_maps.py build/corefinder/products_fine.npz --output-dir build/corefinder/maps
-```
+## Unit conversion and precision
 
-The dust maps use continuum contrast relative to the unpolarized incident background. The linear polarization fraction is $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$ wherever this denominator is positive. The sticks show electric vectors at angle $\tfrac12\operatorname{atan2}(U,Q)$ in the camera sky basis. They have a $180^\circ$ ambiguity. The sky plane is $(-x,+y)$ for this view. [Dust polarization figure](corefinder_dust_polarization.png)
-
-The OH map fits $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$ using the background-subtracted line, with $a$ a fitted nuisance coefficient. The fit uses `line_frequency_offset_hz` in decreasing order as receding velocity increases. A constant frequency shift leaves $\mathrm{d}I/\mathrm{d}\nu$ unchanged. The comparison map shows the simulated field weighted by mass along the same rays. The plots include both fields, their signed difference and the relative residual in Stokes V. This noiseless calculation has a median absolute difference of 0.64 μG between the two fields and a median relative V residual of 10.3%. The fit is an effective one-field summary of each finite-depth spectrum. Over the same field of view, keeping 193 of the 385 channels changes the median fitted field by 0.12 μG in absolute value, and keeping 49 changes it by 2.33 μG. [Zeeman figure](corefinder_zeeman.png) · [Map statistics](corefinder_maps_report.json)
-
-### Unit conversion and precision
-
-The snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc}^{-3}$ and length and time in pc and Myr. CoreFinder's velocity convention for this snapshot is pc/Myr. JAXPolRT converts these astronomical units to SI at load time and uses the supplied magnetic normalization. Independently integrating the dust transfer in g–cm–s CGS along 16 sampled rays gave a maximum agreement error of $2.35\times10^{-13}$ of peak after conversion of the emergent intensity to SI.
+The CoreFinder snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc}^{-3}$ and length and time in pc and Myr. The velocity convention for this snapshot is pc/Myr. JAXPolRT converts these astronomical units to SI at load time and uses the supplied magnetic normalization.
 
 The line renderer computes the detuning directly from the receding-positive velocities, $\Delta\nu=(\nu_0/c)(v_\mathrm{los}-v_\mathrm{channel})$. It applies the Zeeman shifts and divides by the Doppler width in this relative coordinate. The absolute frequency is still used for Planck evaluation and recorded in the output. If supplying an external frequency grid, construct accurate offsets from its native velocity or convert its full-precision coordinates before casting.
 
-Near OH 1667 MHz, adjacent FP32 absolute frequencies are 128 Hz apart, while 14.4 μG gives a one-sided Zeeman shift of about 14.1 Hz. On the same 49-channel CoreFinder grid, the former absolute-frequency FP32 run differed from FP64 by 19.4% of peak Stokes V. With native offsets the FP32 difference is $3.58\times10^{-6}$ of the FP64 peak, while the two FP64 implementations agree within $2.75\times10^{-10}$ of peak V. The precision audit uses the 49-channel grid to hold sampling fixed. The example and default still use FP64. The 385-channel run with 69.5 Hz spacing yields valid fits for all 25,515 sightlines, with a median absolute change in fitted $B_\mathrm{los}$ of $6.02\times10^{-11}$ μG between the two FP64 implementations.
+The CLI defaults to FP64. Use the archived CoreFinder experiment to see the effect of relative detunings at fixed spectral sampling. [Frequency precision benchmark](../benchmarks/results/corefinder-validation.md#frequency-precision)

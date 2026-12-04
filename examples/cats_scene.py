@@ -5,7 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.cats_data import CATS_CROP, CELL_LENGTH, load_crop
+if __package__:
+    from .cats_data import CATS_CROP, CELL_LENGTH, load_crop
+else:
+    from cats_data import CATS_CROP, CELL_LENGTH, load_crop
 
 
 _DEFAULT_DIRECTORY = Path(__file__).resolve().parents[1] / "build" / "cats"

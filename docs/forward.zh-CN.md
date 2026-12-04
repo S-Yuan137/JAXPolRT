@@ -15,25 +15,13 @@ jaxpolrt forward --help
 
 ## 运行 CoreFinder 示例
 
-示例计算 450 和 850 μm 的热尘埃辐射以及 1667.359 MHz 的 OH 主线。使用 CoreFinder 提交 `e28ef77c03b624b548e5e9427e202e055755042a` 中的快照。测试数据为 $135\times189\times90$ 网格，网格间距为 0.005 pc，密度单位为太阳质量每立方秒差距，笛卡尔速度单位为 pc/Myr。读取器将这些量转为 SI。示例气体温度取模拟值 10 K，磁场标定为 5.044982 代码单位对应 14.4 μG，即每个代码单位为 $2.854321383108998\times10^{-10}$ T。这个模拟没有尘埃物理，示例采用估算的均匀尘埃温度 12 K。尘埃不透明度、取向和 OH 丰度在配置文件中设定。[TOML 示例](../examples/corefinder_forward.toml) · [CoreFinder 测试数据](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle) · [OH 谱线目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs.dat) · [Zeeman 谱线目录](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/oh%40hfs_zeeman.dat)
-
-将固定版本的快照下载到示例数据目录，并校验文件哈希。请在仓库根目录运行以下命令。配置的输出路径为 `build/corefinder/products.npz`。
-
-```sh
-curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
-  https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
-echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -
-
-jaxpolrt forward --config examples/corefinder_forward.toml
-```
-
-相对路径以 TOML 文件所在目录为准。可以重复传入 `--set section.key=value` 来覆盖设置，值使用 TOML 字面量。例如，`--set 'observation.los_axis="-x"'` 将视线设为网格的负 x 方向，`--set 'observation.line_channels=33'` 更改频谱采样点数。仅使用命令行设置时，路径相对于当前目录。添加 `--print-config` 可在计算前查看解析后的配置。
-
-默认计算文件中的整个长方体。设置 `input.core_mask_only=true` 后，使用已保存的阈值掩膜，将所选区域之外的密度置零。如果文件包含多个掩膜，可用 `input.core_mask_threshold` 选择。示例数据只有一个阈值为 `-2` 的掩膜。CoreFinder 读取器通过受限解码器读取已保存的 CoreCube 状态与 NumPy 数值数据。[CoreFinder 读取器](../jaxpolrt/corefinder.py)
+教程演示如何下载并校验固定版本的云核快照、设置物理标定并计算 450 和 850 μm 热尘埃辐射和 1667.359 MHz 的 OH 主线。CoreFinder 读取器通过受限解码器读取已保存的 CoreCube 状态与 NumPy 数值数据。[CoreFinder 教程](tutorials/corefinder-cloud.zh-CN.md) · [TOML 示例](../examples/corefinder_forward.toml) · [CoreFinder 读取器](../jaxpolrt/corefinder.py)
 
 <a id="configure-a-scene"></a>
 
 ## 配置场景
+
+相对路径以 TOML 文件所在目录为准。重复传入 `--set section.key=value` 可用 TOML 字面量覆盖设置。仅使用命令行设置时，路径相对于当前目录。添加 `--print-config` 可在计算前查看解析后的配置。
 
 | 配置节 | 设置 |
 | --- | --- |
@@ -278,7 +266,7 @@ solution = solve_rayleigh_cartesian(
 )
 ```
 
-这里的 `absorption_m_inv` 和 `scattering_m_inv` 轴顺序为 `(frequency, x, y, z)`。Rayleigh 求解包含恒星场及弥散场的多次散射，并采用给定的尘埃热辐射强度。`render_rayleigh_cartesian` 可以沿相机方向传输指定的弥散背景。预备路径保存从每个源到各目标单元的线段。辐射计算分块读取频谱和各个源。尘埃性质作为显式输入。[里程碑](milestones.zh-CN.md#forward-roadmap)
+这里的 `absorption_m_inv` 和 `scattering_m_inv` 轴顺序为 `(frequency, x, y, z)`。Rayleigh 求解包含恒星场及弥散场的多次散射，并采用给定的尘埃热辐射强度。`render_rayleigh_cartesian` 可以沿相机方向传输指定的弥散背景。预备路径保存从每个源到各目标单元的线段。辐射计算分块读取频谱和各个源。尘埃性质作为显式输入。[里程碑](../benchmarks/milestones.zh-CN.md#forward-roadmap)
 
 <a id="illumination-from-toml-and-model-files"></a>
 
@@ -338,7 +326,7 @@ jaxpolrt forward --config forward.toml \
 
 重复执行 JAX 计算时，在 JIT 外调用 `prepare_forward_illumination(config, fields, camera=camera)`，再将所得结果用 `illumination=` 传给 `render_forward`。共用的 `run_forward` 会自动准备这些数据。用于覆盖的数组或场景 NPZ 字段为 `illumination_kappa_abs_m2_kg`、`illumination_kappa_sca_m2_kg`、`illumination_temperature_k`、`illumination_source_positions_m`、`illumination_source_luminosity_w_hz` 和 `illumination_boundary_intensity`。不透明度也可在 XYZ 上变化。光度轴为 `(frequency, source)`，遵循配置中的源顺序。微分时保持位置、网格、求积和插值布局固定。在 JIT 下可改变光度、物质场和已准备的边界强度。`forward_parameters` 也包含配置中内联给出的不透明度及温度。
 
-相机输出 `illumination_iquv`，即 `illumination_diffuse_iquv` 与 `illumination_direct_iquv` 之和，另输出未衰减的边界面图像 `illumination_boundary_iquv`。在直达图里，将每颗恒星衰减后的光度除以 $4\pi$ 和物理像素面积，并加到该星所属像素一次。前景消光只计算恒星与观测者之间的物质。弥散图是子像素的平均，包含散射光、热发射及透射的边界光。可以用常规观测设置获取对比度和波束产物。场景数组包含轴为 `(frequency, world_x, world_y, world_z)` 的 `illumination_direct_mean_intensity`、`illumination_frequency_hz`，以及逐频段的散射残差和收敛标志。若局域激发采用照明，则同轴写出包含弥散贡献的 `illumination_mean_intensity`。输出元数据记录文件路径和 SHA-256 指纹。[里程碑](milestones.zh-CN.md#forward-roadmap)
+相机输出 `illumination_iquv`，即 `illumination_diffuse_iquv` 与 `illumination_direct_iquv` 之和，另输出未衰减的边界面图像 `illumination_boundary_iquv`。在直达图里，将每颗恒星衰减后的光度除以 $4\pi$ 和物理像素面积，并加到该星所属像素一次。前景消光只计算恒星与观测者之间的物质。弥散图是子像素的平均，包含散射光、热发射及透射的边界光。可以用常规观测设置获取对比度和波束产物。场景数组包含轴为 `(frequency, world_x, world_y, world_z)` 的 `illumination_direct_mean_intensity`、`illumination_frequency_hz`，以及逐频段的散射残差和收敛标志。若局域激发采用照明，则同轴写出包含弥散贡献的 `illumination_mean_intensity`。输出元数据记录文件路径和 SHA-256 指纹。[里程碑](../benchmarks/milestones.zh-CN.md#forward-roadmap)
 
 <a id="tabulated-polarized-scattering"></a>
 
@@ -387,7 +375,7 @@ def predict(params, data):
 image = jax.jit(predict)(parameters, fields)
 ```
 
-参数树包括已启用的不透明度、丰度、取向、热背景温度、局域逃逸长度和碰撞伙伴比例。如果已配置，则也包含波束宽度、位置角、距离、接收通道边缘以及受支持的频率或速度网格。微分时固定树结构、叶节点形状、像素几何和波束核的支撑范围。若使用斜视相机，在 JIT 外准备并传给 `render_forward`。保持参数在物理定义域内，接收通道边缘须有序。定义域边界及重叠拓扑发生变化时，导数可能仅有单侧值或无定义。[独立梯度与残差审计](scientific_review.zh-CN.md)
+参数树包括已启用的不透明度、丰度、取向、热背景温度、局域逃逸长度和碰撞伙伴比例。如果已配置，则也包含波束宽度、位置角、距离、接收通道边缘以及受支持的频率或速度网格。微分时固定树结构、叶节点形状、像素几何和波束核的支撑范围。若使用斜视相机，在 JIT 外准备并传给 `render_forward`。保持参数在物理定义域内，接收通道边缘须有序。定义域边界及重叠拓扑发生变化时，导数可能仅有单侧值或无定义。[独立梯度与残差审计](../benchmarks/scientific_review.zh-CN.md)
 
 文件读入后使用与 Python 直接输入相同的物理字段名。原生 NPZ 采用下列数组名和 SI 单位。CoreFinder 文件在读入时转换单位。
 
@@ -508,7 +496,10 @@ with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
     velocity = product["line_velocity_receding_m_s"]
     frequency_offset = product["line_frequency_offset_hz"]
     stokes = product["zeeman_iquv"]
-    contrast = stokes - product["zeeman_boundary_iquv"][:, None, None, :]
+    contrast = (
+        product["zeeman_contrast_iquv"] if "zeeman_contrast_iquv" in product
+        else stokes - product["zeeman_boundary_iquv"][:, None, None, :]
+    )
     print(metadata["los_axis"], metadata["observer_side"], contrast.shape)
 ```
 
@@ -522,32 +513,20 @@ with np.load("build/corefinder/products.npz", allow_pickle=False) as product:
 
 ## CoreFinder 验证
 
-完整数据生成的尘埃 IQUV 形状为 `(2, 135, 189, 4)`，OH IQUV 的形状为 `(49, 135, 189, 4)`。选取 16 条射线，穿过全部 90 个深度单元独立积分后，尘埃和 OH 的最大差值分别为 $4.20\times10^{-13}$ 和 $7.02\times10^{-14}$，相对于每个非零 Stokes 分量的峰值归一化。另有双层解析测试从两个相反视角验证传播顺序、速度符号以及圆偏振分量的正负。
+基准记录包含独立射线传播、SI 与 CGS 的一致性、频率精度，以及通道采样对 Zeeman 图的影响。[CoreFinder 验证记录](../benchmarks/results/corefinder-validation.zh-CN.md)
 
 <a id="dust-polarization-and-zeeman-maps"></a>
 
 ## 尘埃偏振与 Zeeman 图
 
-导数拟合需要比概览光谱更密的频率采样。以下命令在原生 0.005 pc 像素尺度上，用完整长方体重现 385 通道的图。示例使用上面标定好的 CoreFinder TOML 及其中的输入路径。绘图脚本从正向输出的元数据中读取原始 pickle 路径。如果归档来自另一个工作区，可以添加 `--core examples/data/core_snap042id001.pickle`，使用当前工作区下载的同一份数据。
-
-```sh
-python -m pip install -e '.[prototype]'
-jaxpolrt forward --config examples/corefinder_forward.toml \
-  --set 'observation.line_channels=385' \
-  --set 'run.output="../build/corefinder/products_fine.npz"'
-python examples/corefinder_maps.py build/corefinder/products_fine.npz --output-dir build/corefinder/maps
-```
-
-尘埃图使用相对于无偏振入射背景的连续谱对比度。分母大于零处，线偏振分数为 $\sqrt{Q^2+U^2}/(I-I_\mathrm{bg})$。短线表示相机偏振基下的电场方向，角度为 $\tfrac12\operatorname{atan2}(U,Q)$，具有 $180^\circ$ 简并。此视角天空平面为 $(-x,+y)$。[尘埃偏振图](corefinder_dust_polarization.png)
-
-OH 图用扣除背景的谱线拟合 $V=C_Z B_\mathrm{los}\,\mathrm{d}I/\mathrm{d}\nu+aI$，其中 $a$ 是额外拟合的干扰系数。随退行速度递增，拟合采用的 `line_frequency_offset_hz` 递减。给频率加常数偏移会保持 $\mathrm{d}I/\mathrm{d}\nu$ 不变。对照图显示沿同一批射线由质量加权的模拟磁场。图中包含两种磁场、带符号的差值和 Stokes V 相对残差。此无噪声计算中，两种磁场的绝对差中位数为 0.64 μG，V 相对残差中位数为 10.3%。拟合结果表示每条有限光深谱线的单磁场有效值。保持同一视场，将 385 通道减至 193 时，拟合磁场绝对变化的中位数为 0.12 μG，减至 49 时为 2.33 μG。[Zeeman 图](corefinder_zeeman.png) · [图统计](corefinder_maps_report.json)
+成图教程演示如何绘制带符号的尘埃 Q 和 U、线偏振分数与从 OH 谱线估计的视线磁场，以及如何加密速度采样和解读残差。[CoreFinder 成图教程](tutorials/corefinder-cloud.zh-CN.md)
 
 <a id="unit-conversion-and-precision"></a>
 
-### 单位转换与精度
+## 单位转换与精度
 
-快照的 `phyinfo` 以 $M_\odot\,\mathrm{pc}^{-3}$ 记录质量密度，长度和时间单位分别为 pc 和 Myr。该快照的 CoreFinder 速度单位为 pc/Myr。JAXPolRT 在读入时将这些天文单位转换为 SI，并使用给定的磁场标定。采用 g–cm–s CGS 沿 16 条采样射线独立积分尘埃传输，并将出射强度换成 SI 后，最大差异为峰值的 $2.35\times10^{-13}$。
+CoreFinder 快照的 `phyinfo` 以 $M_\odot\,\mathrm{pc}^{-3}$ 记录质量密度，长度和时间单位分别为 pc 和 Myr。该快照的速度单位为 pc/Myr。JAXPolRT 在读入时将这些天文单位转换为 SI，并使用给定的磁场标定。
 
 谱线相机直接使用远离为正的速度计算频差 $\Delta\nu=(\nu_0/c)(v_\mathrm{los}-v_\mathrm{channel})$。Zeeman 频移和除以 Doppler 线宽的操作都在该相对坐标中完成。Planck 函数和输出文件仍使用绝对频率。提供外部频率网格时，请基于原生速度构造准确的频差，或在转换浮点精度之前用全精度的坐标求频差。
 
-在 OH 1667 MHz 附近，FP32 相邻绝对频率间隔为 128 Hz，而 14.4 μG 对应的单侧 Zeeman 位移约为 14.1 Hz。在相同的 CoreFinder 49 通道频率网格上，原先用 FP32 绝对频率的结果与 FP64 的差异达到 Stokes V 峰值的 19.4%。改用原生频差后，FP32 差异为 FP64 峰值的 $3.58\times10^{-6}$，两种 FP64 实现的差异小于 V 峰值的 $2.75\times10^{-10}$。精度审计固定使用 49 通道，以保持采样不变。示例和默认计算仍采用 FP64。间隔 69.5 Hz 的 385 通道计算为全部 25,515 条视线提供有效拟合。两种 FP64 实现之间，拟合 $B_\mathrm{los}$ 绝对变化的中位数为 $6.02\times10^{-11}$ μG。
+CLI 默认使用 FP64。CoreFinder 归档记录给出了在固定频谱采样时改用相对频差对精度的影响。[频率精度基准](../benchmarks/results/corefinder-validation.zh-CN.md#频率精度)

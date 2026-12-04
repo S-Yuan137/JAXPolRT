@@ -1,0 +1,17 @@
+# JAXPolRT documentation
+
+English · [简体中文](README.zh-CN.md)
+
+Use the forward workflow for a complete scene calculation. Use the array APIs to supply your own coefficients or differentiate a selected part of the model.
+
+| Reference | What it covers |
+| --- | --- |
+| [Forward workflow](forward.md) | Supported scene files and arrays, TOML and CLI settings, physical models, camera axes, archive keys and the differentiable parameter tree. |
+| [Low-level transport API](transport.md) | Stokes transfer with prescribed coefficients, thermal dust, normal and overlapping Zeeman lines, local line excitation, and Rayleigh source and transport functions. |
+| [Numerical design](numerical_design.md) | SI and FP64, relative spectral coordinates, and stable arithmetic for weak observables and extreme optical depths. |
+| [Three-dimensional molecular excitation](nonlocal_cartesian.md) | Statistical equilibrium, angular and spectral quadrature, convergence, differentiation and solver configuration. |
+| [Tabulated Mueller scattering](mueller_cartesian.md) | Optical table conventions, angular conservation, the transport equation and the Python API. |
+| [Aligned electric-dipole transport](aligned_dipole.md) | Grain-frame optics, anisotropic absorption, retardance and multiple scattering. |
+| [Scattering numerical design](scattering_scalability.md) | Residuals, weak physical responses, cell-scale trapping and path storage. |
+
+[Example configurations](../examples/README.md) provide ready-to-adapt cases. [Tutorials](tutorials/README.md) explain inputs, assumptions and output interpretation for selected cases. [Developer benchmarks](../benchmarks/README.md) provide reproduction commands and archived scientific comparisons.

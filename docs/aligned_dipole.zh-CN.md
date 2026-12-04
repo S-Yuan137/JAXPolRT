@@ -112,9 +112,4 @@ $$
 
 ## 复现独立对照
 
-有限光深基准使用独立的光线相交计算和 SciPy 仿射指数构造全角度系统。基准验证相机 Stokes 矢量、内部辐射场、物理导数及保守散射平衡，并用闭式 Jones 解对照二向色性和双折射平板的传输。
-
-```sh
-python -m pip install -e '.[prototype]'
-python -m benchmarks.aligned_cartesian --report /tmp/aligned-cartesian.json
-```
+独立验证比较出射 Stokes、内部辐射场、物理导数与保守散射平衡。 [算例与复现命令](../benchmarks/milestones.zh-CN.md#m21b-validation-and-scaling)

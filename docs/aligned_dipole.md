@@ -102,9 +102,4 @@ At one frequency the lower-level API accepts a world-space `AlignedMaterial` bui
 
 ## Reproduce the independent comparison
 
-The finite-depth benchmark assembles the full angular system using independent ray intersections and SciPy affine exponentials. It checks the camera Stokes vector, the internal radiation field, physical derivatives and conservative scattering equilibrium. It also compares propagation through a dichroic and birefringent slab with a closed-form Jones solution.
-
-```sh
-python -m pip install -e '.[prototype]'
-python -m benchmarks.aligned_cartesian --report /tmp/aligned-cartesian.json
-```
+The independent tests cover emergent Stokes, the internal radiation field, physical derivatives and conservative scattering equilibrium. [Cases and reproduction commands](../benchmarks/milestones.md#m21b-validation-and-scaling)

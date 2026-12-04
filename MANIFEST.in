@@ -1,2 +1,4 @@
 # Example datasets are distributed with the repository checkout.
 prune examples/data
+# Development validation and its archived results live in the checkout.
+prune benchmarks
