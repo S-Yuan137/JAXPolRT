@@ -1,0 +1,77 @@
+name: Attach v0.1.1 release distributions
+
+on:
+  push:
+    branches: [codex/v0.1.0-release-assets]
+    paths: [.github/workflows/attach-v011-assets.yml]
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: v0.1.1
+  RELEASE_COMMIT: 48d12ce79acaedacadc52580ced658a276066589
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.1.1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and test distributions from the release tag
+        run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          python -m pip install build twine
+          python -m build
+          wheel=dist/jaxpolrt-0.1.1-py3-none-any.whl
+          sdist=dist/jaxpolrt-0.1.1.tar.gz
+          python -m twine check --strict "$wheel" "$sdist"
+          python - <<'PY'
+          import tarfile
+          import zipfile
+
+          with zipfile.ZipFile("dist/jaxpolrt-0.1.1-py3-none-any.whl") as wheel:
+              assert "jaxpolrt/workflow.py" in wheel.namelist()
+              assert "Version: 0.1.1" in wheel.read("jaxpolrt-0.1.1.dist-info/METADATA").decode()
+              assert not any(name.startswith(("benchmarks/", "examples/")) for name in wheel.namelist())
+          with tarfile.open("dist/jaxpolrt-0.1.1.tar.gz") as sdist:
+              assert any(name.endswith("/jaxpolrt/workflow.py") for name in sdist.getnames())
+              assert not any("/benchmarks/" in name or "/examples/" in name for name in sdist.getnames())
+          PY
+          python -m pip install "$wheel"
+          python -m examples.cats_scene
+          cd "$RUNNER_TEMP"
+          OPENBLAS_NUM_THREADS=1 jaxpolrt forward --config "$GITHUB_WORKSPACE/examples/cats_oblique_dust.toml"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum jaxpolrt-0.1.1-py3-none-any.whl jaxpolrt-0.1.1.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-v011-assets
+          path: dist/
+          if-no-files-found: error
+
+  attach:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-v011-assets
+          path: dist/
+      - name: Upload the verified files to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          tag_ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
+          target=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_ref" --jq '.object.sha')
+          test "$target" = "$RELEASE_COMMIT"
+          sha256sum -c SHA256SUMS
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" jaxpolrt-0.1.1-py3-none-any.whl jaxpolrt-0.1.1.tar.gz SHA256SUMS
