@@ -65,11 +65,18 @@ def _multiply(x, y):
     return jnp.matmul(x, y, precision=lax.Precision.HIGHEST)
 
 
-def _segment_response(generator, *, max_doublings=22):
+_SEGMENT_MAX_DOUBLINGS = 22
+
+
+def _segment_log_scale(generator):
+    norm = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
+    return jnp.ceil(jnp.log2(jnp.maximum(0.25, norm))) + 2
+
+
+def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
     """Compute exp(G) and phi_1(G) without dividing by a possibly singular G."""
     identity = jnp.eye(4, dtype=generator.dtype)
-    with_scale = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
-    log_scale = jnp.ceil(jnp.log2(jnp.maximum(0.25, with_scale))) + 2
+    log_scale = _segment_log_scale(generator)
     # Scaling changes the numerical representation of the same entire matrix
     # functions. Its piecewise-constant exponent carries no physical derivative.
     shifts = lax.stop_gradient(jnp.clip(log_scale, 0, max_doublings).astype(jnp.int32))

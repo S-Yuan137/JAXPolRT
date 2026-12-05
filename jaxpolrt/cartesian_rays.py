@@ -191,6 +191,56 @@ def trace_cartesian_rays(
     )
 
 
+def _cell_center_template(shape, spacing, directions):
+    """Trace the longest cell-centre characteristic in each open direction."""
+    corner = np.where(directions > 0, np.asarray(shape) - 1, 0)
+    paths = trace_cartesian_rays(shape, spacing, (corner + 0.5) * spacing, directions)
+    offsets = np.stack(np.unravel_index(paths.cell_index, shape), axis=-1) - corner[:, None, :]
+    return offsets, paths.length
+
+
+def _open_cell_center_paths(shape, spacing, directions):
+    offsets, template_lengths = _cell_center_template(shape, spacing, directions)
+    n_angles, n_segments = template_lengths.shape
+    n_cells = prod(shape)
+    index_dtype = np.int32 if n_cells <= np.iinfo(np.int32).max else np.int64
+    indices = np.empty((n_angles, n_cells, n_segments), dtype=index_dtype)
+    lengths = np.empty(indices.shape, dtype=np.float64)
+    # Bound scratch independently of the angle count and number of targets.
+    block_size = max(1, 262_144 // n_segments)
+    direction = directions / np.max(np.abs(directions), axis=-1, keepdims=True)
+    direction /= np.linalg.norm(direction, axis=-1, keepdims=True)
+    strides = np.array((shape[1] * shape[2], shape[2], 1))
+    for angle, (ray_offset, segment_length) in enumerate(zip(offsets, template_lengths, strict=True)):
+        moving = direction[angle] != 0
+        speed = np.abs(direction[angle, moving])
+        from_lower_face = direction[angle, moving] > 0
+        flat_offset = ray_offset @ strides
+        entry_time = np.r_[0., np.cumsum(segment_length[:-1])]
+        for start in range(0, n_cells, block_size):
+            end = min(start + block_size, n_cells)
+            rows = np.arange(start, end)
+            cells = np.stack(np.unravel_index(rows, shape), axis=-1)
+            valid = np.broadcast_to(segment_length > 0, (rows.size, n_segments)).copy()
+            for axis, size in enumerate(shape):
+                along_axis = cells[:, axis, None] + ray_offset[None, :, axis]
+                valid &= (along_axis >= 0) & (along_axis < size)
+
+            block_lengths = np.where(valid, segment_length, 0.)
+            # The translated prefix can end at a different face in a
+            # coalesced edge crossing. Use this target's exact box exit.
+            half_cells = cells[:, moving] + 0.5
+            face_distance = np.where(from_lower_face, half_cells, np.asarray(shape)[moving] - half_cells)
+            with np.errstate(over="ignore"):
+                exit_time = np.min(face_distance * spacing[moving] / speed, axis=-1)
+            row, = np.nonzero(valid[:, 0])
+            last = np.count_nonzero(valid[row], axis=-1) - 1
+            block_lengths[row, last] = np.maximum(exit_time[row] - entry_time[last], 0.)
+            indices[angle, start:end] = np.where(block_lengths > 0, rows[:, None] + flat_offset, 0)
+            lengths[angle, start:end] = block_lengths
+    return RayPaths(indices, lengths)
+
+
 def cell_center_ray_paths(
     shape, cell_size, directions, *, periodic_axes=(False, False, False)
 ) -> RayPaths:
@@ -203,7 +253,12 @@ def cell_center_ray_paths(
     directions = np.atleast_2d(np.asarray(directions, dtype=np.float64))
     if directions.ndim != 2 or directions.shape[-1] != 3:
         raise ValueError("directions must have shape (n_angles, 3)")
+    periodic = np.asarray(periodic_axes, dtype=bool)
+    if periodic.shape != (3,):
+        raise ValueError("periodic_axes must contain three flags")
+    if directions.shape[0] and not np.any(periodic):
+        return _open_cell_center_paths(shape, spacing, directions)
     centres = (np.indices(shape, dtype=np.float64).reshape(3, -1).T + 0.5) * spacing
     return trace_cartesian_rays(
-        shape, spacing, centres[None, :, :], directions[:, None, :], periodic_axes=periodic_axes
+        shape, spacing, centres[None, :, :], directions[:, None, :], periodic_axes=periodic
     )

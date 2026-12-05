@@ -5,12 +5,11 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
 from .cartesian_rays import RayPaths
 from .dust import _LIGHT_SPEED
-from .excitation import _checked_linear_solution, _convergence_multiplier
+from .excitation import _collision_rates, _convergence_multiplier, _population_balance_error, _solve_implicit_krylov
 from .nonlocal_excitation import _photon_background
 from .nonlocal_transport import cartesian_excitation_transport
 
@@ -44,7 +43,8 @@ def solve_nonlocal_cartesian(
     channel_velocity_m_s: ArrayLike,
     directions: ArrayLike,
     angle_weights: ArrayLike,
-    paths: RayPaths,
+    paths: RayPaths | None = None,
+    cell_size_m: ArrayLike | None = None,
     background_temperature_k: ArrayLike = 2.725,
     tolerance: float | None = None,
     max_iterations: int = 500,
@@ -64,9 +64,10 @@ def solve_nonlocal_cartesian(
     projected contribution to the squared width. A scalar ``velocity_m_s``
     denotes a uniform +z component. Otherwise it has a final XYZ axis.
 
-    Prepare open paths with ``cell_center_ray_paths`` in the same order as
-    the unit photon propagation directions. The first segment of each path
-    must be the upstream half chord of its target voxel. Angle weights are
+    Supply ``cell_size_m`` as a scalar or XYZ vector for streamed open paths.
+    Alternatively pass explicit ``paths`` from ``cell_center_ray_paths`` in
+    the unit photon direction order. The first segment of each explicit path
+    is the upstream half chord of its target voxel. Angle weights are
     positive and normalized internally. The strictly increasing spectral
     samples have frequency detuning ``frequency_hz * channel_velocity_m_s/c``
     for each line. The line centre is shifted by the material velocity
@@ -102,12 +103,21 @@ def solve_nonlocal_cartesian(
         molecule_density_m3, sigma_velocity_m_s, temperature_k, velocity_m_s, channel_velocity_m_s,
         directions, angle_weights, background_temperature_k,
     ))
-    indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
+    if (paths is None) == (cell_size_m is None):
+        raise ValueError("supply either explicit paths or cell_size_m for open Cartesian rays")
+    if paths is None:
+        spacing = jnp.asarray(cell_size_m)
+        if spacing.shape not in ((), (3,)):
+            raise ValueError("cell_size_m must be a scalar or XYZ vector")
+        geometry_values = (spacing,)
+    else:
+        indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
+        geometry_values = (lengths,)
     if energies.ndim != 1 or energies.size < 2 or weights.shape != energies.shape:
         raise ValueError("expected matching vectors of level energies and weights")
     if upper.ndim != 1 or not upper.size or any(x.shape != upper.shape for x in (lower, frequency, einstein_a)):
         raise ValueError("expected matching nonempty radiative transition tables")
-    if any(not jnp.issubdtype(x.dtype, jnp.integer) for x in (upper, lower, indices)):
+    if any(not jnp.issubdtype(x.dtype, jnp.integer) for x in (upper, lower)):
         raise ValueError("level and ray cell indices must be integers")
     n_levels = energies.size
     if down.ndim < 2 or down.shape[-2:] != (n_levels, n_levels):
@@ -118,10 +128,13 @@ def solve_nonlocal_cartesian(
         raise ValueError("channel_velocity_m_s must be a vector with at least two samples")
     if angles.ndim != 2 or not angles.size or angles.shape[1] != 3 or angular.shape != (angles.shape[0],):
         raise ValueError("expected one vector with three components and one weight per angle")
-    if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], density.size) or not indices.shape[2]:
-        raise ValueError("paths must have axes (angle, flattened XYZ cell, segment)")
-    if lengths.shape != indices.shape:
-        raise ValueError("path indices and lengths must have identical shapes")
+    if paths is not None:
+        if not jnp.issubdtype(indices.dtype, jnp.integer):
+            raise ValueError("level and ray cell indices must be integers")
+        if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], density.size) or not indices.shape[2]:
+            raise ValueError("paths must have axes (angle, flattened XYZ cell, segment)")
+        if lengths.shape != indices.shape:
+            raise ValueError("path indices and lengths must have identical shapes")
     if bath.ndim != 0:
         raise ValueError("background_temperature_k must be scalar")
     try:
@@ -140,7 +153,7 @@ def solve_nonlocal_cartesian(
     inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
               einstein_a, *((variance,) if variance is not None else ()))
     if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
-           for x in (*inputs, lengths)):
+           for x in (*inputs, *geometry_values)):
         raise ValueError("physical inputs must be real-valued")
     dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
     eps, tiny = jnp.finfo(dtype).eps, jnp.finfo(dtype).tiny
@@ -148,8 +161,8 @@ def solve_nonlocal_cartesian(
     linear_tolerance = tolerance if linear_tolerance is None else linear_tolerance
     if not (0 < tolerance < float("inf") and 0 < linear_tolerance < float("inf")):
         raise ValueError("tolerances must be positive and finite")
-    energies, weights, frequency, einstein_a, channels, angles, angular, bath, lengths = (
-        x.astype(dtype) for x in (energies, weights, frequency, einstein_a, channels, angles, angular, bath, lengths)
+    energies, weights, frequency, einstein_a, channels, angles, angular, bath = (
+        x.astype(dtype) for x in (energies, weights, frequency, einstein_a, channels, angles, angular, bath)
     )
     density, width, kinetic = (jnp.broadcast_to(x.astype(dtype), shape).reshape(-1) for x in (density, width, kinetic))
     if velocity.ndim == 0:
@@ -175,20 +188,22 @@ def solve_nonlocal_cartesian(
     material_valid &= jnp.all(valid_levels & (energies[upper] >= energies[lower]))
     material_valid &= jnp.all((down == 0) | (energies[None, :, None] >= energies[None, None, :]))
     material_valid &= jnp.all(jnp.diagonal(down, axis1=-2, axis2=-1) == 0)
-    geometry_valid = nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)
-    geometry_valid &= jnp.all((lengths == 0) | ((indices >= 0) & (indices < density.size)))
-    geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
-    geometry_valid &= jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
+    geometry_valid = jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
     geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
+    if paths is None:
+        geometry_valid &= nonnegative(spacing) & jnp.all(spacing > 0)
+    else:
+        lengths = lengths.astype(dtype)
+        geometry_valid &= nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)
+        geometry_valid &= jnp.all((lengths == 0) | ((indices >= 0) & (indices < density.size)))
+        geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
+        paths = RayPaths(indices, lengths)
     channels_valid = jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
 
     empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))
     level_identity = jnp.eye(n_levels, dtype=dtype)
     ratios = weights[upper] / weights[lower]
-    energy_gap = jnp.maximum(energies[None, :] - energies[:, None], 0)
-    collision = down + down.swapaxes(-2, -1) * (weights[None, :] / weights[:, None]) * jnp.exp(
-        -energy_gap / kinetic[:, None, None],
-    )
+    collision = _collision_rates(down, energies, weights, kinetic)
     background = _photon_background(frequency, bath)
     scale = collision.max(axis=(-2, -1)) + jnp.max(einstein_a * (1 + background))
     # This common scale cancels from the steady rate balance. Hold it fixed
@@ -197,13 +212,13 @@ def solve_nonlocal_cartesian(
     collision = collision / scale[:, None, None]
     a_rate = einstein_a / scale[:, None]
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
-    exchange, coverage_min, coverage_max = cartesian_excitation_transport(
-        channels, angles, angular, RayPaths(indices, lengths), width, velocity, variance, line_density, background,
-        active_profiles=~empty, ray_batch_size=ray_batch_size,
+    exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
+        channels, angles, angular, paths, width, velocity, variance, line_density, background,
+        active_profiles=~empty, ray_batch_size=ray_batch_size, grid_shape=shape, cell_size_m=cell_size_m,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
-    valid_inputs = material_valid & geometry_valid & channels_valid & coverage_valid
+    valid_inputs = material_valid & geometry_valid & resolved_geometry & channels_valid & coverage_valid
 
     def populations(fractions):
         upper_fraction = fractions[:, upper]
@@ -241,20 +256,7 @@ def solve_nonlocal_cartesian(
         return solution, (iteration.astype(dtype), error)
 
     def tangent_solve(linear, rhs):
-        def krylov(matvec, vector):
-            scale = jnp.max(jnp.abs(vector))
-
-            def nonzero(value):
-                normalized = value / scale
-                answer, _ = gmres(
-                    matvec, normalized, tol=linear_tolerance, atol=0, maxiter=linear_max_iterations,
-                    restart=32, solve_method="incremental",
-                )
-                return scale * _checked_linear_solution(matvec, answer, normalized, linear_tolerance)
-
-            return lax.cond(scale == 0, jnp.zeros_like, nonzero, vector)
-
-        return lax.custom_linear_solve(linear, rhs, solve=krylov, transpose_solve=krylov)
+        return _solve_implicit_krylov(linear, rhs, linear_tolerance, linear_max_iterations)
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
@@ -262,11 +264,7 @@ def solve_nonlocal_cartesian(
     upper_fraction, difference = populations(fractions)
     _, _, occupation = exchange(upper_fraction, difference)
     rates = transitions(1, occupation)
-    inflow = jnp.einsum("cij,ci->cj", rates, fractions)
-    outflow = fractions * rates.sum(axis=-1)
-    turnover = inflow + outflow
-    floor = eps * turnover.max(axis=-1, keepdims=True) + tiny
-    balance = (jnp.abs(inflow - outflow) / jnp.maximum(turnover, floor)).max(axis=-1)
+    balance = _population_balance_error(rates, fractions)
     converged = valid_inputs & (error <= tolerance) & jnp.all(balance <= 5 * tolerance)
     converged &= jnp.all((difference >= 0) | (density[:, None] == 0)) & jnp.all(fractions >= 0)
     converged &= nonnegative(occupation) & jnp.all(jnp.abs(fractions.sum(axis=-1) - (~empty)) <= 5 * tolerance)

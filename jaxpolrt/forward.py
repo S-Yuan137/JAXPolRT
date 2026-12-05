@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
@@ -15,8 +16,8 @@ import numpy as np
 
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
-from .coupled import render_lte_pair
-from .dust import _LIGHT_SPEED, _render_thermal_dust_pair, planck_nu, render_thermal_dust
+from .coupled import _planck_boundary, _render_triplet_channel
+from .dust import _LIGHT_SPEED, _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
 from .line_model import prepare_cloud_line, render_cloud_line
@@ -24,8 +25,6 @@ from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction,
 from .oblique import ObliqueCamera, prepare_oblique_camera
 from .parameters import _bind_parameters
 from .projection import ConservativeProjection, prepare_conservative_projection, project_column
-from .stokes import propagation_matrix
-from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
 if TYPE_CHECKING:
     from .config import ForwardConfig, NonlocalExcitationConfig, ObliqueConfig
@@ -49,7 +48,11 @@ class _NonlocalGeometry:
     spacing: np.ndarray
     directions: np.ndarray
     weights: np.ndarray
-    paths: RayPaths
+
+    @cached_property
+    def paths(self) -> RayPaths:
+        """Materialize explicit paths when requested by callers comparing geometry."""
+        return cell_center_ray_paths(self.shape, self.spacing, self.directions)
 
 
 def _cell_size_value(config, fields):
@@ -127,10 +130,10 @@ def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, Arr
 
 
 def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayLike]):
-    """Prepare fixed open-boundary paths for each configured non-local line group.
+    """Prepare fixed open-boundary geometry for each configured non-local line group.
 
     Supply the same SI fields and configuration as render_forward. Models
-    with identical angular rules share paths. Call outside JIT and reuse
+    with identical angular rules share directions and weights. Call outside JIT and reuse
     until the cloud grid or excitation angular rule changes.
     """
     lines = tuple(line for line in config.lines if line.mode in _NONLOCAL_LINE_MODES)
@@ -157,7 +160,7 @@ def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayL
             else:
                 directions = np.asarray(settings.directions, dtype=np.float64)
                 weights = np.asarray(settings.weights_sr, dtype=np.float64)
-            rules[key] = directions, weights, cell_center_ray_paths(shape, spacing, directions)
+            rules[key] = directions, weights
         geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *rules[key])
     return geometries
 
@@ -252,18 +255,12 @@ def _vector_field(fields, name, shape, dtype):
         raise ValueError(f"{name} must broadcast to the density grid {shape} with a final XYZ axis") from error
 
 
-def _boundary(frequency: Array, temperature) -> Array:
-    intensity = planck_nu(frequency, jnp.asarray(temperature, dtype=frequency.dtype))
-    zero = jnp.zeros_like(intensity)
-    return jnp.stack((intensity, zero, zero, zero), axis=-1)
-
-
 def _render_dust(dust, frequency, density, temperature, field, alignment, ds, *, output_contrast):
     kappa_i, kappa_p = (
         jnp.broadcast_to(jnp.asarray(value, dtype=density.dtype), frequency.shape)
         for value in (dust.kappa_i_m2_kg, dust.kappa_p_m2_kg)
     )
-    boundary = _boundary(frequency, dust.background_temperature_k)
+    boundary = _planck_boundary(frequency, dust.background_temperature_k)
 
     if output_contrast:
         def image(band):
@@ -297,7 +294,7 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
     )
     frequency_offset = radio_frequency_offset(rest, -channel_velocity)
     frequency = rest + frequency_offset
-    boundary = _boundary(frequency, line.background_temperature_k)
+    boundary = _planck_boundary(frequency, line.background_temperature_k)
     if line.sigma_velocity_m_s is None:
         _, sigma = gaussian_doppler_offsets(
             rest, 0.0, temperature,
@@ -327,28 +324,15 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
     def spectrum_channel(channel):
         nu, channel_velocity_receding, incident = channel
         detuning = radio_frequency_offset(rest, velocity - channel_velocity_receding)
-        if compute_contrast:
-            eta, _, attenuation_minus = _triplet_lte_terms(
-                nu, None, sigma, strength, field, coefficient, temperature, detuning,
-                stable_modes=True,
-            )
-            matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-            return render_lte_pair(
-                matrix, nu, temperature, ds, incident, continuum=continuum,
-                background_temperature_k=line.background_temperature_k,
-                unpolarized_background=True, dispersion=False,
-                attenuation_minus=attenuation_minus,
-            )
-        return render_zeeman_triplet(
-            nu, None, sigma, strength, field, coefficient, temperature, ds,
-            stokes_in=incident, detuning_hz=detuning,
+        return _render_triplet_channel(
+            nu, detuning, sigma, strength, field, coefficient, temperature, ds, incident,
+            direct=compute_contrast, continuum=continuum, background=line.background_temperature_k,
         )
 
-    rendered = lax.map(
+    cube, contrast = lax.map(
         checkpoint(spectrum_channel), (frequency, channel_velocity, boundary),
         batch_size=min(run.channel_batch_size, observation.line_channels),
     )
-    cube, contrast = rendered if compute_contrast else (rendered, None)
     outputs = {
         "zeeman_iquv": cube,
         "zeeman_boundary_iquv": boundary,

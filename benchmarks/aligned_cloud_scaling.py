@@ -63,14 +63,18 @@ def _peak_rss():
     return None
 
 
-def benchmark(size, polar_nodes, azimuth_nodes, batch, *, gradient=False):
+def benchmark(size, polar_nodes, azimuth_nodes, batch, *, gradient=False, cartesian_axes=False):
     shape, density, temperature, frames = _cloud(size)
     extent = 1e14
     spacing = extent / size
     camera = prepare_oblique_camera(
         shape, spacing, (0.24, -0.19, 1), image_shape=(10, 10), pixel_size_m=1.4e13, subpixels=1,
     )
-    directions, weights = product_quadrature(polar_nodes, azimuth_nodes)
+    if cartesian_axes:
+        directions = np.concatenate((np.eye(3), -np.eye(3)))
+        weights = np.full(6, 4 * np.pi / 6)
+    else:
+        directions, weights = product_quadrature(polar_nodes, azimuth_nodes)
     absorption = np.diag([0.073, 0.039, 0.052])
     retardance = np.diag([0.107, -0.064, 0.014])
     jones = np.diag(np.array([0.252 + 0.03j, 0.173 - 0.027j, 0.214 + 0.05j]))[None]
@@ -131,7 +135,8 @@ def benchmark(size, polar_nodes, azimuth_nodes, batch, *, gradient=False):
     peak_tau = np.max(np.sum(rates[camera.paths.cell_index] * camera.paths.length, axis=-1))
     return {
         "jax_version": jax.__version__, "backend": jax.default_backend(), "grid_shape": list(shape),
-        "angle_rule": [polar_nodes, azimuth_nodes], "ray_batch_size": batch, "gradient": gradient,
+        "angle_rule": "cartesian_axes" if cartesian_axes else [polar_nodes, azimuth_nodes],
+        "ray_batch_size": batch, "gradient": gradient,
         "relative_residual": float(residual), "angular_conservation_error": float(angular_defect),
         "converged": bool(converged), "peak_mean_extinction_tau": float(peak_tau),
         "peak_iquv": peak.tolist(), "mean_i_absorption_scale_vjp": derivative,
@@ -156,13 +161,16 @@ def main():
     parser.add_argument("--polar", type=int, default=4)
     parser.add_argument("--azimuth", type=int, default=8)
     parser.add_argument("--ray-batch-size", type=int, default=32)
+    parser.add_argument("--cartesian-axes", action="store_true", help="use the six signed Cartesian directions")
     parser.add_argument("--gradient", action="store_true")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     if min(args.size, args.ray_batch_size) < 1 or args.polar < 2 or args.azimuth < 3:
         parser.error("use a positive grid and batch size, at least two polar nodes and three azimuths")
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.size, args.polar, args.azimuth, args.ray_batch_size, gradient=args.gradient)
+    report = benchmark(
+        args.size, args.polar, args.azimuth, args.ray_batch_size, gradient=args.gradient, cartesian_axes=args.cartesian_axes,
+    )
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     if not report["converged"] or not np.isfinite(report["diffuse_iquv"]).all():

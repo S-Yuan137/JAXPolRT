@@ -10,13 +10,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
-from .cartesian_rays import RayPaths
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
-from .coupled import render_line_pair, render_lte_pair
+from .coupled import _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import _blackbody_occupation, _convergence_multiplier, downward_collision_rates, solve_escape_probability
 from .molecular import (
@@ -26,8 +25,7 @@ from .molecular import (
     render_gaussian_line,
 )
 from .nonlocal_cartesian import solve_nonlocal_cartesian
-from .stokes import _formal_solve_rays, propagation_matrix
-from .zeeman import _triplet_lte_terms, render_zeeman_triplet
+from .stokes import _formal_solve_rays
 
 if TYPE_CHECKING:
     from .catalogs import AnomalousCatalog, LamdaCatalog
@@ -346,7 +344,6 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
     collisions, _ = _cloud_collision_rates(catalog, dict(line.collider_fractions), hydrogen, temperature, dtype)
-    paths = RayPaths(geometry.paths.cell_index, jnp.asarray(geometry.paths.length, dtype=dtype))
     solution = solve_nonlocal_cartesian(
         jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
         catalog.upper, catalog.lower, jnp.asarray(catalog.frequency_hz, dtype=dtype),
@@ -354,7 +351,7 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
         velocity_m_s=velocity, velocity_variance_m2_s2=variance,
         channel_velocity_m_s=jnp.linspace(settings.velocity_min_m_s, settings.velocity_max_m_s, settings.channels, dtype=dtype),
         directions=jnp.asarray(geometry.directions, dtype=dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
-        paths=paths, background_temperature_k=line.background_temperature_k,
+        cell_size_m=geometry.spacing, background_temperature_k=line.background_temperature_k,
         tolerance=settings.tolerance, max_iterations=settings.max_iterations,
         linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
         ray_batch_size=settings.ray_batch_size, minimum_profile_coverage=settings.minimum_profile_coverage,
@@ -433,12 +430,6 @@ def prepare_cloud_line(
     return _PreparedLine(catalog, temperature, micro, extinction, emission, boundary, diagnostics)
 
 
-def _planck_boundary(frequency, temperature):
-    intensity = planck_nu(frequency, jnp.asarray(temperature, dtype=frequency.dtype))
-    zero = jnp.zeros_like(intensity)
-    return jnp.stack((intensity, zero, zero, zero), axis=-1)
-
-
 def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background):
     source = opacity * planck_nu(nu, temperature) if emission is None else emission
     intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
@@ -511,21 +502,10 @@ def _render_line_windows(
             def image(inputs):
                 nu, channel_v, incident = inputs
                 detuning = radio_frequency_offset(rest[i], velocity - channel_v)
-                arguments = (nu, None, sigma, opacity, field, coefficient, temperature)
-                if direct:
-                    eta, _, attenuation_minus = _triplet_lte_terms(
-                        *arguments, detuning, stable_modes=True,
-                    )
-                    matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-                    return render_lte_pair(
-                        matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
-                        unpolarized_background=background is not None, dispersion=False,
-                        attenuation_minus=attenuation_minus,
-                    )
-                absolute = render_zeeman_triplet(
-                    *arguments, ds, stokes_in=incident, detuning_hz=detuning,
+                return _render_triplet_channel(
+                    nu, detuning, sigma, opacity, field, coefficient, temperature, ds, incident,
+                    direct=direct, continuum=continuum, background=background,
                 )
-                return absolute, None
         else:
             def image(inputs):
                 nu, channel_v, incident = inputs

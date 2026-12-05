@@ -251,7 +251,7 @@ def _continuum_camera_products(diffuse, contrast, direct, incident):
     return products
 
 
-def _aligned_band_function(model, fields, density, temperature, prepared, directions, weights, batch, include_mean):
+def _aligned_band_function(model, fields, density, temperature, prepared, batch, include_mean):
     optics = prepared.aligned_optics
     optics = optics._replace(**{
         name: fields[f"illumination_{name}"] for name in optics._fields if f"illumination_{name}" in fields
@@ -291,7 +291,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, direct
             )
         incoming = _volume_incident(faces, prepared)
         solution = solve_aligned_cartesian(
-            material, thermal, directions, weights, spacing, incident_stokes=_unpolarized(incoming),
+            material, thermal, prepared.directions, prepared.weights, spacing, incident_stokes=_unpolarized(incoming),
             direct_moments=direct_moments, ray_batch_size=model.ray_batch_size,
         )
         mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
@@ -363,14 +363,14 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     if luminosity.shape != (frequency.size, count):
         raise ValueError(f"illumination_source_luminosity_w_hz must have shape ({frequency.size}, {count})")
     batch = 64 if prepared.observation.oblique is None else prepared.observation.oblique.ray_batch_size
-    directions = jnp.asarray(prepared.directions, dtype=dtype)
-    weights = jnp.asarray(prepared.weights, dtype=dtype)
     if prepared.aligned_optics is not None:
         band, optics = _aligned_band_function(
-            model, fields, density, temperature, prepared, directions, weights, batch, include_mean_intensity,
+            model, fields, density, temperature, prepared, batch, include_mean_intensity,
         )
         return _illumination_products(frequency, lax.map(checkpoint(band), (frequency, luminosity, boundary, optics)))
 
+    directions = jnp.asarray(prepared.directions, dtype=dtype)
+    weights = jnp.asarray(prepared.weights, dtype=dtype)
     absorption = material("kappa_abs_m2_kg")
     scattering = material("kappa_sca_m2_kg")
     paths = RayPaths(prepared.paths.cell_index, jnp.asarray(prepared.paths.length, dtype=dtype))

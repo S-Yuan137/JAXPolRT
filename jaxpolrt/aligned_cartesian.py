@@ -4,9 +4,10 @@ from math import prod
 from operator import index
 from typing import NamedTuple
 
-from jax import Array, checkpoint, lax
+from jax import Array, checkpoint, config as jax_config, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
+import numpy as np
 
 from .aligned_optics import (
     AlignedMaterial,
@@ -23,8 +24,14 @@ from .dispersive import _dispersive_step
 from .mueller_cartesian import _angular_rule, _direction_valid, _positive_stokes
 from .rayleigh_cartesian import _escape_or_absorption, _resolved_local_loss
 from .rayleigh_slab import _solve_scattering_linear
-from .stokes import _multiply, _segment_response, propagation_matrix
-from .streamed_cartesian import volume_point_source_block, volume_ray_block
+from .stokes import (
+    _SEGMENT_MAX_DOUBLINGS,
+    _multiply,
+    _segment_log_scale,
+    _segment_response,
+    propagation_matrix,
+)
+from .streamed_cartesian import volume_point_source_block, volume_ray_block_from_template, volume_ray_template
 
 
 class AlignedCartesianResult(NamedTuple):
@@ -70,6 +77,69 @@ def _scan_rays(matrices, emissivity, paths, incident, *, return_contrast=False):
 
     initial = (incident, jnp.zeros_like(incident)) if return_contrast else incident
     return lax.scan(checkpoint(transfer), initial, (indices, lengths), reverse=True)[0]
+
+
+def _sweep_axis(matrices, emissivity, boundary, shape, spacing, direction):
+    """March each collinear group of cell-centre rays from its upstream face."""
+    geometry_dtype = jnp.float64 if jax_config.x64_enabled else jnp.float32
+    spacing = lax.stop_gradient(jnp.broadcast_to(jnp.asarray(spacing, dtype=geometry_dtype), (3,)))
+    valid_spacing = jnp.all(jnp.isfinite(spacing) & (spacing > 0))
+
+    def sweep(axis):
+        reversed_order = direction[axis] < 0
+        width = jnp.where(valid_spacing, spacing[axis], jnp.nan)
+        length, half_length = width.astype(matrices.dtype), (0.5 * width).astype(matrices.dtype)
+        same_length = jnp.isfinite(length) & (2 * half_length == length)
+
+        def orient(values):
+            return jnp.where(reversed_order, values[::-1], values)
+
+        def columns(values):
+            return orient(jnp.moveaxis(values.reshape(*shape, *values.shape[1:]), axis, 0))
+
+        rates, source = columns(matrices), columns(emissivity)
+        incoming = None if boundary is None else columns(boundary)
+        zero = jnp.zeros_like(source[0])
+        transfer = None if boundary is None else jnp.eye(4, dtype=zero.dtype)
+        if transfer is not None:
+            transfer = jnp.broadcast_to(transfer, rates.shape[1:])
+
+        def step(carry, inputs):
+            emitted, upstream_transfer = carry
+            matrix, source, incident, last = inputs
+            half, integral = _segment_response(-half_length * matrix)
+            emission = _multiply(integral, (half_length * source)[..., None])[..., 0]
+            centre = _multiply(half, emitted[..., None])[..., 0] + emission
+            centre_transfer = None if incident is None else _multiply(half, upstream_transfer)
+
+            def compose():
+                outgoing = _multiply(half, centre[..., None])[..., 0] + emission
+                # Match the existing full-segment numerical acceptance bound.
+                valid = _segment_log_scale(-length * matrix) <= _SEGMENT_MAX_DOUBLINGS
+                transfer = None if incident is None else _multiply(half, centre_transfer)
+                return jnp.where(valid[..., None], outgoing, jnp.nan), transfer
+
+            def full_step():
+                # At the underflow boundary, a full path can survive even
+                # when its two half paths round to zero in the working dtype.
+                transmission, integral = _segment_response(-length * matrix)
+                outgoing = _multiply(transmission, emitted[..., None])[..., 0]
+                outgoing += _multiply(integral, (length * source)[..., None])[..., 0]
+                transfer = None if incident is None else _multiply(transmission, upstream_transfer)
+                return outgoing, transfer
+
+            # The last target needs only its centre value, with no full path
+            # through its cell. Avoid invalidating its unused downstream state.
+            downstream = lax.cond(last, lambda: carry, lambda: lax.cond(same_length, compose, full_step))
+            if incident is not None:
+                centre += _multiply(centre_transfer, incident[..., None])[..., 0]
+            return downstream, centre
+
+        last = jnp.arange(shape[axis]) == shape[axis] - 1
+        _, stokes = lax.scan(checkpoint(step), (zero, transfer), (rates, source, incoming, last))
+        return jnp.moveaxis(orient(stokes), 0, axis).reshape(-1, 4)
+
+    return lax.switch(jnp.argmax(jnp.abs(direction)), tuple(lambda axis=axis: sweep(axis) for axis in range(3)))
 
 
 def render_aligned_rays(
@@ -217,8 +287,16 @@ def solve_aligned_cartesian(
         raise ValueError("aligned material must define a nonempty XYZ grid")
     n_cells = prod(shape)
     dtype = material.density.dtype
+    host_directions = directions if isinstance(directions, np.ndarray) else None
     directions, weights = jnp.asarray(directions, dtype=dtype), jnp.asarray(weights, dtype=dtype)
     _angular_rule(directions, weights)
+    axes_only, oblique_only = False, False
+    if host_directions is not None:
+        # Prepared directions are fixed geometry. Only compile the necessary
+        # solver when the rule is known, without fetching a device argument.
+        nonzero = host_directions != 0
+        cardinal = np.all(~nonzero | (np.abs(host_directions) == 1), axis=-1) & (nonzero.sum(axis=-1) == 1)
+        axes_only, oblique_only = bool(cardinal.all()), bool(not cardinal.any())
     if tol is None:
         tol = 1e-10 if dtype == jnp.float64 else 1e-6
     if not 0 < tol < float("inf") or index(maxiter) < 0:
@@ -228,10 +306,11 @@ def solve_aligned_cartesian(
     incident = _volume_boundary(incident_stokes, dtype, directions.shape[0], n_cells)
     weights = weights / (4 * jnp.pi)
     zeros = jnp.zeros((n_cells, 9), dtype=dtype)
+    templates = None if axes_only else vmap(lambda direction: volume_ray_template(shape, cell_size, direction))(directions)
 
     def sweep(world_source, *, include_thermal):
         def ordinate(carry, data):
-            direction, weight, boundary = data
+            direction, weight, boundary, template = data
             basis = aligned_sky_basis(direction)
             eta, rho, absorption = propagation_coefficients(material, basis)
             matrices = propagation_matrix(eta, rho).reshape(n_cells, 4, 4)
@@ -240,21 +319,33 @@ def solve_aligned_cartesian(
             else:
                 source = world_to_stokes(world_source, basis).reshape(n_cells, 4)
 
-            def ray_block(start):
-                paths = volume_ray_block(shape, cell_size, direction, start, batch, dtype)
-                if boundary is None:
-                    incoming = jnp.zeros((batch, 4), dtype=dtype)
-                else:
-                    indices = jnp.minimum(start + jnp.arange(batch), n_cells - 1)
-                    incoming = boundary[indices]
-                stokes = _scan_rays(matrices, source, paths, incoming)
-                return pack_coherency(stokes_to_world(stokes, basis))
+            def oblique():
+                def ray_block(start):
+                    paths = volume_ray_block_from_template(shape, template, start, batch, dtype)
+                    if boundary is None:
+                        incoming = jnp.zeros((batch, 4), dtype=dtype)
+                    else:
+                        indices = jnp.minimum(start + jnp.arange(batch), n_cells - 1)
+                        incoming = boundary[indices]
+                    return _scan_rays(matrices, source, paths, incoming)
 
-            contribution = lax.map(checkpoint(ray_block), starts).reshape(-1, 9)[:n_cells]
+                return lax.map(checkpoint(ray_block), starts).reshape(-1, 4)[:n_cells]
+
+            def axial():
+                return _sweep_axis(matrices, source, boundary, shape, cell_size, direction)
+
+            if axes_only:
+                stokes = axial()
+            elif oblique_only:
+                stokes = oblique()
+            else:
+                on_axis = jnp.all((direction == 0) | (jnp.abs(direction) == 1)) & (jnp.count_nonzero(direction) == 1)
+                stokes = lax.cond(on_axis, axial, oblique)
+            contribution = pack_coherency(stokes_to_world(stokes, basis))
             return carry + weight * contribution, None
 
         boundaries = incident if include_thermal else None
-        return lax.scan(checkpoint(ordinate), zeros, (directions, weights, boundaries))[0]
+        return lax.scan(checkpoint(ordinate), zeros, (directions, weights, boundaries, templates))[0]
 
     rhs = sweep(None, include_thermal=True)
     if direct_moments is not None:

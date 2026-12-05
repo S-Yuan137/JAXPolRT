@@ -1,15 +1,17 @@
 """Discrete-ordinate molecular line transport along Cartesian cell chords."""
 
-from jax import checkpoint, lax
+from jax import checkpoint, lax, vmap
 import jax.numpy as jnp
 
+from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .stokes import _mean_transmission
+from .streamed_cartesian import volume_ray_block_from_template, volume_ray_template
 
 
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
-    *, active_profiles, ray_batch_size,
+    *, active_profiles, ray_batch_size, grid_shape=None, cell_size_m=None,
 ):
     """Build the line transport operator and unnormalized profile coverage.
 
@@ -31,12 +33,20 @@ def cartesian_excitation_transport(
     n_channels = channels.size
     batch = min(ray_batch_size, n_cells)
     padding = (-n_cells) % batch
-    segments = paths.length.shape[-1]
     normal = jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=width.dtype))
     angular_weights = angular_weights / jnp.sum(angular_weights)
     half_steps = jnp.diff(channels) / 2
     spectral_weights = jnp.concatenate((half_steps[:1], half_steps[:-1] + half_steps[1:], half_steps[-1:]))
     targets = jnp.minimum(jnp.arange(n_cells + padding), n_cells - 1).reshape(-1, batch)
+    starts = jnp.arange(0, n_cells, batch)
+    geometry = paths if paths is not None else vmap(
+        lambda direction: volume_ray_template(grid_shape, cell_size_m, direction),
+    )(directions)
+    resolved_geometry = True
+    if paths is None:
+        lengths = geometry.length.astype(width.dtype)
+        # Match the explicit-path acceptance checks after the material cast.
+        resolved_geometry = jnp.all(jnp.isfinite(lengths)) & jnp.all(lengths[:, 0] > 0)
 
     def profile_for(direction):
         projected = velocity @ direction
@@ -66,20 +76,18 @@ def cartesian_excitation_transport(
         extinction = line_density * jnp.where(population_difference >= 0, population_difference, 0)
         emission = line_density * upper_fraction
 
-        def integrate_angle(accumulated, geometry):
-            direction, weight, indices, lengths = geometry
+        def integrate_angle(accumulated, angular_data):
+            direction, weight, angle_geometry = angular_data
             profile = profile_for(direction)
             sampled = profile * spectral_weights
             area = jnp.sum(sampled, axis=-1, keepdims=True)
             averaged_profile = sampled / jnp.where(area > 0, area, 1)
-            blocks = (jnp.pad(indices, ((0, padding), (0, 0))).reshape(-1, batch, segments),
-                      jnp.pad(lengths, ((0, padding), (0, 0))).reshape(-1, batch, segments), targets)
 
-            def integrate_line(coefficients):
-                alpha, source, incident = coefficients
+            def integrate_cells(ray_paths, target):
+                cell, length = ray_paths
 
-                def integrate_block(block):
-                    cell, length, target = block
+                def integrate_line(coefficients):
+                    alpha, source, incident = coefficients
 
                     def propagate(incoming, segment):
                         index, distance = segment
@@ -91,10 +99,9 @@ def cartesian_excitation_transport(
                         emit = path * source[index, None]
                         return jnp.exp(-tau) * incoming + _mean_transmission(tau) * emit, None
 
-                    shape = (batch, n_channels)
                     incoming, _ = lax.scan(
                         propagate,
-                        jnp.broadcast_to(incident, shape),
+                        jnp.broadcast_to(incident, (batch, n_channels)),
                         (cell[:, 1:].T, length[:, 1:].T),
                         reverse=True,
                     )
@@ -109,15 +116,31 @@ def cartesian_excitation_transport(
                         jnp.sum(weights * (mean_incident + mean_local), axis=-1),
                     ), axis=-1)
 
-                return lax.map(checkpoint(integrate_block), blocks).reshape(-1, 3)[:n_cells]
+                return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
 
-            means = lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
+            if paths is None:
+                def integrate_block(block):
+                    start, target = block
+                    rays = volume_ray_block_from_template(grid_shape, angle_geometry, start, batch, width.dtype)
+                    return integrate_cells(rays, target)
+
+                blocks = starts, targets
+            else:
+                def integrate_block(block):
+                    cell, length, target = block
+                    return integrate_cells(RayPaths(cell, length), target)
+
+                segments = angle_geometry.length.shape[-1]
+                blocks = (*[jnp.pad(values, ((0, padding), (0, 0))).reshape(-1, batch, segments)
+                            for values in angle_geometry], targets)
+
+            means = lax.map(checkpoint(integrate_block), blocks).reshape(-1, n_lines, 3)[:n_cells]
             return accumulated + weight * means, None
 
         means, _ = lax.scan(
             checkpoint(integrate_angle), jnp.zeros((n_cells, n_lines, 3), dtype=width.dtype),
-            (directions, angular_weights, paths.cell_index, paths.length),
+            (directions, angular_weights, geometry),
         )
         return means[..., 0], means[..., 1], means[..., 2]
 
-    return exchange, minimum_coverage, maximum_coverage
+    return exchange, minimum_coverage, maximum_coverage, resolved_geometry

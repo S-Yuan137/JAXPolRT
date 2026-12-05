@@ -256,17 +256,18 @@ def jax_spectrum(catalog, scene, molecules, width, fractions):
 
 def predict(catalog, scene, paths, directions, angular_weights):
     down, molecules, width = jax_inputs(catalog, scene)
+    geometry = {"cell_size_m": scene.spacing_m} if paths is None else {"paths": paths}
     result = solve_nonlocal_cartesian(
         catalog.energies_k, catalog.weights, catalog.upper, catalog.lower, catalog.frequency_hz,
         catalog.einstein_a_s, down, molecules, width, scene.kinetic_k,
         velocity_m_s=scene.velocity_m_s, velocity_variance_m2_s2=scene.variance_m2_s2,
-        channel_velocity_m_s=CHANNELS, directions=directions, angle_weights=angular_weights, paths=paths,
-        background_temperature_k=BACKGROUND_K, ray_batch_size=RAY_BATCH_SIZE,
+        channel_velocity_m_s=CHANNELS, directions=directions, angle_weights=angular_weights,
+        background_temperature_k=BACKGROUND_K, ray_batch_size=RAY_BATCH_SIZE, **geometry,
     )
     return result, jax_spectrum(catalog, scene, molecules, width, result.fractions)
 
 
-def plane_parallel_limit(catalog, scene):
+def plane_parallel_limit(catalog, scene, *, streamed=False):
     # Even the most oblique ordinates reach a z face before the side faces.
     dz = scene.spacing_m[2]
     velocity = np.zeros((1, 1, 3, 3))
@@ -278,7 +279,7 @@ def plane_parallel_limit(catalog, scene):
     directions = np.column_stack((np.sqrt(1 - mu**2), np.zeros_like(mu), mu))
     directions = np.concatenate((directions, -directions))
     angular_3d = 2 * np.pi * np.tile(angular, 2)
-    paths = cell_center_ray_paths(slab.hydrogen_m3.shape, slab.spacing_m, directions)
+    paths = None if streamed else cell_center_ray_paths(slab.hydrogen_m3.shape, slab.spacing_m, directions)
     result, spectrum = jax.jit(lambda: predict(catalog, slab, paths, directions, angular_3d))()
     down, molecules, sigma = jax_inputs(catalog, slab)
     reference_slab = jax.jit(lambda: solve_nonlocal_slab(
@@ -311,7 +312,7 @@ def device_environment():
             "jax_device_kind": jax.devices()[0].device_kind}
 
 
-def benchmark(catalog_path):
+def benchmark(catalog_path, *, streamed=False):
     catalog = load_lamda_catalog(catalog_path, levels=3)
     if {partner.lamda_id for partner in catalog.partners} != COLLIDER_FRACTIONS.keys():
         raise ValueError("supply the CO catalog with LAMDA para- and ortho-H2 partner IDs 2 and 3")
@@ -319,7 +320,7 @@ def benchmark(catalog_path):
     directions, angular = angular_rule()
     shape = scene.hydrogen_m3.shape
     geometry = intersect_voxels(shape, scene.spacing_m, directions)
-    paths = cell_center_ray_paths(shape, scene.spacing_m, directions)
+    paths = None if streamed else cell_center_ray_paths(shape, scene.spacing_m, directions)
     parameters = np.zeros(6)
 
     def calculate(p):
@@ -364,7 +365,7 @@ def benchmark(catalog_path):
     emitter = np.eye(6)[-1]
     remote_slope = (independent(step * emitter)[0][remote_voxel] - independent(-step * emitter)[0][remote_voxel]) / (2 * step)
     remote_error = relative(gradient[-1], remote_slope)
-    slab = plane_parallel_limit(catalog, scene)
+    slab = plane_parallel_limit(catalog, scene, streamed=streamed)
 
     population_error = float(np.max(abs(result.fractions - expected_fractions)))
     intensity_error = relative(spectrum, expected_spectrum)
@@ -408,7 +409,8 @@ def benchmark(catalog_path):
         "remote_population_partial_derivative": float(remote_slope), "remote_population_partial_relative_error": remote_error,
         "plane_parallel_limit": slab,
         "compile_seconds": compilation_seconds, "warm_median_seconds": float(np.median(execution_seconds)),
-        "measured_path_array_bytes": int(paths.length.nbytes + paths.cell_index.nbytes),
+        "geometry_mode": "streamed" if streamed else "stored",
+        "explicit_path_table_bytes": 0 if paths is None else int(paths.length.nbytes + paths.cell_index.nbytes),
         "compiler_estimated_temporary_bytes": int(compiled_memory.temp_size_in_bytes) if compiled_memory else None,
         "checks": checks,
     }
@@ -417,10 +419,11 @@ def benchmark(catalog_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--co-catalog", type=Path, required=True, help="LAMDA CO table with para- and ortho-H2 colliders")
+    parser.add_argument("--streamed", action="store_true", help="test the bounded-storage open Cartesian geometry")
     parser.add_argument("--report", type=Path, help="write the checked benchmark report as JSON")
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.co_catalog)
+    report = benchmark(args.co_catalog, streamed=args.streamed)
     encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
     print(encoded, end="")
     if not all(report["checks"].values()):

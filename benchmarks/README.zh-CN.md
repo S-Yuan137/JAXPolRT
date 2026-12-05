@@ -19,6 +19,8 @@ python benchmarks/scientific_stress.py --strict \
 
 平板脚本使用连续偏振转移解作为参考。压力测试用独立参考校验正向解、切线导数和投影伴随。把本地复跑结果写到 Git 忽略的 `benchmarks/results/local/` 目录或临时目录。外部对照每次使用新的工作目录，以便保留输入和来源信息。比较复核后，可选择有代表性的报告和图归档到版本库。[压力测试范围与保留的失败项](scientific_review.zh-CN.md#压力测试范围与保留的差异)
 
+[Extreme 分支基准与复现命令](extreme.zh-CN.md)
+
 ## 外部软件对照
 
 | 参考软件 | 运行方式 | 对照范围 |

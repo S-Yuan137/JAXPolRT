@@ -21,6 +21,7 @@
 | 表格和定向颗粒散射 | [笛卡尔 Mueller](mueller_cartesian_report.json) · [笛卡尔定向偶极](aligned_cartesian_report.json) · [定向颗粒云体扩展性](aligned_cloud_scaling_report.json) · [几何分块](scattering_streaming_report.json) |
 | 尘埃辐射平衡 | [固定温度相机及 RADMC-3D 对照](dust_equilibrium_report.json) · [空间加密](dust_equilibrium_spatial_report.json) |
 | 科学压力与计算资源 | [FP64 压力报告](scientific_stress_report.json) · [散射验证与扩展性](scattering-validation.zh-CN.md) · [Rayleigh 高精度审计](scattering_decimal_report.json) · [Rayleigh CPU 资源](rayleigh_resources_cpu.json) · [求解器 CPU 资源](solver_resources_cpu.json) · [传输性能](transport_performance_report.json) |
+| Extreme 分支与 v0.1.1 对照 | [几何、CO 与取向颗粒散射报告](extreme_initial_report.json) · [测量范围与复现方法](../extreme.zh-CN.md) |
 | 历史观测算子验证 | [解析报告](analytic_observation_report.json) · [CATS 报告](observation_report.json) · [CATS 图](observation_diagnostics.png) |
 
 新运行写入 Git 忽略的 `benchmarks/results/local/` 或临时目录。归档结果时记录比较范围、数据来源、适用的外部版本、精度、离散设置、误差指标和判定。归档约定匹配结果时，继续保留原始对照和未通过的判据。CI 每次运行的临时报告通过工作流的 Artifacts 发布。 [数值回归工作流](../../.github/workflows/numerical-regression.yml)

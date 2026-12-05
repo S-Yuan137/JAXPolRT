@@ -7,6 +7,7 @@
 | 参考文档 | 内容 |
 | --- | --- |
 | [正向计算工作流](forward.zh-CN.md) | 场景文件与数组、TOML 和命令行设置、物理模型、相机坐标、输出字段与可微参数树。 |
+| [NVIDIA CUDA](cuda.zh-CN.md) | 安装、强制选择 CUDA 设备，以及如何在 GPU 上运行科学回归。 |
 | [底层传输 API](transport.zh-CN.md) | 给定系数时的 Stokes 传播、尘埃热辐射、正常及重叠 Zeeman 谱线、局域谱线激发，以及 Rayleigh 源项和传输函数。 |
 | [数值设计](numerical_design.zh-CN.md) | SI 与 FP64、相对频率坐标，以及弱信号和极端光深条件下的稳定计算。 |
 | [三维分子激发](nonlocal_cartesian.zh-CN.md) | 统计平衡方程、角度和频率求积、收敛、微分与求解器配置。 |

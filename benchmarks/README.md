@@ -19,6 +19,8 @@ python benchmarks/scientific_stress.py --strict \
 
 The slab driver compares against a continuous polarized transfer solution. The stress driver checks forward solutions, tangent derivatives and projected adjoints against independent references. Keep local reruns under the ignored `benchmarks/results/local/` directory or in a temporary directory. Use a fresh working directory for each external run so its inputs and provenance stay together. Select reports and figures for version control after reviewing the comparison. [Stress coverage and retained failures](scientific_review.md#stress-coverage-and-retained-discrepancies)
 
+[Extreme branch benchmarks and reproduction commands](extreme.md)
+
 ## External comparisons
 
 | Reference | What to run | What the comparison tests |

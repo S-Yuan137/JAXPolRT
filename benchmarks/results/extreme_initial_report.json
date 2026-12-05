@@ -1,0 +1,177 @@
+{
+  "baseline": "v0.1.1",
+  "baseline_commit": "48d12ce79acaedacadc52580ced658a276066589",
+  "backend": "cpu",
+  "dtype": "float64",
+  "jax_version": "0.12.1",
+  "materialized_host_paths": {
+    "reference": {
+      "side": 24,
+      "directions": 24,
+      "target_block_size": 2048,
+      "stored_geometry_bytes": 191102976,
+      "maximum_streamed_geometry_bytes": 1179648,
+      "stored_geometry_method": "independent-rays",
+      "process_peak_rss_bytes_after_geometry": 681906176,
+      "stored_geometry_seconds": 1.4712994539999045,
+      "streamed_geometry_and_transport_seconds": 1.843596360000106,
+      "max_absolute_intensity_difference": 2.220446049250313e-16,
+      "scope": "scalar formal transport at fixed geometry, excluding iterative scattering and its adjoint"
+    },
+    "extreme": {
+      "side": 24,
+      "directions": 24,
+      "target_block_size": 2048,
+      "stored_geometry_bytes": 191102976,
+      "maximum_streamed_geometry_bytes": 1179648,
+      "stored_geometry_method": "translated-templates",
+      "process_peak_rss_bytes_after_geometry": 345001984,
+      "stored_geometry_seconds": 0.21472885100001804,
+      "streamed_geometry_and_transport_seconds": 2.1455746170000793,
+      "max_absolute_intensity_difference": 2.220446049250313e-16,
+      "scope": "scalar formal transport at fixed geometry, excluding iterative scattering and its adjoint"
+    }
+  },
+  "bounded_paths": {
+    "scope": "Geometry preparation and one live block, excluding radiative transport and statistical equilibrium",
+    "spacing_m": [
+      23000000000000.0,
+      31000000000000.0,
+      17000000000000.0
+    ],
+    "quadrature": "Gauss-Legendre 4 x 6 evenly spaced azimuths with phase offset 0.173 azimuth spacings",
+    "sampled_block_first_cell": 8167,
+    "reference": {
+      "mode": "v0.1.1",
+      "grid_shape": [
+        24,
+        24,
+        24
+      ],
+      "angle_count": 24,
+      "geometry_block": 64,
+      "compile_seconds": null,
+      "warm_median_seconds": 4.332875012000045,
+      "peak_process_rss_kib": 959532,
+      "geometry": {
+        "explicit_path_arrays": 250822656
+      }
+    },
+    "extreme": {
+      "mode": "extreme",
+      "grid_shape": [
+        24,
+        24,
+        24
+      ],
+      "angle_count": 24,
+      "geometry_block": 64,
+      "compile_seconds": 2.0054018929999984,
+      "warm_median_seconds": 0.0006135539999831963,
+      "peak_process_rss_kib": 247128,
+      "geometry": {
+        "cached_templates": 48192,
+        "one_translated_path_block": 53760,
+        "sample_max_length_error_in_units_of_largest_side": 4.0322580645161294e-15
+      }
+    }
+  },
+  "co_nonlocal": {
+    "catalog_source": {
+      "repository": "https://github.com/dullemond/radmc3d-2.0",
+      "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+      "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+    },
+    "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+    "grid_shape": [
+      2,
+      2,
+      3
+    ],
+    "cell_size_pc": [
+      0.021,
+      0.018,
+      0.025
+    ],
+    "angles": 16,
+    "channels": 81,
+    "peak_optical_depth_1_0_and_2_1": [
+      6.055718845218681,
+      14.801263674681216
+    ],
+    "reference": {
+      "peak_relative_spectrum_error": 4.8172014669912724e-11,
+      "peak_relative_jvp_errors_population_occupation_spectrum": [
+        4.0263721353967965e-10,
+        2.840772067050601e-10,
+        2.6796338593052097e-09
+      ],
+      "projected_vjp_relative_error": 1.1926523988651605e-09,
+      "iterations": 17,
+      "checks": {
+        "converged_finite_depth_and_resolved_profiles": true,
+        "populations_radiation_and_spectra_match_independent_solution": true,
+        "implicit_jvp_and_projected_vjp_match_independent_reference": true,
+        "abundance_perturbation_changes_a_different_voxels_population": true,
+        "wide_box_recovers_the_plane_parallel_limit": true
+      }
+    },
+    "extreme": {
+      "peak_relative_spectrum_error": 4.8172014669912724e-11,
+      "peak_relative_jvp_errors_population_occupation_spectrum": [
+        4.0263721353967965e-10,
+        2.840773352032328e-10,
+        2.6796337993057975e-09
+      ],
+      "projected_vjp_relative_error": 1.1926530451785286e-09,
+      "iterations": 17,
+      "checks": {
+        "converged_finite_depth_and_resolved_profiles": true,
+        "populations_radiation_and_spectra_match_independent_solution": true,
+        "implicit_jvp_and_projected_vjp_match_independent_reference": true,
+        "abundance_perturbation_changes_a_different_voxels_population": true,
+        "wide_box_recovers_the_plane_parallel_limit": true
+      }
+    }
+  },
+  "aligned_grain": {
+    "scope": "Complete direct illumination, volume solve and oblique diffuse Stokes camera",
+    "grid_shape": [
+      16,
+      16,
+      16
+    ],
+    "angle_rule": "six signed Cartesian axes at both revisions",
+    "peak_mean_extinction_tau": 1.4919240802498108,
+    "max_peak_relative_iquv_difference": [
+      3.3935580107386296e-16,
+      3.018405431194785e-16,
+      9.247386552519079e-16,
+      3.76445937715285e-16
+    ],
+    "reference": {
+      "tracing_and_lowering_seconds": 4.849467825000033,
+      "compilation_seconds": 13.461799756999994,
+      "first_execution_seconds": 6.7616992299999765,
+      "warm_execution_median_seconds": 5.7646407199999885,
+      "compiler_estimated_temporary_bytes": 25408432,
+      "linux_process_peak_rss_bytes": {
+        "before_lowering": 209829888,
+        "after_compile": 653676544,
+        "after_execution": 681930752
+      }
+    },
+    "extreme": {
+      "tracing_and_lowering_seconds": 3.341979460999937,
+      "compilation_seconds": 9.073568033000015,
+      "first_execution_seconds": 0.6720638780000172,
+      "warm_execution_median_seconds": 0.5728007139999818,
+      "compiler_estimated_temporary_bytes": 25418480,
+      "linux_process_peak_rss_bytes": {
+        "before_lowering": 208359424,
+        "after_compile": 775110656,
+        "after_execution": 799260672
+      }
+    }
+  }
+}

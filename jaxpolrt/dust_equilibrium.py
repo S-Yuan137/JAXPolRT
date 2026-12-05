@@ -4,12 +4,11 @@ from typing import NamedTuple
 
 from jax import Array, checkpoint, jvp, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
 from .cartesian_rays import RayPaths
 from .dust import planck_nu
-from .excitation import _checked_linear_solution, _convergence_multiplier
+from .excitation import _convergence_multiplier, _solve_implicit_krylov
 
 
 class DustEquilibriumSolution(NamedTuple):
@@ -212,23 +211,10 @@ def solve_dust_equilibrium(
     diag = initial_slope / scale
     inverse = lax.stop_gradient(1 / jnp.where((diag > jnp.finfo(dtype).eps) & jnp.isfinite(diag), diag, 1))
 
-    def krylov(matvec, vector):
-        magnitude = jnp.max(jnp.abs(vector))
-
-        def nonzero(rhs):
-            normalized = rhs / magnitude
-            result, _ = gmres(
-                lambda x: matvec(inverse * x), normalized,
-                tol=linear_tolerance, maxiter=linear_max_iterations,
-                restart=min(24, n_cells), solve_method="incremental",
-            )
-            candidate = inverse * result
-            return magnitude * _checked_linear_solution(matvec, candidate, normalized, linear_tolerance)
-
-        return lax.cond(magnitude == 0, jnp.zeros_like, nonzero, vector)
-
     def tangent_solve(matvec, rhs):
-        return lax.custom_linear_solve(matvec, rhs, solve=krylov, transpose_solve=krylov)
+        return _solve_implicit_krylov(
+            matvec, rhs, linear_tolerance, linear_max_iterations, restart=min(24, n_cells), inverse=inverse,
+        )
 
     def illuminated():
         log_t, iterations = lax.custom_root(residual, initial_log_t, solve, tangent_solve, has_aux=True)

@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from jax import Array, lax, vmap
 import jax.numpy as jnp
+from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
@@ -34,6 +35,37 @@ def _checked_linear_solution(matvec, solution, rhs, tolerance):
     return solution * _convergence_multiplier(valid, solution.dtype)
 
 
+def _solve_implicit_linear(linear, rhs, solve_normalized, tolerance):
+    """Solve and validate each tangent or adjoint system at unit RHS scale."""
+    def checked_solve(matvec, vector):
+        scale = jnp.max(jnp.abs(vector))
+
+        def nonzero(value):
+            normalized = value / scale
+            solution = solve_normalized(matvec, normalized)
+            return scale * _checked_linear_solution(matvec, solution, normalized, tolerance)
+
+        return lax.cond(scale == 0, jnp.zeros_like, nonzero, vector)
+
+    return lax.custom_linear_solve(linear, rhs, solve=checked_solve, transpose_solve=checked_solve)
+
+
+def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None):
+    """Solve both implicit systems with optional diagonal right preconditioning."""
+    def solve(matvec, vector):
+        def precondition(value):
+            return value if inverse is None else inverse * value
+
+        operator = matvec if inverse is None else lambda value: matvec(precondition(value))
+        solution, _ = gmres(
+            operator, vector, tol=tolerance, atol=0, maxiter=max_iterations,
+            restart=restart, solve_method="incremental",
+        )
+        return precondition(solution)
+
+    return _solve_implicit_linear(linear, rhs, solve, tolerance)
+
+
 def _blackbody_occupation(line_temperature, bath):
     """Photon occupation from broadcast-compatible hν/k and bath temperatures."""
     # At hν/kT > 1000 the occupation is below the FP64 range. Mask those
@@ -43,6 +75,24 @@ def _blackbody_occupation(line_temperature, bath):
     x = jnp.where(populated, line_temperature / safe_bath, 1)
     # Negative exponents preserve the occupation derivative in the Wien tail.
     return jnp.where(populated, jnp.exp(-x) / -jnp.expm1(-x), 0)
+
+
+def _collision_rates(downward, energies, weights, temperature):
+    """Complete the rate matrix using detailed balance on its last two axes."""
+    energy_gap = jnp.maximum(energies[None, :] - energies[:, None], 0)
+    return downward + downward.swapaxes(-2, -1) * (weights[None, :] / weights[:, None]) * jnp.exp(
+        -energy_gap / temperature[..., None, None],
+    )
+
+
+def _population_balance_error(rates, fractions):
+    """Largest level imbalance relative to inflow plus outflow in each cell."""
+    inflow = jnp.einsum("...ij,...i->...j", rates, fractions)
+    outflow = fractions * rates.sum(axis=-1)
+    turnover = inflow + outflow
+    precision = jnp.finfo(fractions.dtype)
+    floor = precision.eps * turnover.max(axis=-1, keepdims=True) + precision.tiny
+    return (jnp.abs(inflow - outflow) / jnp.maximum(turnover, floor)).max(axis=-1)
 
 
 def downward_collision_rates(
@@ -172,14 +222,12 @@ def solve_escape_probability(
         value.astype(dtype) for value in (energies, weights, frequency, einstein_a)
     )
     energies = energies - jnp.min(energies)
-    energy_step = jnp.maximum(energies[None, :] - energies[:, None], 0)
-    ratio_matrix = weights[None, :] / weights[:, None]
     ratio = weights[upper] / weights[lower]
     line_temperature = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * frequency
     opacity_per_column = einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi * jnp.sqrt(2 * jnp.pi))
 
     def solve_cell(collision, n_molecule, escape_length, width, kinetic, local_background):
-        collision = collision + collision.T * ratio_matrix * jnp.exp(-energy_step / kinetic)
+        collision = _collision_rates(collision, energies, weights, kinetic)
         if background_occupation is None:
             photon = _blackbody_occupation(line_temperature, local_background)
             valid_occupation = True
@@ -230,17 +278,10 @@ def solve_escape_probability(
 
         def tangent_solve(linear, rhs):
             def direct(matvec, vector):
-                magnitude = jnp.max(jnp.abs(vector))
+                jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
+                return jnp.linalg.solve(jacobian, vector)
 
-                def nonzero(value):
-                    normalized = value / magnitude
-                    jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
-                    candidate = jnp.linalg.solve(jacobian, normalized)
-                    return magnitude * _checked_linear_solution(matvec, candidate, normalized, linear_tolerance)
-
-                return lax.cond(magnitude == 0, jnp.zeros_like, nonzero, vector)
-
-            return lax.custom_linear_solve(linear, rhs, solve=direct, transpose_solve=direct)
+            return _solve_implicit_linear(linear, rhs, direct, linear_tolerance)
 
         initial = weights * jnp.exp(-energies / kinetic)
         fractions, (iterations, update_error) = lax.custom_root(
@@ -248,11 +289,7 @@ def solve_escape_probability(
         )
         depth = optical_depth(fractions)
         transitions = rates(fractions)
-        incoming = transitions.T @ fractions
-        outgoing = fractions * transitions.sum(axis=-1)
-        turnover = incoming + outgoing
-        floor = jnp.finfo(dtype).eps * jnp.max(turnover) + jnp.finfo(dtype).tiny
-        balance = jnp.max(jnp.abs(incoming - outgoing) / jnp.maximum(turnover, floor))
+        balance = _population_balance_error(transitions, fractions)
         balance = jnp.where(valid_occupation, balance, jnp.inf)
         balance_tolerance = jnp.maximum(5 * tolerance, 50 * jnp.finfo(dtype).eps)
         converged = (

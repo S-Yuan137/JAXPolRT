@@ -4,11 +4,10 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
-from .excitation import _checked_linear_solution, _convergence_multiplier
+from .excitation import _collision_rates, _convergence_multiplier, _population_balance_error, _solve_implicit_krylov
 from .rayleigh_slab import _exponential_integrals
 from .stokes import _mean_transmission
 
@@ -136,10 +135,7 @@ def solve_nonlocal_slab(
     level_identity = jnp.eye(n_levels, dtype=dtype)
 
     ratios = weights[upper] / weights[lower]
-    energy_gap = jnp.maximum(energies[None, :] - energies[:, None], 0)
-    collision = down + down.swapaxes(-2, -1) * (weights[None, :] / weights[:, None]) * jnp.exp(
-        -energy_gap / kinetic[:, None, None]
-    )
+    collision = _collision_rates(down, energies, weights, kinetic)
     background = _photon_background(frequency, bath)
     rate_scale = jnp.max(collision, axis=(-2, -1)) + jnp.max(einstein_a * (1 + background))
     collision = collision / rate_scale[:, None, None]
@@ -221,20 +217,7 @@ def solve_nonlocal_slab(
         return solution, (i.astype(dtype), error)
 
     def tangent_solve(linear, rhs):
-        def krylov(matvec, vector):
-            scale = jnp.max(jnp.abs(vector))
-
-            def nonzero(value):
-                normalized = value / scale
-                answer, _ = gmres(
-                    matvec, normalized, tol=linear_tolerance, atol=0, maxiter=linear_max_iterations, restart=32,
-                    solve_method="incremental",
-                )
-                return scale * _checked_linear_solution(matvec, answer, normalized, linear_tolerance)
-
-            return lax.cond(scale == 0, jnp.zeros_like, nonzero, vector)
-
-        return lax.custom_linear_solve(linear, rhs, solve=krylov, transpose_solve=krylov)
+        return _solve_implicit_krylov(linear, rhs, linear_tolerance, linear_max_iterations)
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
@@ -243,11 +226,7 @@ def solve_nonlocal_slab(
     )
     _, _, occupation, population_difference = exchange(fractions)
     physical_rates = transitions(1, occupation)
-    inflow = jnp.einsum("dij,di->dj", physical_rates, fractions)
-    outflow = fractions * physical_rates.sum(axis=-1)
-    turnover = inflow + outflow
-    floor = jnp.finfo(dtype).eps * turnover.max(axis=-1, keepdims=True) + jnp.finfo(dtype).tiny
-    balance = (jnp.abs(inflow - outflow) / jnp.maximum(turnover, floor)).max(axis=-1)
+    balance = _population_balance_error(physical_rates, fractions)
     converged = (error <= tolerance) & jnp.all(balance <= 5 * tolerance) & jnp.all(fractions >= 0)
     converged &= jnp.all((population_difference >= 0) | (density[:, None] == 0)) & jnp.all(coverage > 0)
     converged &= jnp.all((mu > 0) & (mu <= 1) & (angular > 0)) & jnp.all(step > 0)

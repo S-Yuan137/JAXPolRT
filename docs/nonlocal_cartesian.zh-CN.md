@@ -95,20 +95,19 @@ JVP 和 VJP 对收敛的速率方程 $F(f,\theta)=0$ 求导。JVP 求解 $F_f\,\
 
 ## 底层 Python API
 
-在 JIT 外一次性准备几何路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
+用 `cell_size_m` 指定固定的开放笛卡尔几何，求解器在设备上逐块生成路径。自定义射线路径也可以通过 `paths=RayPaths(...)` 传入。TOML 工作流自动采用分块路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
 
 ```python
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jaxpolrt import cell_center_ray_paths, solve_nonlocal_cartesian
+from jaxpolrt import solve_nonlocal_cartesian
 
 jax.config.update("jax_enable_x64", True)
 shape = (2, 2, 2)
 directions = np.concatenate((np.eye(3), -np.eye(3)))
 angle_weights = np.full(6, 4 * np.pi / 6)
-paths = cell_center_ray_paths(shape, 1e14, directions)
 
 
 def populations(molecule_density_m3):
@@ -126,7 +125,7 @@ def populations(molecule_density_m3):
         channel_velocity_m_s=jnp.linspace(-1200, 1200, 81),
         directions=directions,
         angle_weights=angle_weights,
-        paths=paths,
+        cell_size_m=1e14,
     )
 
 
@@ -171,6 +170,6 @@ print(solution.fractions.shape)
 
 ## 工作内存与规模扩展
 
-设 $N$ 为体素数、$A$ 为方向数、$L$ 为每条路径填充后的线段数、$C$ 为激发通道数、$T$ 为辐射跃迁数、$B$ 为每块射线数。填充路径几何保存 $O(ANL)$ 个索引和长度。辐射扫描每次处理一个方向和一条跃迁，对当前射线块逐线段推进远端辐射递推。一条线段的辐射状态规模为 $BC$，一个方向的线型规模为 $NC$。非线性平衡还要保存保留能级的碰撞和速率矩阵、布居与占据数场。调整 `ray_batch_size` 可以限制谱传输的工作内存，路径表大小由几何决定。
+设 $N$ 为体素数、$A$ 为方向数、$L$ 为每条路径填充后的线段数、$C$ 为激发通道数、$T$ 为辐射跃迁数、$B$ 为每块射线数。每个开放方向的体素中心射线共用一条最长路径的几何模板。求解器存储 $O(AL)$ 个模板元素，将其平移到一个含 $B$ 个体素的块，并按目标体素的实际出界点截断，工作路径存储量为 $O(BL)$。显式 `paths` 仍需 $O(ANL)$ 存储。辐射扫描每次处理一个方向和一条跃迁，每段辐射状态规模为 $BC$，每方向线型规模为 $NC$。布居、占据数和碰撞速率矩阵仍按全网格保存。
 
 一次传输的开销约为 $O(TANLC)$，再加上各体素独立的稠密速率方程求解。隐式切向和伴随求解会反复应用线性化的辐射和速率算符，开销取决于条件数与线性容差。反向计算借助检查点重算传输中间量，避免保存每次非线性迭代。放大网格或增加角度时，应衡量静态路径存储、编译与实际峰值内存。对更大的云体，应在与独立参考相同的角度和频率精度下量化性能。[教程与收敛工作流](tutorials/nonlocal-3d.zh-CN.md)

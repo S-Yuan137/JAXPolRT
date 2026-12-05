@@ -3,14 +3,20 @@
 import argparse
 import json
 from pathlib import Path
+import sys
 from time import perf_counter
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 import numpy as np
 
 from jaxpolrt import cell_center_ray_paths, trace_cartesian_rays
 
 
-def benchmark(side, block):
+def benchmark(side, block, *, reference_geometry=False):
     shape = (side,) * 3
     mu, _ = np.polynomial.legendre.leggauss(4)
     phi = 2 * np.pi * np.arange(6) / 6
@@ -33,8 +39,14 @@ def benchmark(side, block):
         return np.sum(np.exp(-front) * lengths * mean * source[indices], axis=-1)
 
     start = perf_counter()
-    full = cell_center_ray_paths(shape, 1.0, directions)
+    if reference_geometry:
+        full = trace_cartesian_rays(shape, 1.0, origin[None, :, :], directions[:, None, :])
+    else:
+        full = cell_center_ray_paths(shape, 1.0, directions)
     stored_seconds = perf_counter() - start
+    peak_rss = None if resource is None else resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if peak_rss is not None and sys.platform.startswith("linux"):
+        peak_rss *= 1024
     stored_bytes = full.cell_index.nbytes + full.length.nbytes
     expected = np.stack([integrate(full.cell_index[i], full.length[i]) for i in range(len(directions))])
     del full
@@ -51,6 +63,8 @@ def benchmark(side, block):
     return {
         "side": side, "directions": len(directions), "target_block_size": block,
         "stored_geometry_bytes": stored_bytes, "maximum_streamed_geometry_bytes": largest,
+        "stored_geometry_method": "independent-rays" if reference_geometry else "translated-templates",
+        "process_peak_rss_bytes_after_geometry": peak_rss,
         "stored_geometry_seconds": stored_seconds, "streamed_geometry_and_transport_seconds": perf_counter() - start,
         "max_absolute_intensity_difference": float(np.max(np.abs(np.stack(streamed) - expected))),
         "scope": "scalar formal transport at fixed geometry, excluding iterative scattering and its adjoint",
@@ -62,10 +76,11 @@ if __name__ == "__main__":
     parser.add_argument("--side", type=int, default=24)
     parser.add_argument("--block", type=int, default=2048)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--reference-geometry", action="store_true", help="prepare stored paths as in v0.1.1")
     args = parser.parse_args()
     if min(args.side, args.block) < 1:
         parser.error("side and block must be positive")
-    result = benchmark(args.side, args.block)
+    result = benchmark(args.side, args.block, reference_geometry=args.reference_geometry)
     text = json.dumps(result, indent=2) + "\n"
     if args.report:
         args.report.write_text(text, encoding="utf-8")

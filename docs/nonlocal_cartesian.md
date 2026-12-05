@@ -95,20 +95,19 @@ Use FP64 for quantitative convergence and derivative checks. Applications should
 
 ## Low-level Python API
 
-Prepare the geometric paths once outside JIT. The forward and reverse calculations use JAX arrays for the material properties, coefficients and radiation fields.
+Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
 
 ```python
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jaxpolrt import cell_center_ray_paths, solve_nonlocal_cartesian
+from jaxpolrt import solve_nonlocal_cartesian
 
 jax.config.update("jax_enable_x64", True)
 shape = (2, 2, 2)
 directions = np.concatenate((np.eye(3), -np.eye(3)))
 angle_weights = np.full(6, 4 * np.pi / 6)
-paths = cell_center_ray_paths(shape, 1e14, directions)
 
 
 def populations(molecule_density_m3):
@@ -126,7 +125,7 @@ def populations(molecule_density_m3):
         channel_velocity_m_s=jnp.linspace(-1200, 1200, 81),
         directions=directions,
         angle_weights=angle_weights,
-        paths=paths,
+        cell_size_m=1e14,
     )
 
 
@@ -171,6 +170,6 @@ On the command line, a change like `--set lines.co.nonlocal_excitation.channels=
 
 ## Working memory and scaling
 
-With $N$ cells, $A$ directions, $L$ padded segments per path, $C$ excitation channels, $T$ radiative transitions and $B$ rays per block, the padded geometry stores $O(ANL)$ indices and lengths. The radiation sweeps stage one direction and transition at a time. They advance the remote recurrence one segment at a time for the current ray block. The radiation state for a segment scales with $BC$, and profiles for one direction scale with $NC$. The nonlinear balance also stores the collision and rate blocks for the retained levels and the population and occupation fields. Changing `ray_batch_size` bounds spectral working sets while the path table size stays fixed.
+With $N$ cells, $A$ directions, $L$ padded segments per path, $C$ excitation channels, $T$ radiative transitions and $B$ rays per block, the open-grid solver stores one characteristic template per direction, $O(AL)$. It translates each template to blocks of $B$ voxel centres and truncates it at each target's exact box exit. A live path block uses $O(BL)$ storage. Explicit `paths` still use $O(ANL)$ indices and lengths. The radiation sweeps stage one direction and transition at a time. The per-segment radiation state scales with $BC$, profiles for one direction scale with $NC$, and the rate and population fields still scale with the whole grid.
 
 A transport pass scales approximately as $O(TANLC)$, plus independent dense rate solves in each cell. The implicit tangent and adjoint solves repeatedly apply the linearized radiation and rate operators, and their cost depends on conditioning and the linear tolerance. Checkpointing recomputes transport intermediates in the reverse pass. It does not save every nonlinear iterate. Static path storage, compilations and actual peak memory remain important when increasing grid side length or angular resolution. For a larger cloud, quantify performance at the same angular and spectral accuracy as the independent reference. [Tutorial and convergence workflow](tutorials/nonlocal-3d.md)
