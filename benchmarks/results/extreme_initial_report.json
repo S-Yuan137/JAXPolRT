@@ -173,5 +173,233 @@
         "after_execution": 799260672
       }
     }
+  },
+  "co_nonlocal_medium": {
+    "scope": "Complete scalar CO statistical equilibrium and both camera spectra on the same nonuniform finite-depth box, pinned to one host core",
+    "fixture": {
+      "grid": [
+        10,
+        10,
+        10
+      ],
+      "extent_pc": [
+        0.042,
+        0.036,
+        0.075
+      ],
+      "angles": "Gauss-Legendre 2 x 4 evenly spaced azimuths with phase offset 0.25 azimuth spacings",
+      "channels": "41 evenly spaced channels from -1375 to 1375 m/s",
+      "coordinates": "x and y in [0,1], z in [0,2]",
+      "hydrogen_m3": "1e9 * (1.6 + 0.63*x + 0.34*y + 0.51*z + 0.36*x*z)",
+      "co_abundance": "1e-5 * (2.15 + 0.16*x - 0.25*y + 0.21*z)",
+      "temperature_k": "9.6 + 1.5*x + 2.7*y + 2.3*z",
+      "velocity_m_s": [
+        "-60 + 84*x + 26*y*z",
+        "37 + 53*y - 29*z",
+        "-145 + 63*x - 34*y + 104*z"
+      ],
+      "micro_sigma_m_s": "88 + 12*x + 7*y + 5*z",
+      "variance_m2_s2": "(1 + 0.1*z) * [18, 30, 42]**2",
+      "ray_batch_size": 32,
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9"
+    },
+    "initial_pair": {
+      "reference": {
+        "mode": "legacy",
+        "jax": "0.12.1",
+        "dtype": "float64",
+        "cpu_affinity": [
+          4
+        ],
+        "grid": [
+          10,
+          10,
+          10
+        ],
+        "angles": 8,
+        "channels": 41,
+        "cell_size_pc": [
+          0.0042,
+          0.0036,
+          0.007500000000000001
+        ],
+        "explicit_paths_bytes": 1824000,
+        "path_setup_s": 0.023798313999975562,
+        "tracing_and_lowering_s": 0.610556760999998,
+        "backend_compile_s": 4.505610594000018,
+        "first_execution_s": 2.571009516999993,
+        "warm_seconds": [
+          2.4607474690000117,
+          2.3804846909999924,
+          2.430713107000031
+        ],
+        "median_warm_s": 2.430713107000031,
+        "peak_rss_including_imports_bytes": {
+          "initial": 179064832,
+          "after_path_setup": 186920960,
+          "after_compile": 445100032,
+          "after_execution": 449200128
+        },
+        "compiler_temporary_bytes": 1669592,
+        "converged": true,
+        "iterations": 32,
+        "maximum_rate_balance_residual": 4.497200614563706e-11,
+        "peak_tau": [
+          7.400151621033955,
+          18.48879944991795
+        ],
+        "same_populations_independent_spectrum_rel_error": 6.390564626485204e-16
+      },
+      "streamed_with_padded_work": {
+        "mode": "extreme",
+        "jax": "0.12.1",
+        "dtype": "float64",
+        "cpu_affinity": [
+          4
+        ],
+        "grid": [
+          10,
+          10,
+          10
+        ],
+        "angles": 8,
+        "channels": 41,
+        "cell_size_pc": [
+          0.0042,
+          0.0036,
+          0.007500000000000001
+        ],
+        "explicit_paths_bytes": 0,
+        "path_setup_s": 6.410000423784368e-07,
+        "tracing_and_lowering_s": 0.9154781550000166,
+        "backend_compile_s": 6.0668256200000314,
+        "first_execution_s": 4.104329434000022,
+        "warm_seconds": [
+          4.5002894049999895,
+          4.108632505999992,
+          4.376391864000027
+        ],
+        "median_warm_s": 4.376391864000027,
+        "peak_rss_including_imports_bytes": {
+          "initial": 178507776,
+          "after_path_setup": 178507776,
+          "after_compile": 493875200,
+          "after_execution": 496025600
+        },
+        "compiler_temporary_bytes": 1430320,
+        "converged": true,
+        "iterations": 32,
+        "maximum_rate_balance_residual": 4.497200614563706e-11,
+        "peak_tau": [
+          7.400151621033953,
+          18.48879944991795
+        ],
+        "same_populations_independent_spectrum_rel_error": 6.390564626485206e-16
+      }
+    },
+    "verified_pair": {
+      "reference": {
+        "mode": "legacy",
+        "jax": "0.12.1",
+        "dtype": "float64",
+        "cpu_affinity": [
+          4
+        ],
+        "grid": [
+          10,
+          10,
+          10
+        ],
+        "angles": 8,
+        "channels": 41,
+        "cell_size_pc": [
+          0.0042,
+          0.0036,
+          0.007500000000000001
+        ],
+        "explicit_paths_bytes": 1824000,
+        "path_setup_s": 0.03591278100003592,
+        "tracing_and_lowering_s": 0.6520515450000062,
+        "backend_compile_s": 4.637128656000016,
+        "first_execution_s": 2.430579917999978,
+        "warm_seconds": [
+          2.3363715360000015,
+          2.746425388999967,
+          2.8606565759999967
+        ],
+        "median_warm_s": 2.746425388999967,
+        "peak_rss_including_imports_bytes": {
+          "initial": 178176000,
+          "after_path_setup": 186208256,
+          "after_compile": 438906880,
+          "after_execution": 442920960
+        },
+        "compiler_temporary_bytes": 1669592,
+        "converged": true,
+        "iterations": 32,
+        "maximum_rate_balance_residual": 4.497200614563706e-11,
+        "peak_tau": [
+          7.400151621033955,
+          18.48879944991795
+        ],
+        "same_populations_independent_spectrum_rel_error": 6.390564626485204e-16
+      },
+      "streamed_skipping_empty_steps": {
+        "mode": "extreme",
+        "jax": "0.12.1",
+        "dtype": "float64",
+        "cpu_affinity": [
+          4
+        ],
+        "grid": [
+          10,
+          10,
+          10
+        ],
+        "angles": 8,
+        "channels": 41,
+        "cell_size_pc": [
+          0.0042,
+          0.0036,
+          0.007500000000000001
+        ],
+        "explicit_paths_bytes": 0,
+        "path_setup_s": 1.1509999922054703e-06,
+        "tracing_and_lowering_s": 0.8911853330000099,
+        "backend_compile_s": 5.629651284999966,
+        "first_execution_s": 1.250009069999976,
+        "warm_seconds": [
+          1.3260270459999788,
+          1.3685819170000286,
+          1.414304580000021
+        ],
+        "median_warm_s": 1.3685819170000286,
+        "peak_rss_including_imports_bytes": {
+          "initial": 178089984,
+          "after_path_setup": 178089984,
+          "after_compile": 503472128,
+          "after_execution": 507142144
+        },
+        "compiler_temporary_bytes": 1431088,
+        "converged": true,
+        "iterations": 32,
+        "maximum_rate_balance_residual": 4.497200614563706e-11,
+        "peak_tau": [
+          7.400151621033953,
+          18.48879944991795
+        ],
+        "same_populations_independent_spectrum_rel_error": 6.390564626485206e-16
+      }
+    },
+    "peak_relative_cross_version_difference": {
+      "fractions": 7.325027666145807e-16,
+      "spectrum": 1.3313676305177513e-15,
+      "occupations": 9.748776947458377e-16
+    }
+  },
+  "runtime_python_source_lines": {
+    "counting_method": "physical lines in jaxpolrt/*.py",
+    "v0.1.1": 10528,
+    "extreme": 10749
   }
 }

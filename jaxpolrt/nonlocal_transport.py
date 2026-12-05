@@ -93,11 +93,20 @@ def cartesian_excitation_transport(
                         index, distance = segment
                         # Padding indices are arbitrary, including sentinels.
                         active = distance > 0
-                        index = jnp.where(active, index, 0)
-                        path = jnp.where(active, distance, 0)[:, None] * profile[index]
-                        tau = path * alpha[index, None]
-                        emit = path * source[index, None]
-                        return jnp.exp(-tau) * incoming + _mean_transmission(tau) * emit, None
+
+                        def through(values):
+                            incoming, index = values
+                            index = jnp.where(active, index, 0)
+                            path = jnp.where(active, distance, 0)[:, None] * profile[index]
+                            tau = path * alpha[index, None]
+                            emit = path * source[index, None]
+                            return jnp.exp(-tau) * incoming + _mean_transmission(tau) * emit
+
+                        values = (incoming, index)
+                        if paths is None:
+                            # Fixed-size templates can contain many empty tail steps.
+                            return lax.cond(jnp.any(active), through, lambda pair: pair[0], values), None
+                        return through(values), None
 
                     incoming, _ = lax.scan(
                         propagate,
