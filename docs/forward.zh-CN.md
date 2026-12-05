@@ -328,6 +328,14 @@ jaxpolrt forward --config forward.toml \
 
 相机输出 `illumination_iquv`，即 `illumination_diffuse_iquv` 与 `illumination_direct_iquv` 之和，另输出未衰减的边界面图像 `illumination_boundary_iquv`。在直达图里，将每颗恒星衰减后的光度除以 $4\pi$ 和物理像素面积，并加到该星所属像素一次。前景消光只计算恒星与观测者之间的物质。弥散图是子像素的平均，包含散射光、热发射及透射的边界光。可以用常规观测设置获取对比度和波束产物。场景数组包含轴为 `(frequency, world_x, world_y, world_z)` 的 `illumination_direct_mean_intensity`、`illumination_frequency_hz`，以及逐频段的散射残差和收敛标志。若局域激发采用照明，则同轴写出包含弥散贡献的 `illumination_mean_intensity`。输出元数据记录文件路径和 SHA-256 指纹。[里程碑](../benchmarks/milestones.zh-CN.md#forward-roadmap)
 
+<a id="illumination-memory-controls"></a>
+
+### 照明求解的内存控制
+
+`illumination.volume_geometry` 为 Rayleigh 与 Mueller 的体积计算选择路径存储。默认 `"auto"` 在 FP64 下对轴向弥散光沿每列扫描一次。对斜向弥散光和点源，若显式路径数组的估算上界各自达到 32 MiB，则改用分块。也可设置 `"explicit"` 以复用完整路径表，或用 FP64 设置 `"streamed"` 强制分块。FP32 工作流沿用主机 FP64 路径后转换精度。取向颗粒模型已有分块路径和轴向列扫掠。
+
+`illumination.ray_batch_size` 控制在用的体积射线块。三种偏振散射模式的 `illumination.krylov_restart` 默认 24，控制每次 GMRES 重启前保存的 Krylov 向量数量。显存紧张时可减至 8 并比较残差与迭代开销。较短的子空间可能更难收敛，正向、切线和伴随仍分别通过原有残差判据才会返回有效值。 [散射内存分析](scattering_scalability.zh-CN.md)
+
 <a id="tabulated-polarized-scattering"></a>
 
 ### 查表偏振散射

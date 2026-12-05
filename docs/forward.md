@@ -310,6 +310,12 @@ For repeated JAX calculations call `prepare_forward_illumination(config, fields,
 
 The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](../benchmarks/milestones.md#forward-roadmap)
 
+### Illumination memory controls
+
+`illumination.volume_geometry` selects path storage for Rayleigh and Mueller volume transport. The default `"auto"` sweeps each column once for FP64 axial diffuse directions. For oblique diffuse paths and point sources it streams either table whose estimated upper bound reaches 32 MiB. Set `"explicit"` to reuse materialized paths or use FP64 and set `"streamed"` to force bounded path batches. The FP32 workflow prepares paths on the host in FP64 and then casts them. Aligned-dipole transport has its own streamed geometry and axial sweep.
+
+`illumination.ray_batch_size` controls a live batch of volume rays. All three scattering modes accept `illumination.krylov_restart`, which defaults to 24 and controls how many basis vectors GMRES keeps per restart. A value such as 8 lowers that workspace and can require more restarts. The forward, tangent and adjoint residual gates continue to apply separately. [Scattering memory analysis](scattering_scalability.md)
+
 ### Tabulated polarized scattering
 
 Set `phase_function = "mueller"` under `[illumination]` and keep `optical_model` pointed at the NPZ containing the opacities. Add these arrays to the same file.

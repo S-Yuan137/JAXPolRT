@@ -27,3 +27,27 @@ python -m benchmarks.aligned_cloud_scaling --size 16 --cartesian-axes \
 对照取向颗粒时，在独立检出目录使用 `v0.1.1` 的软件包运行同一驱动。加 `--gradient` 可测量求值加导数。CO 基准使用[固定版本谱表](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp)。[CUDA 验证](../docs/cuda.zh-CN.md)
 
 [测量归档](results/extreme_initial_report.json)
+
+## 有界散射路径和分谱块
+
+以下均用 JAX 0.12.1 在 CPU FP64 下计算，物理输入、求积和容差固定。散射对照使用相同角度规则和斜视相机。分别记录编译器估算的临时缓冲、实测进程峰值 RSS 和 GPU 分配器峰值。
+
+| 完整算例 | 热运行中位数 | 编译器临时缓冲估算 | 进程峰值 RSS |
+| --- | --- | --- | --- |
+| Rayleigh $12^3$，六个有符号轴向，求值加梯度 | 41.94 → 18.07 ms | 29.87 → 5.79 MB | 542 → 624 MB |
+| Mueller $12^3$，六个有符号轴向，求值加梯度 | 85.42 → 45.30 ms | 32.80 → 21.15 MB | 594 → 691 MB |
+| Mueller $12^3$，分块，重启长度 24 改为 8，求值加梯度 | 本次成对运行 94.25 → 31.33 ms | 21.15 → 10.52 MB | 见各阶段归档 |
+| 非 LTE CO $12^3$，8 个方向和 181 个通道，体积求解及相机 | 11.38 → 10.92 s | 6.64 → 2.45 MB | 529 → 549 MB |
+| 标量恒星传播 $20\times18\times16$，三个光源，求值加梯度 | 5.60 → 19.47 ms | 8.71 → 0.407 MB | 276 → 290 MB |
+
+两组轴向散射的 Stokes 最大差异相对于 I 峰值低于 $2.8\times10^{-16}$，投影梯度通过对照。CO 分谱块在相同采样下与整谱计算的谱峰相对误差低于 $1.3\times10^{-15}$。独立有限光深 CO 算例通过光谱、JVP 和 VJP 判据。斜向小网格和较小的点源几何用显式表复用更快。FP64 配置按路径表规模选择，也可以强制指定几何模式。 [照明内存控制](../docs/forward.zh-CN.md#illumination-memory-controls)
+
+```sh
+python benchmarks/solver_resources.py --fixture rayleigh-cartesian --geometry compare \
+  --operation both --size 12 --cartesian-axes --report benchmarks/results/local/volume-rayleigh.json
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --operation gradient --size 12 --cartesian-axes --krylov-restart 8 \
+  --report benchmarks/results/local/volume-mueller-restart8.json
+```
+
+在 NVIDIA 主机上加 `--platform cuda` 可运行同样算例并读取分配器峰值。Rayleigh 和 Mueller 的轴向与斜向正向、反向共 8 条 CUDA 目标导出已在 CPU 主机核验。 [资源归档](results/extreme_volume_report.json) · [CUDA 实机验证](../docs/cuda.zh-CN.md)

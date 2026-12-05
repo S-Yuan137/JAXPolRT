@@ -27,3 +27,27 @@ python -m benchmarks.aligned_cloud_scaling --size 16 --cartesian-axes \
 For the aligned benchmark, run the same driver with the `v0.1.1` package from a separate checkout. Use `--gradient` to measure the value and derivative workload. The CO benchmark uses the [pinned catalog](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp). [CUDA validation](../docs/cuda.md)
 
 [Archived measurements](results/extreme_initial_report.json)
+
+## Bounded scattering paths and spectral tiles
+
+All measurements below use JAX 0.12.1 on CPU in FP64 at fixed physical inputs and solver tolerances. The scattering comparisons use the same angular rule and an oblique output camera. Compiler temporaries, process peak RSS and GPU allocator peak are separate quantities.
+
+| Workload | Median warm time | Estimated compiler temporaries | Peak process RSS |
+| --- | --- | --- | --- |
+| Rayleigh $12^3$, six signed axes, value and gradient | 41.94 to 18.07 ms | 29.87 to 5.79 MB | 542 to 624 MB |
+| Mueller $12^3$, six signed axes, value and gradient | 85.42 to 45.30 ms | 32.80 to 21.15 MB | 594 to 691 MB |
+| Mueller $12^3$, streamed, restart 24 to 8, value and gradient | 94.25 to 31.33 ms in this timed pair | 21.15 to 10.52 MB | See the per-phase archive |
+| CO non-LTE $12^3$, 8 angles and 181 channels, volume and camera | 11.38 to 10.92 s | 6.64 to 2.45 MB | 529 to 549 MB |
+| Scalar stellar transport $20\times18\times16$, three sources, value and gradient | 5.60 to 19.47 ms | 8.71 to 0.407 MB | 276 to 290 MB |
+
+In the axial scattering pairs the maximum Stokes difference relative to peak I was below $2.8\times10^{-16}$ and the projected gradient comparison passed. The CO tiled spectrum agrees with the untiled spectrum within $1.3\times10^{-15}$ at fixed sampling. The separate finite-depth CO case also passes independent spectrum, JVP and VJP gates. Small oblique scattered examples and small stellar grids are faster with a reusable explicit table. The configured workflow chooses explicit storage for small FP64 oblique/stellar path budgets and allows either mode to be selected. [Memory controls](../docs/forward.md#illumination-memory-controls)
+
+```sh
+python benchmarks/solver_resources.py --fixture rayleigh-cartesian --geometry compare \
+  --operation both --size 12 --cartesian-axes --report benchmarks/results/local/volume-rayleigh.json
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --operation gradient --size 12 --cartesian-axes --krylov-restart 8 \
+  --report benchmarks/results/local/volume-mueller-restart8.json
+```
+
+Use `--platform cuda` on an NVIDIA host for the same comparison and to read the allocator peak. Eight CUDA-target exports for the Rayleigh and Mueller axes and oblique branches, forward and value with reverse gradient, were checked on the CPU host. [Resource archive](results/extreme_volume_report.json) · [CUDA runtime validation](../docs/cuda.md)
