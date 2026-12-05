@@ -35,7 +35,8 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
     model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
     main([
         "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
-        "--set", model_override, "--set", f"run.output={json.dumps(str(output))}",
+        "--set", model_override, "--set", 'illumination.volume_geometry="streamed"',
+        "--set", "illumination.krylov_restart=8", "--set", f"run.output={json.dumps(str(output))}",
     ])
     config = load_config(path, (*overrides, model_override))
     with np.load(optical_model, allow_pickle=False) as optical:
@@ -51,6 +52,8 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         assert np.all(absolute[..., 3] == 0)
         metadata = json.loads(archive["metadata_json"].item())
         assert metadata["config"]["illumination"]["phase_function"] == "mueller"
+        assert metadata["config"]["illumination"]["volume_geometry"] == "streamed"
+        assert metadata["config"]["illumination"]["krylov_restart"] == 8
         assert str(optical_model) in metadata["illumination_files"]
 
         spacing = scene["cell_size_m"]
@@ -66,6 +69,7 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
 
     mapping = config_to_mapping(config)
     mapping["illumination"].pop("optical_model")
+    mapping["illumination"]["volume_geometry"] = "explicit"
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
         mapping["illumination"][key] = tables[key]
     native = run_forward(config_from_mapping(mapping), fields={

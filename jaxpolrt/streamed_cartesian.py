@@ -7,8 +7,10 @@ from typing import NamedTuple
 import jax
 from jax import lax
 import jax.numpy as jnp
+import numpy as np
 
 from .cartesian_rays import RayPaths
+from .rayleigh_slab import _exponential_integrals
 
 
 class _VolumeRayTemplate(NamedTuple):
@@ -17,6 +19,61 @@ class _VolumeRayTemplate(NamedTuple):
     length: jax.Array
     spacing: jax.Array
     direction: jax.Array
+
+
+def is_cartesian_axis_rule(directions):
+    """Specialize only for a fixed host quadrature of signed unit axes."""
+    if not isinstance(directions, np.ndarray):
+        return False
+    if directions.ndim != 2 or directions.shape[1] != 3:
+        return False
+    return bool(np.all(np.isin(directions, (-1, 0, 1))) and np.all(np.count_nonzero(directions, axis=1) == 1))
+
+
+def scalar_sweep_axis(shape, template, extinction, source, incident=None):
+    """Integrate a scalar-extinction source along each axial column once."""
+    half_length = template.length[0].astype(extinction.dtype)
+    boundary = None if incident is None else jnp.broadcast_to(incident, source.shape)
+
+    def along(axis):
+        reverse = template.direction[axis] < 0
+
+        def orient(values):
+            return jnp.where(reverse, values[::-1], values)
+
+        def columns(values):
+            grid = values.reshape(*shape, *values.shape[1:])
+            return orient(jnp.moveaxis(grid, axis, 0))
+
+        full_length = template.spacing[axis].astype(extinction.dtype)
+        alpha, emission = columns(extinction), columns(source)
+        incoming = None if boundary is None else columns(boundary)
+        zero_depth = None if incoming is None else jnp.zeros_like(alpha[0])
+
+        def propagate(carry, data):
+            entry, depth = carry
+            opacity, emissivity, incident_at_target, last = data
+            half_tau = opacity * half_length
+            # The terminal target only sees its half chord. A full length
+            # can overflow after casting even when this half is representable.
+            length = jnp.where(last, 0, full_length)
+            full_tau = opacity * length
+            half_factor, _ = _exponential_integrals(half_tau)
+            full_factor, _ = _exponential_integrals(full_tau)
+            centre = jnp.exp(-half_tau)[..., None] * entry + (half_length * half_factor)[..., None] * emissivity
+            exit_value = jnp.exp(-full_tau)[..., None] * entry + (length * full_factor)[..., None] * emissivity
+            if incident_at_target is not None:
+                centre += jnp.exp(-(depth + half_tau))[..., None] * incident_at_target
+                depth = depth + full_tau
+            return (exit_value, depth), centre
+
+        initial = jnp.zeros_like(emission[0]), zero_depth
+        last = jnp.arange(shape[axis]) == shape[axis] - 1
+        _, centres = lax.scan(jax.checkpoint(propagate), initial, (alpha, emission, incoming, last))
+        return jnp.moveaxis(orient(centres), 0, axis).reshape(source.shape)
+
+    axis = jnp.argmax(jnp.abs(template.direction))
+    return lax.switch(axis, tuple(lambda dim=dim: along(dim) for dim in range(3)))
 
 
 def _block_cells(shape, cell_size, start, batch_size, dtype):

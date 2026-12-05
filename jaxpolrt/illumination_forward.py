@@ -1,6 +1,7 @@
 """Prepared geometry and continuum transport for configured illumination."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from jax import Array, checkpoint, lax
 from jax.core import Tracer
@@ -17,7 +18,13 @@ from .aligned_cartesian import (
 from .aligned_optics import _relative_phase, prepare_aligned_material
 from .cartesian_rays import RayPaths, cell_center_ray_paths
 from .dust import planck_nu
-from .illumination import blackbody_spectral_luminosity, point_source_flux, prepare_point_source_paths
+from .illumination import (
+    blackbody_spectral_luminosity,
+    point_source_flux,
+    point_source_flux_blocked,
+    prepare_point_source_paths,
+    prepare_point_source_positions,
+)
 from .illumination_boundary import (
     prepare_camera_boundary_samples,
     prepare_volume_boundary_samples,
@@ -35,6 +42,7 @@ from .illumination_input import (
 )
 from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_emissivity, solve_mueller_cartesian
 from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
+from .streamed_cartesian import is_cartesian_axis_rule
 
 
 ILLUMINATION_FIELDS = (
@@ -62,9 +70,8 @@ class _PreparedIllumination:
     spacing: np.ndarray
     directions: np.ndarray
     weights: np.ndarray
-    paths: RayPaths | None
-    stars: object
     positions: np.ndarray
+    positions_grid: np.ndarray
     volume_boundary: object
     boundary_angles: np.ndarray | None
     boundary_shape: tuple[int, ...] | None
@@ -73,6 +80,16 @@ class _PreparedIllumination:
     mueller_matrix: np.ndarray | None
     aligned_optics: AlignedOpticalInputs | None
     grain_frame: np.ndarray | None
+
+    @cached_property
+    def paths(self):
+        if self.aligned_optics is None:
+            return cell_center_ray_paths(self.shape, self.spacing, self.directions)
+
+    @cached_property
+    def stars(self):
+        if self.aligned_optics is None and len(self.positions_grid):
+            return prepare_point_source_paths(self.shape, self.spacing, self.positions_grid)
 
 
 def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
@@ -106,7 +123,6 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
                 "aligned_dipole needs an angular rule that integrates the direction second moments. "
                 "Use the default Cartesian axes or a symmetric Gauss–Legendre × azimuth rule."
             )
-    paths = None if aligned else cell_center_ray_paths(shape, spacing, directions)
     positions = np.asarray(fields.get("illumination_source_positions_m", inputs.source_positions_m))
     if positions.shape == (3,):
         positions = positions[None, :]
@@ -114,19 +130,9 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         raise ValueError("illumination_source_positions_m must have shape (source, 3) with finite coordinates")
     if positions.shape[0] != len(inputs.source_positions_m) and "illumination_source_luminosity_w_hz" not in fields:
         raise ValueError("supply illumination_source_luminosity_w_hz for the new source positions")
-    stars = None
+    positions_grid = positions.copy()
     if len(positions):
-        if aligned:
-            with np.errstate(over="ignore"):
-                local = positions - np.asarray(model.grid_origin_m)
-            if not np.isfinite(local).all():
-                raise ValueError("point source positions relative to grid_origin_m must be finite")
-            with np.errstate(over="ignore"):
-                nearest = np.clip(np.floor(local / spacing), 0, np.asarray(shape) - 1)
-            if np.any(np.all(local == (nearest + 0.5) * spacing, axis=-1)):
-                raise ValueError("a point source cannot coincide with a cell centre")
-        else:
-            stars = prepare_point_source_paths(shape, spacing, positions, grid_origin_m=model.grid_origin_m)
+        positions_grid = prepare_point_source_positions(shape, spacing, positions, grid_origin_m=model.grid_origin_m)
     boundary = fields.get("illumination_boundary_intensity", inputs.boundary_intensity)
     boundary_shape = None if boundary is None else np.shape(boundary)
     volume_boundary = boundary_angles = None
@@ -154,7 +160,7 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         ) for camera in cameras
     )
     return _PreparedIllumination(
-        model, observation, inputs, shape, spacing, directions, weights, paths, stars, positions.copy(),
+        model, observation, inputs, shape, spacing, directions, weights, positions.copy(), positions_grid,
         volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix, optics, frame,
     )
 
@@ -270,7 +276,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
     optics = type(optics)(*(value.astype(dtype) for value in optics))
     frame = fields.get("illumination_grain_frame", prepared.grain_frame)
     grain_frame = aligned_grain_frame(frame, density.shape, xp=jnp).astype(dtype)
-    positions = jnp.asarray(prepared.positions - np.asarray(model.grid_origin_m), dtype=dtype)
+    positions = jnp.asarray(prepared.positions_grid, dtype=dtype)
     spacing = jnp.asarray(prepared.spacing, dtype=dtype)
 
     def band(data):
@@ -292,7 +298,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
         incoming = _volume_incident(faces, prepared)
         solution = solve_aligned_cartesian(
             material, thermal, prepared.directions, prepared.weights, spacing, incident_stokes=_unpolarized(incoming),
-            direct_moments=direct_moments, ray_batch_size=model.ray_batch_size,
+            direct_moments=direct_moments, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
         )
         mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
         views = []
@@ -373,31 +379,53 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     weights = jnp.asarray(prepared.weights, dtype=dtype)
     absorption = material("kappa_abs_m2_kg")
     scattering = material("kappa_sca_m2_kg")
-    paths = RayPaths(prepared.paths.cell_index, jnp.asarray(prepared.paths.length, dtype=dtype))
-    stars = prepared.stars
+    if model.volume_geometry == "streamed" and dtype != jnp.float64:
+        raise ValueError("illumination.volume_geometry='streamed' requires float64 to preserve FP64 path geometry")
+
+    def stream_volume(n_rays, *, axes=False):
+        # Small oblique tables are faster to reuse in the repeated solves.
+        # The estimate bounds indices and FP64 lengths before ray tracing.
+        if dtype != jnp.float64 or model.volume_geometry == "explicit":
+            return False
+        bytes_per_segment = 12 if density.size <= np.iinfo(np.int32).max else 16
+        path_bytes = n_rays * density.size * (sum(prepared.shape) - 2) * bytes_per_segment
+        return model.volume_geometry == "streamed" or axes or path_bytes >= 32 * 2**20
+
+    streamed = stream_volume(len(prepared.directions), axes=is_cartesian_axis_rule(prepared.directions))
+    streamed_stars = count > 0 and stream_volume(count)
+    cell_size = prepared.spacing if streamed else None
+    paths = None if streamed else RayPaths(prepared.paths.cell_index, jnp.asarray(prepared.paths.length, dtype=dtype))
+    solve_directions = prepared.directions if streamed else directions
+    stars = None if streamed_stars else prepared.stars
     if stars is not None:
         stars = stars._replace(
             length=jnp.asarray(stars.length, dtype=dtype), distance_m=jnp.asarray(stars.distance_m, dtype=dtype),
             directions=jnp.asarray(stars.directions, dtype=dtype),
         )
     cosine, phase = _mueller_inputs(prepared, fields, dtype)
-    star_directions = None if stars is None else stars.directions
 
     def band(data):
         nu, alpha, sigma, power, faces, matrix = data
         thermal = planck_nu(nu, temperature)
         extinction = alpha + sigma
         direct_mean = jnp.zeros_like(density)
-        flux = None
-        if stars is not None:
+        flux = star_directions = None
+        if streamed_stars:
+            flux, star_directions = point_source_flux_blocked(
+                power, extinction, prepared.positions_grid, prepared.spacing, ray_batch_size=model.ray_batch_size,
+            )
+        elif stars is not None:
             flux = point_source_flux(power[None], extinction, stars)[0]
+            star_directions = stars.directions
+        if flux is not None:
             direct_mean = flux.sum(axis=0) / (4 * jnp.pi)
         incoming = _volume_incident(faces, prepared)
         mean_intensity = angular_error = None
         if matrix is None:
             direct_moments = None if flux is None else rayleigh_point_source_moments(flux, star_directions)
             solution = solve_rayleigh_cartesian(
-                alpha, sigma, thermal, directions, weights, paths,
+                alpha, sigma, thermal, solve_directions, weights, paths,
+                cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 incident_intensity=incoming, direct_moments=direct_moments,
             )
             if include_mean_intensity:
@@ -405,7 +433,8 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                 mean_intensity = solution.moments[..., :3].sum(axis=-1)
         else:
             solution = solve_mueller_cartesian(
-                alpha, sigma, thermal, directions, weights, paths, cosine, matrix,
+                alpha, sigma, thermal, solve_directions, weights, paths, cosine, matrix,
+                cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 incident_stokes=_unpolarized(incoming), direct_flux=flux, direct_directions=star_directions,
             )
             angular_error = solution.angular_conservation_error

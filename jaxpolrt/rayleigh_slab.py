@@ -1,5 +1,6 @@
 """Self-consistent polarized Rayleigh scattering in a plane-parallel slab."""
 
+from operator import index
 from typing import NamedTuple
 
 from jax import Array, lax
@@ -18,19 +19,26 @@ class RayleighSlabResult(NamedTuple):
         return jnp.all(jnp.isfinite(self.emergent))
 
 
-def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter):
+def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24):
     """Check the actual linear equations in primal, JVP and VJP solves."""
+    krylov_restart = index(krylov_restart)
+    if krylov_restart < 1:
+        raise ValueError("krylov_restart must be positive")
+    diagonal = inverse.ndim == rhs.ndim
+
     def krylov(matvec, vector, preconditioner):
         scale = jnp.max(jnp.abs(vector))
 
         def apply_inverse(value):
+            if diagonal:
+                return preconditioner * value
             return jnp.einsum("dij,dj->di", preconditioner, value)
 
         def nonzero(value):
             normalized = value / scale
             solution, _ = gmres(
                 lambda x: matvec(apply_inverse(x)), normalized,
-                tol=tol, maxiter=maxiter, restart=24, solve_method="incremental",
+                tol=tol, maxiter=maxiter, restart=krylov_restart, solve_method="incremental",
             )
             physical = apply_inverse(solution)
             # GMRES's stopping logic is not an acceptance test. Re-evaluate
@@ -55,7 +63,7 @@ def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter):
         operator,
         rhs,
         solve=lambda matvec, vector: krylov(matvec, vector, inverse),
-        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse.swapaxes(-1, -2)),
+        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse if diagonal else inverse.swapaxes(-1, -2)),
         has_aux=True,
     )
     residual = lax.stop_gradient(residual)

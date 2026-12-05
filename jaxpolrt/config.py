@@ -88,6 +88,8 @@ class IlluminationConfig:
     weights_sr: tuple[float, ...] | None = None
     phase_function: str = "rayleigh"
     ray_batch_size: int = 64
+    volume_geometry: str = "auto"
+    krylov_restart: int = 24
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,7 @@ class NonlocalExcitationConfig:
     tolerance: float | None = None
     linear_max_iterations: int = 16
     linear_tolerance: float | None = None
+    spectral_batch_size: int = 64
 
 
 @dataclass(frozen=True)
@@ -436,6 +439,11 @@ def _illumination_config(values, base):
     phase = _choice(
         values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
     )
+    volume_geometry = _choice(
+        values.get("volume_geometry", "auto"), f"{section}.volume_geometry", ("auto", "explicit", "streamed"),
+    )
+    if phase == "aligned_dipole" and volume_geometry != "auto":
+        raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")
     optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
     opacities = {}
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
@@ -478,6 +486,8 @@ def _illumination_config(values, base):
         optical_model=optical_model,
         phase_function=phase,
         ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
+        volume_geometry=volume_geometry,
+        krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -588,6 +598,7 @@ def _nonlocal_excitation_config(settings, section):
         tolerance=_optional_number(values, section, "tolerance", positive=True),
         linear_max_iterations=_integer(values.get("linear_max_iterations", 16), f"{section}.linear_max_iterations", minimum=1),
         linear_tolerance=_optional_number(values, section, "linear_tolerance", positive=True),
+        spectral_batch_size=_integer(values.get("spectral_batch_size", 64), f"{section}.spectral_batch_size", minimum=1),
     )
 
 
@@ -938,5 +949,9 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             illumination.pop("phase_function")
         if illumination["ray_batch_size"] == 64 and config.illumination.phase_function != "aligned_dipole":
             illumination.pop("ray_batch_size")
+        if illumination["volume_geometry"] == "auto":
+            illumination.pop("volume_geometry")
+        if illumination["krylov_restart"] == 24:
+            illumination.pop("krylov_restart")
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

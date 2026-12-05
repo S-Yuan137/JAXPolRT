@@ -11,7 +11,7 @@ from .streamed_cartesian import volume_ray_block_from_template, volume_ray_templ
 
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
-    *, active_profiles, ray_batch_size, grid_shape=None, cell_size_m=None,
+    *, active_profiles, ray_batch_size, spectral_batch_size, grid_shape=None, cell_size_m=None,
 ):
     """Build the line transport operator and unnormalized profile coverage.
 
@@ -24,19 +24,26 @@ def cartesian_excitation_transport(
     The coverage extrema use the cells selected by ``active_profiles``.
 
     ``exchange(upper_fraction, population_difference)`` returns the mean
-    transmission of the full target chord, the incident contribution to its
-    mean occupation and the total mean occupation, each shaped (cell, line).
-    The first two quantities give the exact diagonal elimination of local
-    spontaneous emission in the statistical equilibrium equation.
+    transmission of the full target chord and the incident contribution to
+    its mean occupation. These quantities give the exact diagonal elimination
+    of local spontaneous emission in the statistical equilibrium equation.
+    Request the total mean occupation separately with ``total_occupation=True``.
     """
     n_cells, n_lines = line_density.shape
-    n_channels = channels.size
+    n_tiles = (channels.size + spectral_batch_size - 1) // spectral_batch_size
+    n_channels = (channels.size + n_tiles - 1) // n_tiles
+    spectral_padding = (-channels.size) % n_channels
     batch = min(ray_batch_size, n_cells)
     padding = (-n_cells) % batch
     normal = jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=width.dtype))
     angular_weights = angular_weights / jnp.sum(angular_weights)
     half_steps = jnp.diff(channels) / 2
     spectral_weights = jnp.concatenate((half_steps[:1], half_steps[:-1] + half_steps[1:], half_steps[-1:]))
+    if n_tiles > 1:
+        spectral_tiles = (
+            jnp.pad(channels, (0, spectral_padding), mode="edge").reshape(-1, n_channels),
+            jnp.pad(spectral_weights, (0, spectral_padding)).reshape(-1, n_channels),
+        )
     targets = jnp.minimum(jnp.arange(n_cells + padding), n_cells - 1).reshape(-1, batch)
     starts = jnp.arange(0, n_cells, batch)
     geometry = paths if paths is not None else vmap(
@@ -48,14 +55,27 @@ def cartesian_excitation_transport(
         # Match the explicit-path acceptance checks after the material cast.
         resolved_geometry = jnp.all(jnp.isfinite(lengths)) & jnp.all(lengths[:, 0] > 0)
 
-    def profile_for(direction):
+    def kinematics(direction):
         projected = velocity @ direction
         sigma = width if variance is None else jnp.sqrt(width**2 + variance @ direction**2)
-        offset = (channels - projected[:, None]) / sigma[:, None]
+        return projected, sigma
+
+    def profile_for(projected, sigma, velocity_samples):
+        offset = (velocity_samples - projected[:, None]) / sigma[:, None]
         return jnp.exp(-0.5 * offset**2) / (normal * sigma[:, None])
 
+    def profile_area(projected, sigma):
+        if n_tiles == 1:
+            return jnp.sum(profile_for(projected, sigma, channels) * spectral_weights, axis=-1)
+
+        def integrate_profile(accumulated, tile):
+            samples, weights = tile
+            return accumulated + jnp.sum(profile_for(projected, sigma, samples) * weights, axis=-1), None
+
+        return lax.scan(checkpoint(integrate_profile), jnp.zeros_like(width), spectral_tiles)[0]
+
     def profile_range(extrema, direction):
-        area = jnp.sum(profile_for(direction) * spectral_weights, axis=-1)
+        area = profile_area(*kinematics(direction))
         lower, upper = extrema
         area_min = jnp.min(jnp.where(active_profiles, area, jnp.inf))
         area_max = jnp.max(jnp.where(active_profiles, area, 0))
@@ -70,21 +90,42 @@ def cartesian_excitation_transport(
     minimum_coverage = jnp.where(has_profiles, minimum_coverage, 1)
     maximum_coverage = jnp.where(has_profiles, maximum_coverage, 1)
 
-    def exchange(upper_fraction, population_difference):
+    def exchange(upper_fraction, population_difference, *, total_occupation=False):
         # Clip trial inversions; at zero net extinction retain the
         # one-sided derivative of the passive transport solution.
         extinction = line_density * jnp.where(population_difference >= 0, population_difference, 0)
         emission = line_density * upper_fraction
+        products = () if total_occupation else (2,)
 
         def integrate_angle(accumulated, angular_data):
             direction, weight, angle_geometry = angular_data
-            profile = profile_for(direction)
-            sampled = profile * spectral_weights
-            area = jnp.sum(sampled, axis=-1, keepdims=True)
-            averaged_profile = sampled / jnp.where(area > 0, area, 1)
+            projected, sigma = kinematics(direction)
 
+            if n_tiles > 1:
+                area = profile_area(projected, sigma)
+                normalizer = jnp.where(area > 0, area, 1)[:, None]
+
+                def integrate_spectrum(spectrum, tile):
+                    samples, weights = tile
+                    profile = profile_for(projected, sigma, samples)
+                    mean = integrate_channel_block(profile, weights, normalizer, angle_geometry)
+                    return spectrum + mean, None
+
+                means, _ = lax.scan(checkpoint(integrate_spectrum), jnp.zeros_like(accumulated), spectral_tiles)
+            else:
+                profile = profile_for(projected, sigma, channels)
+                area = jnp.sum(profile * spectral_weights, axis=-1, keepdims=True)
+                means = integrate_channel_block(
+                    profile, spectral_weights, jnp.where(area > 0, area, 1), angle_geometry,
+                )
+            return accumulated + weight * means, None
+
+        def integrate_channel_block(profile, quadrature, normalizer, angle_geometry):
             def integrate_cells(ray_paths, target):
                 cell, length = ray_paths
+                target_profile = profile[target]
+                chord = (2 * length[:, :1]) * target_profile
+                weights = (target_profile * quadrature) / normalizer[target]
 
                 def integrate_line(coefficients):
                     alpha, source, incident = coefficients
@@ -114,16 +155,15 @@ def cartesian_excitation_transport(
                         (cell[:, 1:].T, length[:, 1:].T),
                         reverse=True,
                     )
-                    chord = (2 * length[:, :1]) * profile[target]
                     mean_transmission, mean_source = _exponential_integrals(chord * alpha[target, None])
                     mean_incident = mean_transmission * incoming
-                    mean_local = mean_source * chord * source[target, None]
-                    weights = averaged_profile[target]
-                    return jnp.stack((
-                        jnp.sum(weights * mean_transmission, axis=-1),
-                        jnp.sum(weights * mean_incident, axis=-1),
-                        jnp.sum(weights * (mean_incident + mean_local), axis=-1),
-                    ), axis=-1)
+                    if total_occupation:
+                        mean_local = mean_source * chord * source[target, None]
+                        return jnp.sum(weights * (mean_incident + mean_local), axis=-1)
+                    return jnp.stack(
+                        (jnp.sum(weights * mean_transmission, axis=-1), jnp.sum(weights * mean_incident, axis=-1)),
+                        axis=-1,
+                    )
 
                 return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
 
@@ -143,13 +183,12 @@ def cartesian_excitation_transport(
                 blocks = (*[jnp.pad(values, ((0, padding), (0, 0))).reshape(-1, batch, segments)
                             for values in angle_geometry], targets)
 
-            means = lax.map(checkpoint(integrate_block), blocks).reshape(-1, n_lines, 3)[:n_cells]
-            return accumulated + weight * means, None
+            return lax.map(checkpoint(integrate_block), blocks).reshape(-1, n_lines, *products)[:n_cells]
 
         means, _ = lax.scan(
-            checkpoint(integrate_angle), jnp.zeros((n_cells, n_lines, 3), dtype=width.dtype),
+            checkpoint(integrate_angle), jnp.zeros((n_cells, n_lines, *products), dtype=width.dtype),
             (directions, angular_weights, geometry),
         )
-        return means[..., 0], means[..., 1], means[..., 2]
+        return means if total_occupation else (means[..., 0], means[..., 1])
 
     return exchange, minimum_coverage, maximum_coverage, resolved_geometry

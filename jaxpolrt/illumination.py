@@ -1,5 +1,6 @@
 """Direct radiation from steady isotropic point sources on Cartesian grids."""
 
+from operator import index
 from typing import NamedTuple
 
 from jax import Array, checkpoint, lax, vmap
@@ -9,6 +10,7 @@ import numpy as np
 
 from .cartesian_rays import _grid, trace_cartesian_rays
 from .dust import planck_nu
+from .streamed_cartesian import volume_point_source_block
 
 
 class PointSourcePaths(NamedTuple):
@@ -40,6 +42,32 @@ def blackbody_spectral_luminosity(
     return 4 * jnp.pi**2 * ((planck_nu(frequency[:, None], temperature) * radius) * radius)
 
 
+def prepare_point_source_positions(
+    shape, cell_size_m, source_positions_m, *, grid_origin_m=(0.0, 0.0, 0.0),
+) -> np.ndarray:
+    """Validate fixed stellar positions without enumerating rays or voxel centres."""
+    shape, spacing = _grid(shape, cell_size_m)
+    positions = np.atleast_2d(np.asarray(source_positions_m, dtype=np.float64))
+    origin = np.asarray(grid_origin_m, dtype=np.float64)
+    if positions.ndim != 2 or positions.shape[-1] != 3 or not positions.size or not np.isfinite(positions).all():
+        raise ValueError("source_positions_m must contain one or more finite XYZ positions")
+    if origin.shape != (3,) or not np.isfinite(origin).all():
+        raise ValueError("grid_origin_m must contain three finite coordinates")
+    dimensions = np.asarray(shape)
+    with np.errstate(over="ignore", invalid="ignore"):
+        local = positions - origin
+        extent = dimensions * spacing
+        nearest = np.clip(np.floor(local / spacing), 0, dimensions - 1)
+        farthest = np.maximum(np.abs(0.5 * spacing - local), np.abs((dimensions - 0.5) * spacing - local))
+        scale = farthest.max(axis=-1)
+        maximum_distance = scale * np.linalg.norm(farthest / np.where(scale > 0, scale, 1)[:, None], axis=-1)
+    if not np.isfinite(extent).all():
+        raise ValueError("grid extent must be finite")
+    if not np.isfinite(maximum_distance).all() or np.any(np.all(local == (nearest + 0.5) * spacing, axis=-1)):
+        raise ValueError("source-to-centre separations must be finite and nonzero")
+    return local
+
+
 def prepare_point_source_paths(
     shape, cell_size_m, source_positions_m, *, grid_origin_m=(0.0, 0.0, 0.0),
 ) -> PointSourcePaths:
@@ -55,18 +83,11 @@ def prepare_point_source_paths(
     centre requires a resolved source model because its point flux diverges.
     """
     shape, spacing = _grid(shape, cell_size_m)
-    positions = np.atleast_2d(np.asarray(source_positions_m, dtype=np.float64))
-    origin = np.asarray(grid_origin_m, dtype=np.float64)
-    if positions.ndim != 2 or positions.shape[-1] != 3 or not positions.size or not np.isfinite(positions).all():
-        raise ValueError("source_positions_m must contain one or more finite XYZ positions")
-    if origin.shape != (3,) or not np.isfinite(origin).all():
-        raise ValueError("grid_origin_m must contain three finite coordinates")
+    positions = prepare_point_source_positions(shape, spacing, source_positions_m, grid_origin_m=grid_origin_m)
 
     centres = (np.moveaxis(np.indices(shape, dtype=np.float64), 0, -1) + 0.5) * spacing
-    delta = centres - (positions - origin)[:, None, None, None, :]
+    delta = centres - positions[:, None, None, None, :]
     scale = np.max(np.abs(delta), axis=-1, keepdims=True)
-    if not np.isfinite(scale).all() or np.any(scale == 0):
-        raise ValueError("source-to-centre separations must be finite and nonzero")
     scaled_directions = delta / scale
     distance = scale[..., 0] * np.linalg.norm(scaled_directions, axis=-1)
     rays = trace_cartesian_rays(
@@ -74,6 +95,52 @@ def prepare_point_source_paths(
     )
     directions = scaled_directions / np.linalg.norm(scaled_directions, axis=-1, keepdims=True)
     return PointSourcePaths(rays.cell_index, rays.length, distance, directions)
+
+
+def point_source_flux_blocked(
+    spectral_luminosity_w_hz: ArrayLike,
+    extinction_m_inv: ArrayLike,
+    source_grid_positions_m: ArrayLike,
+    cell_size_m: ArrayLike,
+    *,
+    ray_batch_size: int = 64,
+) -> tuple[Array, Array]:
+    """Return one band's scalar direct flux and directions using bounded rays.
+
+    Extinction supplies the XYZ grid and luminosity has one entry per star.
+    Prepare grid-local positions with ``prepare_point_source_positions``.
+    Output shapes are ``(source, *grid_shape)`` and ``(source, *grid_shape, 3)``.
+    Geometry is fixed during differentiation. Enable FP64 geometry when direct
+    coordinate subtraction would be imprecise in the material dtype.
+    """
+    extinction, luminosity = map(jnp.asarray, (extinction_m_inv, spectral_luminosity_w_hz))
+    positions = jnp.asarray(source_grid_positions_m)
+    if extinction.ndim != 3 or not extinction.size or positions.ndim != 2 or positions.shape[-1] != 3:
+        raise ValueError("provide a nonempty XYZ grid and source positions on (source, 3)")
+    if luminosity.shape != positions.shape[:1]:
+        raise ValueError("spectral_luminosity_w_hz requires one spectral luminosity per source")
+    shape, cells = extinction.shape, extinction.size
+    batch = min(index(ray_batch_size), cells)
+    if batch < 1:
+        raise ValueError("ray_batch_size must be positive")
+    dtype = jnp.result_type(extinction, luminosity, 0.0)
+    field = extinction.reshape(-1).astype(dtype)
+    starts = jnp.arange(0, cells, batch)
+
+    def star(data):
+        power, position = data
+
+        def block(start):
+            paths, direction, distance = volume_point_source_block(shape, cell_size_m, position, start, batch, dtype)
+            local = jnp.where(paths.length != 0, field[paths.cell_index], 0)
+            optical_depth = jnp.sum(local * paths.length, axis=-1)
+            diluted = ((power / distance) / distance) / (4 * jnp.pi)
+            return diluted * jnp.exp(-optical_depth), direction
+
+        flux, direction = lax.map(checkpoint(block), starts)
+        return flux.reshape(-1)[:cells].reshape(shape), direction.reshape(-1, 3)[:cells].reshape(*shape, 3)
+
+    return lax.map(checkpoint(star), (luminosity.astype(dtype), positions))
 
 
 def point_source_flux(

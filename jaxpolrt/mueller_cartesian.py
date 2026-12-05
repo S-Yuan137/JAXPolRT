@@ -9,8 +9,9 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .mueller_phase import mueller_phase_matrix, mueller_unpolarized_phase
-from .rayleigh_cartesian import _integrate, _material_fields, _path_integrals
-from .rayleigh_slab import _solve_scattering_linear
+from .rayleigh_cartesian import _compact_volume_transport, _integrate, _material_fields, _path_integrals
+from .rayleigh_slab import _exponential_integrals, _solve_scattering_linear
+from .streamed_cartesian import is_cartesian_axis_rule
 
 
 class MuellerCartesianResult(NamedTuple):
@@ -84,15 +85,18 @@ def solve_mueller_cartesian(
     thermal_intensity: ArrayLike,
     directions: ArrayLike,
     weights: ArrayLike,
-    paths,
-    scattering_cosine: ArrayLike,
-    mueller_matrix: ArrayLike,
+    paths=None,
+    scattering_cosine: ArrayLike | None = None,
+    mueller_matrix: ArrayLike | None = None,
     *,
+    cell_size_m: ArrayLike | None = None,
+    ray_batch_size: int = 64,
     incident_stokes: ArrayLike | None = None,
     direct_flux: ArrayLike | None = None,
     direct_directions: ArrayLike | None = None,
     tol: float | None = None,
     maxiter: int = 32,
+    krylov_restart: int = 24,
 ) -> MuellerCartesianResult:
     """Solve multiple scattering on a Cartesian grid at one frequency.
 
@@ -102,7 +106,9 @@ def solve_mueller_cartesian(
     its three spatial axes. Photon directions have shape
     (angle, 3) and solid-angle weights sum to 4*pi. Use near-to-far, C-order
     paths from each voxel centre towards its incoming boundary, prepared
-    with cell_center_ray_paths.
+    with cell_center_ray_paths. For an open Cartesian grid, supply
+    cell_size_m instead of paths and use ray_batch_size to bound the live
+    ray geometry. Fixed host axis quadratures sweep each column once.
 
     Supply a validated phase table with axes (scattering_cosine, 4, 4),
     dimensionless P11 normalized to unit mean over outgoing solid angle,
@@ -123,15 +129,21 @@ def solve_mueller_cartesian(
     renormalization is applied to the supplied phase matrix. Nonconverged
     solutions and Stokes fields outside the physical polarization cone
     are invalidated. Both implicit JVPs and VJPs check their own
-    unpreconditioned residual.
+    unpreconditioned residual. krylov_restart bounds the GMRES basis per
+    restart cycle and maxiter limits the number of cycles.
     """
-    directions, weights, cosine, matrix, lengths = map(jnp.asarray, (
-        directions, weights, scattering_cosine, mueller_matrix, paths.length,
-    ))
+    if scattering_cosine is None or mueller_matrix is None:
+        raise ValueError("supply both scattering_cosine and mueller_matrix")
+    if (paths is None) == (cell_size_m is None):
+        raise ValueError("supply either explicit paths or cell_size_m for open Cartesian rays")
+    axis_rule = is_cartesian_axis_rule(directions)
+    directions, weights, cosine, matrix = map(jnp.asarray, (directions, weights, scattering_cosine, mueller_matrix))
+    lengths = jnp.asarray(paths.length) if paths is not None else None
     incident = None if incident_stokes is None else jnp.asarray(incident_stokes)
     auxiliary = tuple(jnp.asarray(value) for value in (incident, direct_flux, direct_directions) if value is not None)
     (absorption, scattering, thermal), dtype = _material_fields(
-        absorption, scattering, thermal_intensity, directions, weights, cosine, matrix, lengths, *auxiliary,
+        absorption, scattering, thermal_intensity, directions, weights, cosine, matrix,
+        *(auxiliary if lengths is None else (*auxiliary, lengths)),
     )
     if jnp.issubdtype(dtype, jnp.complexfloating):
         raise ValueError("Mueller transport requires real physical inputs")
@@ -142,16 +154,34 @@ def solve_mueller_cartesian(
     if not 0 < tol < float("inf") or maxiter < 0:
         raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     n_angles, n_cells = directions.shape[0], absorption.size
-    if lengths.ndim != 3 or lengths.shape[:2] != (n_angles, n_cells) or not lengths.shape[-1]:
-        raise ValueError("paths must contain one ray per voxel and angle, with a nonempty segment axis")
-    directions, weights, cosine, matrix, lengths = (
-        value.astype(dtype) for value in (directions, weights, cosine, matrix, lengths)
-    )
+    directions, weights, cosine, matrix = (value.astype(dtype) for value in (directions, weights, cosine, matrix))
     points = _point_inputs(direct_flux, direct_directions, absorption.shape, dtype)
-    cell_index = jnp.asarray(paths.cell_index)
-    indices, integrals, depth = _path_integrals(
-        cell_index, lengths, (absorption + scattering).ravel(), include_boundary=incident is not None,
-    )
+    extinction = (absorption + scattering).ravel()
+
+    def nonnegative(value):
+        return jnp.all(jnp.isfinite(value) & (value >= 0))
+
+    if paths is None:
+        geometry, integrate_angle, geometry_valid = _compact_volume_transport(
+            absorption.shape, cell_size_m, directions, extinction, ray_batch_size, axis_rule=axis_rule,
+        )
+        half_length = geometry.length[:, :1].astype(dtype)
+        local_factor, _ = _exponential_integrals(half_length * extinction)
+        local = half_length * local_factor
+    else:
+        if lengths.ndim != 3 or lengths.shape[:2] != (n_angles, n_cells) or not lengths.shape[-1]:
+            raise ValueError("paths must contain one ray per voxel and angle, with a nonempty segment axis")
+        lengths = lengths.astype(dtype)
+        cell_index = jnp.asarray(paths.cell_index)
+        geometry = _path_integrals(cell_index, lengths, extinction, include_boundary=incident is not None)
+        indices, integrals, _ = geometry
+        local = jnp.sum(jnp.where(indices == jnp.arange(n_cells)[None, :, None], integrals, 0), axis=-1)
+        geometry_valid = nonnegative(lengths) & jnp.all((lengths == 0) | ((cell_index >= 0) & (cell_index < n_cells)))
+
+        def integrate_angle(angle_geometry, source, boundary=None):
+            ids, integrals, depth = angle_geometry
+            radiation = _integrate(ids, integrals, source)
+            return radiation if boundary is None else radiation + jnp.exp(-depth)[..., None] * boundary
 
     phase = mueller_phase_matrix(directions[None, :, :], directions[:, None, :], cosine, matrix)
     angular_weights = weights / (4 * jnp.pi)
@@ -163,12 +193,6 @@ def solve_mueller_cartesian(
     thermal_source = (absorption * thermal).ravel()[:, None] * unpolarized
     zero = jnp.zeros_like(thermal_source)
 
-    def incident_source(angle_data):
-        direction, ids, path = angle_data
-        direct = _beam_source(points, direction, cosine, matrix, zero)
-        return _integrate(ids, path, thermal_source + scattering * direct)
-
-    rhs = lax.map(checkpoint(incident_source), (directions, indices, integrals))
     incident_valid = True
     if incident is not None:
         if incident.shape[-1:] != (4,):
@@ -176,41 +200,42 @@ def solve_mueller_cartesian(
         if incident.shape == (n_angles, 4):
             incident = incident[:, None, :]
         incident = jnp.broadcast_to(incident.astype(dtype), (n_angles, n_cells, 4))
-        rhs += jnp.exp(-depth)[..., None] * incident
         incident_valid = _positive_stokes(incident)
+
+    def incident_source(angle_data):
+        direction, angle_geometry, boundary = angle_data
+        direct = _beam_source(points, direction, cosine, matrix, zero)
+        return integrate_angle(angle_geometry, thermal_source + scattering * direct, boundary)
+
+    rhs = lax.map(checkpoint(incident_source), (directions, geometry, incident))
 
     def operator(vector):
         intensity = vector.reshape(n_angles, n_cells, 4)
 
         def transport(angle_data):
-            projection, ids, path = angle_data
+            projection, angle_geometry = angle_data
             source = jnp.einsum("bij,bcj->ci", projection, intensity)
-            return _integrate(ids, path, scattering * source)
+            return integrate_angle(angle_geometry, scattering * source)
 
-        diffuse = lax.map(checkpoint(transport), (phase, indices, integrals))
+        diffuse = lax.map(checkpoint(transport), (phase, geometry))
         return vector - diffuse.reshape(-1, 1)
 
     # Same-angle scattering uses the forward endpoint of the phase table,
     # whose covariance and mirror symmetry make the Stokes block diagonal.
     # Store one inverse per component and ordinate, not dense local blocks.
-    local = jnp.sum(jnp.where(indices == jnp.arange(n_cells)[None, :, None], integrals, 0), axis=-1)
     diagonal = jnp.diagonal(phase[jnp.arange(n_angles), jnp.arange(n_angles)], axis1=-2, axis2=-1)
     denominator = 1 - (scattering[:, 0] * local)[..., None] * diagonal[:, None, :]
     inverse = 1 / jnp.where(denominator != 0, denominator, 1)
     inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1, 1))
 
-    def nonnegative(value):
-        return jnp.all(jnp.isfinite(value) & (value >= 0))
-
-    valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & nonnegative(lengths)
-    valid &= jnp.all((lengths == 0) | ((cell_index >= 0) & (cell_index < n_cells)))
+    valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & geometry_valid
     valid &= _direction_valid(directions, dtype) & incident_valid & jnp.all(jnp.isfinite(phase))
     weight_tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
     valid &= jnp.all(weights > 0) & (jnp.abs(angular_weights.sum() - 1) <= weight_tolerance)
     if points is not None:
         valid &= nonnegative(points[0]) & _direction_valid(points[1], dtype)
     intensity, residual = _solve_scattering_linear(
-        operator, rhs.reshape(-1, 1), inverse, tol, maxiter,
+        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart,
     )
     intensity = intensity.reshape(n_angles, *absorption.shape, 4)
     # An undersampled forward lobe can give local intensity feedback of at

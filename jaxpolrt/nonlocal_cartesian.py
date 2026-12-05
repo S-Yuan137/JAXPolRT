@@ -51,6 +51,7 @@ def solve_nonlocal_cartesian(
     linear_tolerance: float | None = None,
     linear_max_iterations: int = 16,
     ray_batch_size: int = 64,
+    spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
@@ -94,7 +95,9 @@ def solve_nonlocal_cartesian(
     converged calculation uses implicit JVPs and VJPs with independent
     linear residual checks. A failed solution returns
     NaN physical values and retains its diagnostics. Tolerances, iteration
-    limits and ray batch size are static when tracing.
+    limits and batch sizes are static when tracing. The spectral batch size
+    bounds the working profiles and transport spectra. Every sample remains
+    in the normalization and transfer quadrature.
     """
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
@@ -138,11 +141,13 @@ def solve_nonlocal_cartesian(
     if bath.ndim != 0:
         raise ValueError("background_temperature_k must be scalar")
     try:
-        ray_batch_size, max_iterations, linear_max_iterations = map(index, (ray_batch_size, max_iterations, linear_max_iterations))
+        ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations = map(
+            index, (ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations),
+        )
     except TypeError as error:
-        raise ValueError("ray_batch_size and iteration limits must be positive integers") from error
-    if ray_batch_size < 1 or max_iterations < 1 or linear_max_iterations < 1:
-        raise ValueError("ray_batch_size and iteration limits must be positive integers")
+        raise ValueError("batch sizes and iteration limits must be positive integers") from error
+    if min(ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations) < 1:
+        raise ValueError("batch sizes and iteration limits must be positive integers")
     if not 0 <= minimum_profile_coverage <= 1:
         raise ValueError("minimum_profile_coverage must be between zero and one")
 
@@ -214,7 +219,8 @@ def solve_nonlocal_cartesian(
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
     exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
         channels, angles, angular, paths, width, velocity, variance, line_density, background,
-        active_profiles=~empty, ray_batch_size=ray_batch_size, grid_shape=shape, cell_size_m=cell_size_m,
+        active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
+        grid_shape=shape, cell_size_m=cell_size_m,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
@@ -230,7 +236,7 @@ def solve_nonlocal_cartesian(
         return rates.at[:, lower, upper].add(a_rate * ratios * photons)
 
     def balance_matrix(fractions):
-        escape, remote, _ = exchange(*populations(fractions))
+        escape, remote = exchange(*populations(fractions))
         rates = transitions(escape, remote)
         generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None, :] * level_identity
         normalized = generator.at[:, 0, :].set(1)
@@ -262,7 +268,7 @@ def solve_nonlocal_cartesian(
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
     fractions, (iterations, error) = lax.custom_root(residual, initial, solve, tangent_solve, has_aux=True)
     upper_fraction, difference = populations(fractions)
-    _, _, occupation = exchange(upper_fraction, difference)
+    occupation = exchange(upper_fraction, difference, total_occupation=True)
     rates = transitions(1, occupation)
     balance = _population_balance_error(rates, fractions)
     converged = valid_inputs & (error <= tolerance) & jnp.all(balance <= 5 * tolerance)

@@ -19,11 +19,13 @@ def test_nonlocal_tutorial_archives_two_views_and_rejects_an_unresolved_grid(tmp
         "forward", "--config", str(examples / "nonlocal_cartesian.toml"),
         "--set", f"input.path={json.dumps(str(tmp_path / 'cloud.npz'))}",
         "--set", f"lines.co.catalog={json.dumps(str(tmp_path / 'co_tutorial.dat'))}",
+        "--set", "lines.co.nonlocal_excitation.spectral_batch_size=23",
     ]
     main([*args, "--set", f"run.output={json.dumps(str(output))}"])
     with np.load(output, allow_pickle=False) as products:
         metadata = json.loads(products["metadata_json"].item())
         assert metadata["config"]["lines"]["co"]["mode"] == "nonlocal"
+        assert metadata["config"]["lines"]["co"]["nonlocal_excitation"]["spectral_batch_size"] == 23
         assert metadata["products"]["line_co_excitation_converged"]["axes"] == []
         assert products["view_pz__line_co_iquv"].shape == (1, 65, 3, 2, 4)
         assert products["view_px__line_co_iquv"].shape == (1, 65, 2, 4, 4)
