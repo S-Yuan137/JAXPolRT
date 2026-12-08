@@ -22,6 +22,7 @@ from .illumination import (
     blackbody_spectral_luminosity,
     point_source_flux,
     point_source_flux_blocked,
+    point_source_rayleigh_blocked,
     prepare_point_source_paths,
     prepare_point_source_positions,
 )
@@ -299,6 +300,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
         solution = solve_aligned_cartesian(
             material, thermal, prepared.directions, prepared.weights, spacing, incident_stokes=_unpolarized(incoming),
             direct_moments=direct_moments, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
+            linear_solver=model.linear_solver,
         )
         mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
         views = []
@@ -409,8 +411,13 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         thermal = planck_nu(nu, temperature)
         extinction = alpha + sigma
         direct_mean = jnp.zeros_like(density)
+        direct_moments = None
         flux = star_directions = None
-        if streamed_stars:
+        if streamed_stars and matrix is None:
+            direct_moments, direct_mean = point_source_rayleigh_blocked(
+                power, extinction, prepared.positions_grid, prepared.spacing, ray_batch_size=model.ray_batch_size,
+            )
+        elif streamed_stars:
             flux, star_directions = point_source_flux_blocked(
                 power, extinction, prepared.positions_grid, prepared.spacing, ray_batch_size=model.ray_batch_size,
             )
@@ -419,14 +426,15 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             star_directions = stars.directions
         if flux is not None:
             direct_mean = flux.sum(axis=0) / (4 * jnp.pi)
+            if matrix is None:
+                direct_moments = rayleigh_point_source_moments(flux, star_directions)
         incoming = _volume_incident(faces, prepared)
         mean_intensity = angular_error = None
         if matrix is None:
-            direct_moments = None if flux is None else rayleigh_point_source_moments(flux, star_directions)
             solution = solve_rayleigh_cartesian(
                 alpha, sigma, thermal, solve_directions, weights, paths,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
-                incident_intensity=incoming, direct_moments=direct_moments,
+                linear_solver=model.linear_solver, incident_intensity=incoming, direct_moments=direct_moments,
             )
             if include_mean_intensity:
                 # The Rayleigh moments already include the direct beam.
@@ -435,7 +443,8 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             solution = solve_mueller_cartesian(
                 alpha, sigma, thermal, solve_directions, weights, paths, cosine, matrix,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
-                incident_stokes=_unpolarized(incoming), direct_flux=flux, direct_directions=star_directions,
+                linear_solver=model.linear_solver, incident_stokes=_unpolarized(incoming),
+                direct_flux=flux, direct_directions=star_directions,
             )
             angular_error = solution.angular_conservation_error
             if include_mean_intensity:

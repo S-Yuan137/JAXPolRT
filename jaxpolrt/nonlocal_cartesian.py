@@ -12,6 +12,7 @@ from .dust import _LIGHT_SPEED
 from .excitation import _collision_rates, _convergence_multiplier, _population_balance_error, _solve_implicit_krylov
 from .nonlocal_excitation import _photon_background
 from .nonlocal_transport import cartesian_excitation_transport
+from .streamed_cartesian import is_cartesian_axis_rule
 
 
 class NonlocalCartesianSolution(NamedTuple):
@@ -99,6 +100,7 @@ def solve_nonlocal_cartesian(
     bounds the working profiles and transport spectra. Every sample remains
     in the normalization and transfer quadrature.
     """
+    axis_rule = paths is None and is_cartesian_axis_rule(directions)
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
     ))
@@ -220,7 +222,7 @@ def solve_nonlocal_cartesian(
     exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
         channels, angles, angular, paths, width, velocity, variance, line_density, background,
         active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
-        grid_shape=shape, cell_size_m=cell_size_m,
+        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)

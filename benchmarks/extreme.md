@@ -51,3 +51,30 @@ python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry str
 ```
 
 Use `--platform cuda` on an NVIDIA host for the same comparison and to read the allocator peak. Eight CUDA-target exports for the Rayleigh and Mueller axes and oblique branches, forward and value with reverse gradient, were checked on the CPU host. [Resource archive](results/extreme_volume_report.json) · [CUDA runtime validation](../docs/cuda.md)
+
+## Short-recurrence scattering, stellar moments and axial CO
+
+Measurements use JAX 0.12.1 in FP64 on one AMD EPYC 9V74 CPU core per pair. The scattering cloud has six signed transport ordinates, a 10×10 oblique camera and a peak camera optical depth of 2.83. Resource data compare the same workload, with geometry, physical inputs, precision and solver tolerances held fixed.
+
+| Workload | Median warm time | Estimated compiler temporaries | Peak process RSS |
+| --- | --- | --- | --- |
+| Mueller $16^3$, value and gradient, GMRES restart 24 to BiCGSTAB | 246.50 to 50.25 ms | 50.14 to 13.17 MB | 730 to 637 MB |
+| Mueller $16^3$, value and gradient, GMRES restart 8 to BiCGSTAB | 82.06 to 50.25 ms | 24.97 to 13.17 MB | 719 to 637 MB |
+| Rayleigh $16^3$, value and gradient, GMRES restart 24 to BiCGSTAB | 43.90 to 28.37 ms | 13.98 to 4.73 MB | 661 to 609 MB |
+| Direct Rayleigh moments and their extinction gradient, $20\times18\times16$, 24 stars | 180.74 to 161.10 ms | 21.11 to 0.88 MB | 325 to 310 MB |
+| CO $10^3$, six signed axes and 181 channels, full volume and camera | 3.54 to 1.18 s | 1.43 to 1.45 MB | 508 to 534 MB |
+| CO $4^3$, same angles and channels, value and gradient for six physical parameters | 1.199 to 0.308 s | 2.37 to 0.39 MB | 988 to 960 MB |
+
+The largest scattering Stokes difference was $1.73\times10^{-11}$ relative to peak I, and the largest projected gradient difference was $3.45\times10^{-12}$. GMRES remains the default. Stellar accumulation also agrees with an independent voxel-intersection and coherency reference through the camera, JVP and VJP within $4.7\times10^{-16}$. The $10^3$ CO calculation converged in 34 iterations in both versions at peak line depths of 6.65 and 17.64. In a separate $2\times2\times3$ CO case, the largest independent SciPy spectrum, JVP and VJP differences were $3.58\times10^{-11}$, $2.66\times10^{-9}$ and $1.64\times10^{-9}$, respectively.
+
+The oblique reverse recurrence was evaluated and discarded. Its exact primal improved CPU throughput, while the adjoint slowed down and increased peak RSS in both scattering cases. The archive records both quantities. CUDA-target exports cover the new Cartesian short recurrence and axial CO models. Device execution and VRAM measurements are pending an NVIDIA run. [Resource archive](results/extreme_throughput_report.json)
+
+```sh
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --operation gradient --size 16 --cartesian-axes --linear-solver bicgstab \
+  --report benchmarks/results/local/mueller-bicgstab.json
+python -m benchmarks.nonlocal_cartesian --streamed --cartesian-axes \
+  --co-catalog /path/to/molecule_co.inp --report benchmarks/results/local/co-signed-axes.json
+```
+
+For the GMRES comparison, repeat the first command with `--linear-solver gmres` and `--krylov-restart 24` or `8`. The second command runs the independent $2\times2\times3$ validation. The archive describes the timed CO setups.

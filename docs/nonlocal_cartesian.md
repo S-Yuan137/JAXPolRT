@@ -97,6 +97,8 @@ Use FP64 for quantitative convergence and derivative checks. Applications should
 
 Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
 
+With generated paths and a fixed host NumPy array of signed coordinate unit vectors, each direction propagates through every column once per spectral tile and evaluates the same full-cell average occupation at each layer. `ray_batch_size` bounds the number of columns in a block in this case. General quadratures and dynamic direction arrays use target-ray blocks. Choose the angular rule by convergence of the excitation and camera observables. Six signed axes are useful for transport checks, while a molecular cloud can require finer angular sampling.
+
 ```python
 import jax
 import jax.numpy as jnp

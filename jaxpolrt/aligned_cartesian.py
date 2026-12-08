@@ -261,6 +261,7 @@ def solve_aligned_cartesian(
     tol: float | None = None,
     maxiter: int = 32,
     krylov_restart: int = 24,
+    linear_solver: str = "gmres",
 ) -> AlignedCartesianResult:
     """Solve polarized scattering from aligned electric-dipole material.
 
@@ -366,7 +367,7 @@ def solve_aligned_cartesian(
     rhs *= jnp.where(resolved, 1, jnp.nan)
     inverse = jnp.broadcast_to(jnp.ones((1, 1), dtype=dtype), (n_cells * 9, 1, 1))
     solution, residual = _solve_scattering_linear(
-        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart,
+        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
     )
     moments = unpack_coherency(solution.reshape(*shape, 9))
     angular_error = lax.stop_gradient(jnp.max(jnp.abs(defect)))

@@ -116,7 +116,7 @@ def _cartesian_objective(args):
             solution = solve_mueller_cartesian(
                 absorption, scattering, source, directions, weights, scattering_cosine=cosine,
                 mueller_matrix=matrix, incident_stokes=incident[:, None] * unpolarized,
-                krylov_restart=args.krylov_restart, **geometry,
+                krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **geometry,
             )
             image = render_mueller_cartesian(
                 absorption, scattering, source, solution.intensity, directions, weights,
@@ -126,7 +126,7 @@ def _cartesian_objective(args):
         else:
             solution = solve_rayleigh_cartesian(
                 absorption, scattering, source, directions, weights, incident_intensity=incident,
-                krylov_restart=args.krylov_restart, **geometry,
+                krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **geometry,
             )
             image = render_rayleigh_cartesian(
                 absorption, scattering, source, solution.moments, camera_direction, camera.paths,
@@ -141,6 +141,7 @@ def _cartesian_objective(args):
         "quadrature": "six signed axes" if args.cartesian_axes else [args.polar, args.azimuth],
         "ray_batch_size": args.ray_batch_size if paths is None else None,
         "krylov_restart": args.krylov_restart,
+        "linear_solver": args.linear_solver,
         "nominal_camera_peak_optical_depth": float(np.max(
             np.sum((alpha + sigma).ravel()[camera.paths.cell_index] * camera.paths.length, axis=-1),
         )),
@@ -319,6 +320,7 @@ def _worker(args, geometry, operation):
             "--operation", operation, "--geometry", geometry, "--size", str(args.size),
             "--ray-batch-size", str(args.ray_batch_size), "--polar", str(args.polar), "--azimuth", str(args.azimuth),
             "--krylov-restart", str(args.krylov_restart),
+            "--linear-solver", args.linear_solver,
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
             *(["--cartesian-axes"] if args.cartesian_axes else []),
         ],
@@ -364,6 +366,7 @@ def main():
     parser.add_argument("--size", type=int, default=8, help="Cartesian cube side length in cells")
     parser.add_argument("--ray-batch-size", type=int, default=64)
     parser.add_argument("--krylov-restart", type=int, default=24)
+    parser.add_argument("--linear-solver", choices=("gmres", "bicgstab"), default="gmres")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre polar nodes")
     parser.add_argument("--azimuth", type=int, default=4, help="Uniform azimuthal nodes")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
@@ -375,6 +378,8 @@ def main():
         parser.error("device index must be nonnegative and repeats must be positive")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
         parser.error("--geometry streamed or compare requires a Cartesian fixture")
+    if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:
+        parser.error("--linear-solver bicgstab requires a Cartesian fixture")
     if min(args.size, args.ray_batch_size, args.krylov_restart) <= 0 or args.polar < 2 or args.azimuth < 3:
         parser.error("use positive Cartesian size, ray batch and Krylov restart, with at least two polar and three azimuth nodes")
     if not sys.platform.startswith("linux"):

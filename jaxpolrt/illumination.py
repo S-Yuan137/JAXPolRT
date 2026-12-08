@@ -10,6 +10,7 @@ import numpy as np
 
 from .cartesian_rays import _grid, trace_cartesian_rays
 from .dust import planck_nu
+from .rayleigh_cartesian import rayleigh_point_source_moments
 from .streamed_cartesian import volume_point_source_block
 
 
@@ -113,6 +114,46 @@ def point_source_flux_blocked(
     Geometry is fixed during differentiation. Enable FP64 geometry when direct
     coordinate subtraction would be imprecise in the material dtype.
     """
+    evaluate, sources, _ = _blocked_point_source_evaluator(
+        spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size,
+    )
+    return lax.map(checkpoint(evaluate), sources)
+
+
+def point_source_rayleigh_blocked(
+    spectral_luminosity_w_hz: ArrayLike,
+    extinction_m_inv: ArrayLike,
+    source_grid_positions_m: ArrayLike,
+    cell_size_m: ArrayLike,
+    *,
+    ray_batch_size: int = 64,
+) -> tuple[Array, Array]:
+    """Accumulate one band's Rayleigh moments and mean intensity in the XYZ grid.
+
+    The outputs have shapes ``(*grid_shape, 6)`` and ``grid_shape``. A scan
+    sums each star's attenuated direct beam without stacking source fields.
+    Checkpointing recomputes the geometry and attenuation during the adjoint
+    to avoid retaining source-by-voxel fields. Geometry is fixed during AD.
+    """
+    evaluate, sources, shape = _blocked_point_source_evaluator(
+        spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size,
+    )
+    dtype = sources[0].dtype
+    initial = jnp.zeros((*shape, 6), dtype=dtype), jnp.zeros(shape, dtype=dtype)
+
+    def accumulate(total, data):
+        moments, flux_total = total
+        flux, direction = evaluate(data)
+        direct = rayleigh_point_source_moments(flux[None], direction[None])
+        return (moments + direct, flux_total + flux), None
+
+    (moments, flux), _ = lax.scan(checkpoint(accumulate), initial, sources)
+    return moments, flux / (4 * jnp.pi)
+
+
+def _blocked_point_source_evaluator(
+    spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size,
+):
     extinction, luminosity = map(jnp.asarray, (extinction_m_inv, spectral_luminosity_w_hz))
     positions = jnp.asarray(source_grid_positions_m)
     if extinction.ndim != 3 or not extinction.size or positions.ndim != 2 or positions.shape[-1] != 3:
@@ -140,7 +181,7 @@ def point_source_flux_blocked(
         flux, direction = lax.map(checkpoint(block), starts)
         return flux.reshape(-1)[:cells].reshape(shape), direction.reshape(-1, 3)[:cells].reshape(*shape, 3)
 
-    return lax.map(checkpoint(star), (luminosity.astype(dtype), positions))
+    return star, (luminosity.astype(dtype), positions), shape
 
 
 def point_source_flux(

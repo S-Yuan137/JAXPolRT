@@ -51,3 +51,30 @@ python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry str
 ```
 
 在 NVIDIA 主机上加 `--platform cuda` 可运行同样算例并读取分配器峰值。Rayleigh 和 Mueller 的轴向与斜向正向、反向共 8 条 CUDA 目标导出已在 CPU 主机核验。 [资源归档](results/extreme_volume_report.json) · [CUDA 实机验证](../docs/cuda.zh-CN.md)
+
+## 短递推散射、星源辐射矩和轴向 CO
+
+以下每组对照在单个 AMD EPYC 9V74 CPU 核上运行，使用 JAX 0.12.1、FP64。散射云体使用六个有符号轴向、10×10 斜视相机，峰值相机光深为 2.83。配对比较固定几何、物理输入、精度和求解容差。
+
+| 算例 | 热运行中位数 | 编译器临时缓冲估算 | 进程峰值 RSS |
+| --- | --- | --- | --- |
+| Mueller $16^3$，求值加梯度，GMRES 重启 24 改用 BiCGSTAB | 246.50 → 50.25 ms | 50.14 → 13.17 MB | 730 → 637 MB |
+| Mueller $16^3$，求值加梯度，GMRES 重启 8 改用 BiCGSTAB | 82.06 → 50.25 ms | 24.97 → 13.17 MB | 719 → 637 MB |
+| Rayleigh $16^3$，求值加梯度，GMRES 重启 24 改用 BiCGSTAB | 43.90 → 28.37 ms | 13.98 → 4.73 MB | 661 → 609 MB |
+| 直接 Rayleigh 星源辐射矩及消光梯度，$20\times18\times16$，24 个星源 | 180.74 → 161.10 ms | 21.11 → 0.88 MB | 325 → 310 MB |
+| CO $10^3$，六个有符号轴向和 181 个谱道，体积求解与相机 | 3.54 → 1.18 s | 1.43 → 1.45 MB | 508 → 534 MB |
+| CO $4^3$，相同方向与谱道，对六个物理参数求值加梯度 | 1.199 → 0.308 s | 2.37 → 0.39 MB | 988 → 960 MB |
+
+散射 Stokes 最大差异相对于 I 峰值为 $1.73\times10^{-11}$，投影梯度最大相对差异为 $3.45\times10^{-12}$。默认仍为 GMRES。独立逐体素交长和相干矩参考对星源、相机、JVP 和 VJP 的核对误差均低于 $4.7\times10^{-16}$。$10^3$ CO 算例的两种实现均在 34 次迭代后收敛，两条线的峰值光深为 6.65 和 17.64。另一个 $2\times2\times3$ CO 算例相对独立 SciPy 解的光谱、JVP 和 VJP 最大差异分别为 $3.58\times10^{-11}$、$2.66\times10^{-9}$ 和 $1.64\times10^{-9}$。
+
+评估过斜向反向递推。两组散射算例的正向均加速，伴随耗时和峰值 RSS 均上升，因此保留现有算法。归档包括两项测量。新的笛卡尔短递推和轴向 CO 已核验 CUDA 目标导出。CUDA 执行和显存峰值需要在 NVIDIA 主机上测量。 [资源归档](results/extreme_throughput_report.json)
+
+```sh
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --operation gradient --size 16 --cartesian-axes --linear-solver bicgstab \
+  --report benchmarks/results/local/mueller-bicgstab.json
+python -m benchmarks.nonlocal_cartesian --streamed --cartesian-axes \
+  --co-catalog /path/to/molecule_co.inp --report benchmarks/results/local/co-signed-axes.json
+```
+
+对照 GMRES 时，将第一条命令换为 `--linear-solver gmres`，使用 `--krylov-restart 24` 或 `8`。第二条命令运行独立 $2\times2\times3$ 验证，计时算例设置见归档。

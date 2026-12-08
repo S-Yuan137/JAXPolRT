@@ -70,7 +70,10 @@ def perturb(scene, parameters, xp):
     )
 
 
-def angular_rule():
+def angular_rule(*, cartesian_axes=False):
+    if cartesian_axes:
+        return np.concatenate((np.eye(3), -np.eye(3))), np.full(6, 4 * np.pi / 6)
+
     mu, weights = np.polynomial.legendre.leggauss(4)
     azimuth = (np.arange(4) + 0.25) * np.pi / 2
     transverse = np.sqrt(1 - mu**2)[:, None]
@@ -312,12 +315,12 @@ def device_environment():
             "jax_device_kind": jax.devices()[0].device_kind}
 
 
-def benchmark(catalog_path, *, streamed=False):
+def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
     catalog = load_lamda_catalog(catalog_path, levels=3)
     if {partner.lamda_id for partner in catalog.partners} != COLLIDER_FRACTIONS.keys():
         raise ValueError("supply the CO catalog with LAMDA para- and ortho-H2 partner IDs 2 and 3")
     scene = cloud()
-    directions, angular = angular_rule()
+    directions, angular = angular_rule(cartesian_axes=cartesian_axes)
     shape = scene.hydrogen_m3.shape
     geometry = intersect_voxels(shape, scene.spacing_m, directions)
     paths = None if streamed else cell_center_ray_paths(shape, scene.spacing_m, directions)
@@ -395,6 +398,7 @@ def benchmark(catalog_path, *, streamed=False):
         "device_environment": device_environment(),
         "catalog_sha256": digest, "catalog_source": CO_CATALOG_SOURCE if digest == CO_CATALOG_SHA256 else None,
         "grid_shape": list(shape), "cell_size_pc": (scene.spacing_m / parsec).tolist(),
+        "angular_rule": "cartesian_axes" if cartesian_axes else "gauss_legendre_azimuth",
         "angles": int(angular.size), "channels": int(CHANNELS.size), "levels": int(catalog.weights.size),
         "ray_batch_size": RAY_BATCH_SIZE,
         "hydrogen_density_m3_range": [float(scene.hydrogen_m3.min()), float(scene.hydrogen_m3.max())],
@@ -420,10 +424,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--co-catalog", type=Path, required=True, help="LAMDA CO table with para- and ortho-H2 colliders")
     parser.add_argument("--streamed", action="store_true", help="test the bounded-storage open Cartesian geometry")
+    parser.add_argument("--cartesian-axes", action="store_true", help="use the six signed axis directions for the 3D cloud")
     parser.add_argument("--report", type=Path, help="write the checked benchmark report as JSON")
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.co_catalog, streamed=args.streamed)
+    report = benchmark(args.co_catalog, streamed=args.streamed, cartesian_axes=args.cartesian_axes)
     encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
     print(encoded, end="")
     if not all(report["checks"].values()):

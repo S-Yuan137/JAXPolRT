@@ -334,7 +334,11 @@ jaxpolrt forward --config forward.toml \
 
 `illumination.volume_geometry` 为 Rayleigh 与 Mueller 的体积计算选择路径存储。默认 `"auto"` 在 FP64 下对轴向弥散光沿每列扫描一次。对斜向弥散光和点源，若显式路径数组的估算上界各自达到 32 MiB，则改用分块。也可设置 `"explicit"` 以复用完整路径表，或用 FP64 设置 `"streamed"` 强制分块。FP32 工作流沿用主机 FP64 路径后转换精度。取向颗粒模型已有分块路径和轴向列扫掠。
 
-`illumination.ray_batch_size` 控制在用的体积射线块。三种偏振散射模式的 `illumination.krylov_restart` 默认 24，控制每次 GMRES 重启前保存的 Krylov 向量数量。显存紧张时可减至 8 并比较残差与迭代开销。较短的子空间可能更难收敛，正向、切线和伴随仍分别通过原有残差判据才会返回有效值。 [散射内存分析](scattering_scalability.zh-CN.md)
+`illumination.ray_batch_size` 控制在用的体积射线块。使用分块几何的 Rayleigh 模式时，每个星源逐一累加到六个辐射矩和平均强度中。体积求解在切换星源时保留这些累加量。
+
+`illumination.linear_solver` 为笛卡尔 Rayleigh、Mueller 和取向偶极散射选择迭代算法。默认 `"gmres"` 每次重启前最多保存 `illumination.krylov_restart` 个基向量，默认 24。减至 8 可以节省工作区，也可能需要更多次重启。在 `[illumination]` 中设定 `linear_solver = "bicgstab"` 可用工作向量数固定的短递推算法。此时 `krylov_restart` 用来设定算子调用预算。建议用自己的云体比较两种算法的收敛和耗时，尤其是高光深或高反照率情形。两种算法都分别检查原始正向方程、切线方程和伴随方程的残差。 [散射内存分析](scattering_scalability.zh-CN.md)
+
+已有配置可直接试用短递推算法，运行 `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`。
 
 <a id="tabulated-polarized-scattering"></a>
 

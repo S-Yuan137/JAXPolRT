@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import cell_center_ray_paths, render_rayleigh_cartesian, solve_rayleigh_cartesian, solve_rayleigh_slab
 from jaxpolrt.rayleigh_slab import _solve_scattering_linear
@@ -31,7 +32,8 @@ def test_scattering_linear_primal_tangent_and_adjoint_equations():
     assert residual < 1e-11
 
 
-def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal():
+@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab"))
+def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(linear_solver):
     eigenvalues = jnp.geomspace(1.0, 1e4, 48).reshape(24, 2)
     inverse = jnp.broadcast_to(jnp.eye(2), (24, 2, 2))
     easy = jnp.zeros_like(eigenvalues).at[0, 0].set(1)
@@ -39,7 +41,9 @@ def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal()
 
     @jax.jit
     def solve(rhs):
-        return _solve_scattering_linear(lambda x: eigenvalues * x, rhs, inverse, 1e-10, 1)
+        return _solve_scattering_linear(
+            lambda x: eigenvalues * x, rhs, inverse, 1e-10, 1, linear_solver=linear_solver,
+        )
 
     primal, primal_residual = solve(easy)
     np.testing.assert_allclose(primal, easy)

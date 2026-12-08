@@ -90,6 +90,7 @@ class IlluminationConfig:
     ray_batch_size: int = 64
     volume_geometry: str = "auto"
     krylov_restart: int = 24
+    linear_solver: str = "gmres"
 
 
 @dataclass(frozen=True)
@@ -488,6 +489,7 @@ def _illumination_config(values, base):
         ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
         volume_geometry=volume_geometry,
         krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
+        linear_solver=_choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", ("gmres", "bicgstab")),
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -953,5 +955,7 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             illumination.pop("volume_geometry")
         if illumination["krylov_restart"] == 24:
             illumination.pop("krylov_restart")
+        if illumination["linear_solver"] == "gmres":
+            illumination.pop("linear_solver")
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

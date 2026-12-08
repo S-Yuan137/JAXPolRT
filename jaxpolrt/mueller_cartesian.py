@@ -97,6 +97,7 @@ def solve_mueller_cartesian(
     tol: float | None = None,
     maxiter: int = 32,
     krylov_restart: int = 24,
+    linear_solver: str = "gmres",
 ) -> MuellerCartesianResult:
     """Solve multiple scattering on a Cartesian grid at one frequency.
 
@@ -235,7 +236,7 @@ def solve_mueller_cartesian(
     if points is not None:
         valid &= nonnegative(points[0]) & _direction_valid(points[1], dtype)
     intensity, residual = _solve_scattering_linear(
-        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart,
+        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
     )
     intensity = intensity.reshape(n_angles, *absorption.shape, 4)
     # An undersampled forward lobe can give local intensity feedback of at

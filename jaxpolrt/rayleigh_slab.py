@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
+from jax.scipy.sparse.linalg import bicgstab, gmres
 from jax.typing import ArrayLike
 
 
@@ -19,11 +19,13 @@ class RayleighSlabResult(NamedTuple):
         return jnp.all(jnp.isfinite(self.emergent))
 
 
-def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24):
+def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres"):
     """Check the actual linear equations in primal, JVP and VJP solves."""
     krylov_restart = index(krylov_restart)
     if krylov_restart < 1:
         raise ValueError("krylov_restart must be positive")
+    if linear_solver not in ("gmres", "bicgstab"):
+        raise ValueError("linear_solver must be gmres or bicgstab")
     diagonal = inverse.ndim == rhs.ndim
 
     def krylov(matvec, vector, preconditioner):
@@ -36,13 +38,22 @@ def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_res
 
         def nonzero(value):
             normalized = value / scale
-            solution, _ = gmres(
-                lambda x: matvec(apply_inverse(x)), normalized,
-                tol=tol, maxiter=maxiter, restart=krylov_restart, solve_method="incremental",
-            )
+
+            def preconditioned(vector):
+                return matvec(apply_inverse(vector))
+
+            if linear_solver == "gmres":
+                solution, _ = gmres(
+                    preconditioned, normalized, tol=tol, maxiter=maxiter,
+                    restart=krylov_restart, solve_method="incremental",
+                )
+            else:
+                # A BiCGSTAB iteration applies the operator twice. Keep
+                # a comparable budget without storing a restart basis.
+                steps = (index(maxiter) * krylov_restart + 1) // 2
+                solution, _ = bicgstab(preconditioned, normalized, tol=tol, atol=0, maxiter=steps)
             physical = apply_inverse(solution)
-            # GMRES's stopping logic is not an acceptance test. Re-evaluate
-            # A x - b (or A^T x - b in reverse mode) in the unpreconditioned
+            # Re-evaluate A x - b (or A^T x - b in reverse mode) in the unpreconditioned
             # equations and return the residual before invalidating output.
             residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
             valid = jnp.isfinite(residual) & (residual <= tol)

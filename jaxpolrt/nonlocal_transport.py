@@ -11,7 +11,7 @@ from .streamed_cartesian import volume_ray_block_from_template, volume_ray_templ
 
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
-    *, active_profiles, ray_batch_size, spectral_batch_size, grid_shape=None, cell_size_m=None,
+    *, active_profiles, ray_batch_size, spectral_batch_size, grid_shape=None, cell_size_m=None, axis_rule=False,
 ):
     """Build the line transport operator and unnormalized profile coverage.
 
@@ -121,6 +121,12 @@ def cartesian_excitation_transport(
             return accumulated + weight * means, None
 
         def integrate_channel_block(profile, quadrature, normalizer, angle_geometry):
+            if axis_rule:
+                return _integrate_axis(
+                    grid_shape, angle_geometry, batch, profile, quadrature, normalizer,
+                    extinction, emission, background, total_occupation=total_occupation,
+                )
+
             def integrate_cells(ray_paths, target):
                 cell, length = ray_paths
                 target_profile = profile[target]
@@ -192,3 +198,63 @@ def cartesian_excitation_transport(
         return means if total_occupation else (means[..., 0], means[..., 1])
 
     return exchange, minimum_coverage, maximum_coverage, resolved_geometry
+
+
+def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, extinction, emission, background,
+                    *, total_occupation):
+    """Propagate each aligned column once, returning the exact cell means."""
+    n_cells, n_channels = profile.shape
+    n_lines = background.size
+    products = () if total_occupation else (2,)
+    index_dtype = jnp.int32 if n_cells <= jnp.iinfo(jnp.int32).max else jnp.int64
+    indices = jnp.arange(n_cells, dtype=index_dtype).reshape(shape)
+    half_length = template.length[0].astype(profile.dtype)
+
+    def along(axis):
+        depth = shape[axis]
+        columns = jnp.moveaxis(indices, axis, 0).reshape(depth, -1)
+        n_columns = columns.shape[1]
+        block = min(batch, n_columns)
+        padding = (-n_columns) % block
+        columns = jnp.pad(columns, ((0, 0), (0, padding)), mode="edge").reshape(depth, -1, block).swapaxes(0, 1)
+        reverse = template.direction[axis] < 0
+        columns = jnp.where(reverse, columns[:, ::-1], columns)
+        lengths = jnp.where(jnp.arange(depth) < depth - 1, template.spacing[axis].astype(profile.dtype), 0)
+
+        def integrate_block(rows):
+            def integrate_line(coefficients):
+                alpha, source, incident = coefficients
+
+                def layer(incoming, data):
+                    cells, length = data
+                    local_profile = profile[cells]
+                    chord = (2 * half_length) * local_profile
+                    escape, local_response = _exponential_integrals(chord * alpha[cells, None])
+                    mean_incident = escape * incoming
+                    weights = (local_profile * quadrature) / normalizer[cells]
+                    if total_occupation:
+                        mean = jnp.sum(weights * (mean_incident + local_response * chord * source[cells, None]), axis=-1)
+                    else:
+                        mean = jnp.stack((
+                            jnp.sum(weights * escape, axis=-1), jnp.sum(weights * mean_incident, axis=-1),
+                        ), axis=-1)
+                    path = length * local_profile
+                    tau = path * alpha[cells, None]
+                    outgoing = jnp.exp(-tau) * incoming + _mean_transmission(tau) * path * source[cells, None]
+                    return outgoing, mean
+
+                return lax.scan(
+                    checkpoint(layer), jnp.broadcast_to(incident, (block, n_channels)), (rows, lengths),
+                )[1]
+
+            return jnp.moveaxis(lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)), 0, 2)
+
+        means = lax.map(checkpoint(integrate_block), columns).swapaxes(0, 1)
+        means = means.reshape(depth, -1, n_lines, *products)[:, :n_columns]
+        means = jnp.where(reverse, means[::-1], means)
+        transverse = shape[:axis] + shape[axis + 1:]
+        return jnp.moveaxis(means.reshape(depth, *transverse, n_lines, *products), 0, axis).reshape(
+            n_cells, n_lines, *products,
+        )
+
+    return lax.switch(jnp.argmax(jnp.abs(template.direction)), tuple(lambda axis=axis: along(axis) for axis in range(3)))

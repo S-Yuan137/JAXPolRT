@@ -33,12 +33,14 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         f"illumination.sources.compact.spectrum={json.dumps(str(tmp_path / 'compact_source.npz'))}",
     )
     model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
+    solver_overrides = ('illumination.linear_solver="bicgstab"', "illumination.krylov_restart=8")
     main([
         "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
         "--set", model_override, "--set", 'illumination.volume_geometry="streamed"',
-        "--set", "illumination.krylov_restart=8", "--set", f"run.output={json.dumps(str(output))}",
+        "--set", solver_overrides[0], "--set", solver_overrides[1],
+        "--set", f"run.output={json.dumps(str(output))}",
     ])
-    config = load_config(path, (*overrides, model_override))
+    config = load_config(path, (*overrides, model_override, *solver_overrides))
     with np.load(optical_model, allow_pickle=False) as optical:
         tables = {key: optical[key] for key in optical.files}
     scene = load_forward_fields(config)
@@ -53,6 +55,7 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         metadata = json.loads(archive["metadata_json"].item())
         assert metadata["config"]["illumination"]["phase_function"] == "mueller"
         assert metadata["config"]["illumination"]["volume_geometry"] == "streamed"
+        assert metadata["config"]["illumination"]["linear_solver"] == "bicgstab"
         assert metadata["config"]["illumination"]["krylov_restart"] == 8
         assert str(optical_model) in metadata["illumination_files"]
 

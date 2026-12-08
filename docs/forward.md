@@ -314,7 +314,11 @@ The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` a
 
 `illumination.volume_geometry` selects path storage for Rayleigh and Mueller volume transport. The default `"auto"` sweeps each column once for FP64 axial diffuse directions. For oblique diffuse paths and point sources it streams either table whose estimated upper bound reaches 32 MiB. Set `"explicit"` to reuse materialized paths or use FP64 and set `"streamed"` to force bounded path batches. The FP32 workflow prepares paths on the host in FP64 and then casts them. Aligned-dipole transport has its own streamed geometry and axial sweep.
 
-`illumination.ray_batch_size` controls a live batch of volume rays. All three scattering modes accept `illumination.krylov_restart`, which defaults to 24 and controls how many basis vectors GMRES keeps per restart. A value such as 8 lowers that workspace and can require more restarts. The forward, tangent and adjoint residual gates continue to apply separately. [Scattering memory analysis](scattering_scalability.md)
+`illumination.ray_batch_size` controls a live batch of volume rays. In streamed Rayleigh mode each stellar beam contributes directly to the six radiation moments and the mean intensity. The volume solve keeps these sums while moving from source to source.
+
+`illumination.linear_solver` selects the iterative solver used by Cartesian Rayleigh, Mueller and aligned-dipole scattering. The default `"gmres"` keeps up to `illumination.krylov_restart` basis vectors per restart, with a default of 24. A value such as 8 saves memory and can require more restarts. Set `linear_solver = "bicgstab"` under `[illumination]` for a short recurrence with a fixed number of workspace vectors. In that mode, `krylov_restart` scales the operator-application budget. Compare convergence and execution time on your cloud, especially at high optical depth or albedo. The solver checks the original forward, tangent and adjoint equations independently for either setting. [Scattering memory analysis](scattering_scalability.md)
+
+To try the short recurrence on an existing configuration, use `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`.
 
 ### Tabulated polarized scattering
 

@@ -160,6 +160,7 @@ def solve_rayleigh_cartesian(
     tol: float | None = None,
     maxiter: int = 32,
     krylov_restart: int = 24,
+    linear_solver: str = "gmres",
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
 
@@ -339,7 +340,7 @@ def solve_rayleigh_cartesian(
     # and already invalidates derivatives of a rejected primal solve.
     rhs *= jnp.where(resolved & geometry_valid, 1, jnp.nan)
     moments, residual = _solve_scattering_linear(
-        operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart,
+        operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
     )
     return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 
