@@ -1,0 +1,47 @@
+name: CUDA numerical regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_label:
+        description: Label of a provisioned NVIDIA Linux runner
+        type: string
+        required: true
+      cuda:
+        description: JAX CUDA runtime to install
+        type: choice
+        options:
+          - cuda12
+          - cuda13
+        default: cuda12
+
+permissions:
+  contents: read
+
+jobs:
+  cuda-regression:
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install CUDA and regression dependencies
+        env:
+          CUDA_EXTRA: ${{ inputs.cuda }}
+        run: |
+          case "$CUDA_EXTRA" in
+            cuda12|cuda13) python -m pip install -e ".[test,prototype,$CUDA_EXTRA]" ;;
+            *) exit 2 ;;
+          esac
+      - name: Run CUDA scientific regression
+        run: python benchmarks/cuda_regression.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cuda-regression-reports
+          path: benchmarks/results/local/cuda/*.json
+          if-no-files-found: ignore

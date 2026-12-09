@@ -2,19 +2,27 @@ name: Numerical regression
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       strict_stress:
-        description: Run all scientific stress gates and retain their report
+        description: Run scientific stress only and retain its report
         type: boolean
         default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: numerical-regression-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   cpu-regression:
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.strict_stress && 'CPU regression (not requested)' || 'cpu-regression' }}
+    if: github.event_name != 'workflow_dispatch' || !inputs.strict_stress
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +42,7 @@ jobs:
           name: cpu-benchmark-reports
           path: benchmarks/results/local/*.json
   scientific-stress:
-    if: github.event_name == 'workflow_dispatch' && inputs.strict_stress
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.strict_stress)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -4,6 +4,8 @@
 
 本目录存放从仓库检出后使用的示例数据。Python 分发包提供求解器代码。
 
+JAXPolRT 的 MIT 许可适用于软件。示例数据沿用各自来源的使用条款和引用要求。
+
 ## CATS Cho-ENO 裁剪块
 
 该 $16^3$ 数据块取自天体物理湍流模拟目录（CATS）的 `MHD/256/b1p.1/t_900` 快照。原始模拟在 $256^3$ 周期网格上计算受驱动的等温 MHD 湍流。按上游说明，`b1p.1` 模型的声速马赫数约为 2，阿尔芬马赫数约为 0.7。[裁剪数据 NPZ](cats_cho_b1p.1_t900_16.npz) · [Cho-ENO 目录](https://www.mhdturbulence.com/cho) · [原始 FITS 文件](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/) · [上游 README](https://www.mhdturbulence.com/_files/ugd/91f447_5c54280d86ed4b3ead65ce901c2a838a.pdf)
