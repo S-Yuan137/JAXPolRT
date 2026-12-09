@@ -4,6 +4,8 @@ English · [简体中文](README.zh-CN.md)
 
 The datasets in this directory are for examples in a repository checkout. Python distribution packages contain the solver code.
 
+JAXPolRT's MIT license covers the software. The example data retain the terms and citation requirements of their respective sources.
+
 ## CATS Cho-ENO crop
 
 The $16^3$ crop comes from snapshot `MHD/256/b1p.1/t_900` in the Catalogue for Astrophysical Turbulence Simulations (CATS). The source simulation models driven isothermal MHD turbulence on a $256^3$ periodic grid. For model `b1p.1`, the upstream documentation gives a sonic Mach number of about 2 and an Alfvénic Mach number of about 0.7. [Crop NPZ](cats_cho_b1p.1_t900_16.npz) · [Cho-ENO catalog](https://www.mhdturbulence.com/cho) · [Source FITS files](https://users.flatironinstitute.org/~bburkhart/data/CATS/MHD/256/b1p.1/t_900/) · [Upstream README](https://www.mhdturbulence.com/_files/ugd/91f447_5c54280d86ed4b3ead65ce901c2a838a.pdf)
