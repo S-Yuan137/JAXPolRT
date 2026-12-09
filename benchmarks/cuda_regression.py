@@ -1,0 +1,77 @@
+"""Run the integrated scientific regression suite on an actual NVIDIA device."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def _cuda_metadata():
+    import jax
+    import jax.numpy as jnp
+
+    try:
+        device = jax.devices("cuda")[0]
+    except (AssertionError, IndexError, RuntimeError) as error:
+        detail = f" ({error})" if str(error) else ""
+        raise SystemExit(f"CUDA regression requires a usable NVIDIA device and the matching CUDA extra{detail}") from None
+
+    probe = jax.jit(lambda value: value + 1)(jnp.array(1, dtype=jnp.float64)).block_until_ready()
+    if probe.devices() != {device} or probe.dtype != jnp.float64 or probe.item() != 2:
+        raise SystemExit("The JAX FP64 probe did not execute correctly on the CUDA device")
+    return {
+        "jax_version": jax.__version__,
+        "requested_platform": "cuda",
+        "backend": jax.default_backend(),
+        "device_kind": device.device_kind,
+        "device_id": device.id,
+        "dtype": str(probe.dtype),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--probe-only", action="store_true", help="check CUDA and FP64 device placement only")
+    parser.add_argument("--report-dir", type=Path, default=Path("benchmarks/results/local/cuda"))
+    args = parser.parse_args()
+    os.environ.update(JAX_PLATFORMS="cuda", JAX_ENABLE_X64="1", JAX_DEFAULT_MATMUL_PRECISION="highest")
+    report = args.report_dir.resolve()
+    if args.probe_only:
+        metadata = json.dumps(_cuda_metadata(), indent=2) + "\n"
+        report.mkdir(parents=True, exist_ok=True)
+        (report / "device.json").write_text(metadata, encoding="utf-8")
+        print(metadata, end="", flush=True)
+        return
+
+    # Release the probe's CUDA allocator before the first scientific check starts.
+    driver = Path(__file__).resolve()
+    probe = subprocess.run([sys.executable, driver, "--probe-only", "--report-dir", report])
+    if probe.returncode:
+        raise SystemExit(probe.returncode)
+    checks = (
+        ("Numerical regression suite", "-m", "pytest", "-q"),
+        ("Scientific stress", "benchmarks/scientific_stress.py", "--strict",
+         "--report", report / "scientific_stress_report.json"),
+        ("Decimal scattering audit", "benchmarks/scattering_decimal_audit.py", "--strict",
+         "--report", report / "scattering_decimal_report.json"),
+        ("Mueller scattering", "-m", "benchmarks.mueller_cartesian",
+         "--report", report / "mueller_cartesian_report.json"),
+        ("Aligned scattering", "-m", "benchmarks.aligned_cartesian",
+         "--report", report / "aligned_cartesian_report.json"),
+        ("Analytic camera and visibilities", "benchmarks/analytic_observation.py",
+         "--output", report / "analytic_observation_report.json"),
+    )
+    repo = driver.parents[1]
+    failed = []
+    for name, *command in checks:
+        print(f"Running {name}", flush=True)
+        if subprocess.run([sys.executable, *command], cwd=repo).returncode != 0:
+            failed.append(name)
+    if failed:
+        raise SystemExit(f"CUDA validation failed for {', '.join(failed)}")
+
+
+if __name__ == "__main__":
+    main()

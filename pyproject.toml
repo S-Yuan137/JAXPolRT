@@ -1,14 +1,16 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "JAXPolRT"
 version = "0.1.1"
 description = "Differentiable polarized radiative transfer in JAX"
-readme = "README.md"
+dynamic = ["readme", "urls"]
 requires-python = ">=3.12"
 dependencies = ["jax==0.12.1"]
+license = "MIT"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -17,12 +19,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
 ]
 
-[project.urls]
-Repository = "https://github.com/S-Yuan137/JAXPolRT"
-Documentation = "https://github.com/S-Yuan137/JAXPolRT/blob/main/docs/forward.md"
-Issues = "https://github.com/S-Yuan137/JAXPolRT/issues"
-Releases = "https://github.com/S-Yuan137/JAXPolRT/releases"
-
 [project.scripts]
 jaxpolrt = "jaxpolrt.workflow:main"
 
@@ -30,6 +26,8 @@ jaxpolrt = "jaxpolrt.workflow:main"
 test = ["pytest>=8"]
 benchmark = ["astropy>=6"]
 prototype = ["matplotlib>=3.9", "scipy>=1.15"]
+cuda12 = ["jax[cuda12]==0.12.1"]
+cuda13 = ["jax[cuda13]==0.12.1"]
 
 [tool.setuptools.packages.find]
 include = ["jaxpolrt"]
