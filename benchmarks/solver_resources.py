@@ -1,6 +1,7 @@
 """Measure compilation, execution and process memory for a forward model and its gradient."""
 
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -18,8 +19,12 @@ from scipy.constants import k
 
 from jaxpolrt import (
     cell_center_ray_paths,
+    config_from_mapping,
     load_lamda_catalog,
+    prepare_forward_camera,
+    prepare_line_catalogs,
     prepare_oblique_camera,
+    render_forward,
     render_mueller_cartesian,
     render_rayleigh_cartesian,
     solve_mueller_cartesian,
@@ -70,6 +75,114 @@ def _rayleigh_objective():
         return jnp.vdot(solution.emergent, flux_weights), (solution.converged, solution.relative_residual)
 
     return objective
+
+
+def _coupled_objective(args):
+    from cats import CATS_CROP
+    from coupled_forward import _scene
+
+    fields, config = _scene(CATS_CROP)
+    config = replace(config, run=replace(config.run, channel_batch_size=args.channel_batch_size))
+    start = perf_counter()
+    camera = prepare_forward_camera(config, fields)
+    geometry_time = perf_counter() - start
+    shape = fields["density"].shape
+    controlled_fields = ("density", "magnetic_field", "gas_temperature_k", "dust_temperature_k")
+
+    def objective(parameters):
+        scales, voxel = parameters[:len(controlled_fields)], parameters[len(controlled_fields):].reshape(shape)
+        values = dict(fields)
+        for name, scale in zip(controlled_fields, scales, strict=True):
+            values[name] = fields[name] * jnp.exp(scale + (voxel if name == "density" else 0))
+        products = render_forward(config, values, camera=camera)
+        absolute, contrast = products["zeeman_iquv"], products["zeeman_contrast_iquv"]
+        weights = jnp.array([0.7, -0.5, 0.3, -0.2], dtype=parameters.dtype)
+        signal = 1e20 * jnp.mean(contrast @ weights + 0.53 * (absolute @ weights))
+        images = jnp.stack((absolute, contrast))
+        return signal, (jnp.all(jnp.isfinite(images)), None, images)
+
+    with CATS_CROP.open("rb") as stream:
+        crop_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    fixture = {
+        "fixture": "Coupled Zeeman line and polarized dust in the CATS oblique camera",
+        "cats_crop_sha256": crop_sha256,
+        "grid_shape": shape,
+        "image_shape": camera.camera.image_shape,
+        "subpixels_per_side": camera.camera.subpixels,
+        "ray_batch_size": config.observation.oblique.ray_batch_size,
+        "channels": config.observation.line_channels,
+        "channel_batch_size": args.channel_batch_size,
+        "host_geometry_seconds": geometry_time,
+        "camera_products": ["absolute", "contrast"],
+        "gradient_control_order": [*controlled_fields, "C-order log density in every cell"],
+    }
+    return objective, fixture, len(controlled_fields) + np.prod(shape)
+
+
+def _scalar_camera_objective(args):
+    shape = (args.size,) * 3
+    cell_size = 4.8e13
+    channels = 181
+    reference_intensity = 3e-18
+    x, y, z = (axis / args.size for axis in np.ogrid[:args.size, :args.size, :args.size])
+    variation = np.sin(8 * x + 9 * y + 4 * z)
+    fields = {
+        "density": 5e-17 * np.exp(0.6 * variation),
+        "gas_temperature_k": 6 + 4 * np.exp(0.2 * variation),
+        "velocity": 346 * np.sin(3 * np.stack(np.broadcast_arrays(x, y, z), axis=-1)),
+    }
+    observation = {"output_contrast": True}
+    if args.scalar_polarized_oblique:
+        observation["oblique"] = {
+            "los_direction": [0.24, -0.19, 1], "image_shape": [args.size, args.size],
+            "ray_batch_size": args.ray_batch_size,
+        }
+        fields["co_boundary_iquv"] = np.array([3e-18, -1.2e-18, 1.4e-19, 0.5e-19])
+    else:
+        observation["los_axis"] = "+z"
+
+    config = config_from_mapping({
+        "input": {"cell_size_m": cell_size},
+        "lines": {"co": {
+            "mode": "lte", "transitions": [1, 2], "catalog": str(args.co_catalog),
+            "abundance_per_h2": 1e-4, "micro_sigma_m_s": 90.0,
+            "line_channels": channels, "line_velocity_min_m_s": -1200.0, "line_velocity_max_m_s": 1200.0,
+            "background_temperature_k": 6.0,
+        }},
+        "observation": observation,
+        "run": {"channel_batch_size": args.channel_batch_size},
+    })
+    line_catalogs = prepare_line_catalogs(config)
+    start = perf_counter()
+    camera = prepare_forward_camera(config, fields)
+    geometry_time = perf_counter() - start
+
+    def objective(parameters):
+        values = {**fields, "density": fields["density"] * jnp.exp(parameters.reshape(shape))}
+        products = render_forward(config, values, line_catalogs=line_catalogs, camera=camera)
+        images = jnp.stack((products["line_co_iquv"], products["line_co_contrast_iquv"]))
+        signal = jnp.mean(jnp.sum((images / reference_intensity)**2, axis=0))
+        return signal, (jnp.all(jnp.isfinite(images)), None, images)
+
+    with args.co_catalog.open("rb") as stream:
+        catalog_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+    fixture = {
+        "fixture": "Scalar LTE CO(1–0) and CO(2–1) in a nonuniform cloud",
+        "catalog_sha256": catalog_sha256,
+        "grid_shape": shape,
+        "cell_size_m": cell_size,
+        "line_transition_ids": [1, 2],
+        "line_velocity_range_m_s": [-1200.0, 1200.0],
+        "channels_per_transition": channels,
+        "channel_batch_size": args.channel_batch_size,
+        "ray_batch_size": args.ray_batch_size if camera is not None else None,
+        "camera": "oblique with explicit polarized incidence" if camera is not None else "+z with blackbody incidence",
+        "host_geometry_seconds": geometry_time,
+        "camera_products": ["absolute", "contrast"],
+        "objective_intensity_scale": reference_intensity,
+        "gradient_control_order": ["C-order log density in every cell"],
+    }
+    return objective, fixture, np.prod(shape)
 
 
 def _cartesian_objective(args):
@@ -233,6 +346,12 @@ def _measure(args):
     elif args.fixture == "rayleigh":
         fixture = {"fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10"}
         function, size, residual_name = _rayleigh_objective(), 1, "relative_scattering_balance_error"
+    elif args.fixture == "coupled-cats":
+        function, fixture, size = _coupled_objective(args)
+        residual_name = None
+    elif args.fixture == "scalar-camera":
+        function, fixture, size = _scalar_camera_objective(args)
+        residual_name = None
     else:
         function, fixture = _cartesian_objective(args)
         size, residual_name = 3, "relative_scattering_balance_error"
@@ -269,8 +388,8 @@ def _measure(args):
     if args.operation == "gradient":
         result, gradient = result
         gradient = np.asarray(gradient)
-    signal, (converged, balance, *image) = result
-    converged, balance, signal = bool(converged), float(balance), float(signal)
+    signal, (valid, balance, *image) = result
+    valid, signal = bool(valid), float(signal)
     camera = np.asarray(image[0]) if image else None
     report = {
         **fixture,
@@ -295,20 +414,29 @@ def _measure(args):
             "XLA_PYTHON_CLIENT_PREALLOCATE", "XLA_PYTHON_CLIENT_MEM_FRACTION", "XLA_PYTHON_CLIENT_ALLOCATOR",
         )},
         "compiler_executable_buffer_estimates": _compiler_memory(executable),
-        "converged": converged,
-        residual_name: balance,
         "observable": signal,
         "gradient": None if gradient is None else gradient.tolist(),
     }
-    if camera is not None:
+    if residual_name is None:
+        report["finite"] = valid
+    else:
+        report.update({"converged": valid, residual_name: float(balance)})
+    if args.fixture == "scalar-camera":
+        # Transfer and validate the whole cube but keep the resource report compact.
+        center = args.size // 2
+        report["camera_stokes_shape"] = list(camera.shape)
+        report["camera_stokes_center_pixel_iquv"] = camera[..., center, center, :].tolist()
+        report["camera_stokes_peak_abs_iquv"] = np.max(np.abs(camera), axis=(2, 3, 4)).tolist()
+        report["camera_stokes_sha256"] = hashlib.sha256(camera.tobytes()).hexdigest()
+    elif camera is not None:
         report["camera_stokes_iquv"] = camera.tolist()
     del result, image
     del parameters
     snapshot("after_result_transfer")
-    if not converged or not np.isfinite(signal) or any(
+    if not valid or not np.isfinite(signal) or any(
         values is not None and not np.isfinite(values).all() for values in (gradient, camera)
     ):
-        raise SystemExit(f"{args.operation} did not produce a converged, finite result")
+        raise SystemExit(f"{args.operation} did not produce a valid, finite result")
     return report
 
 
@@ -321,8 +449,10 @@ def _worker(args, geometry, operation):
             "--ray-batch-size", str(args.ray_batch_size), "--polar", str(args.polar), "--azimuth", str(args.azimuth),
             "--krylov-restart", str(args.krylov_restart),
             "--linear-solver", args.linear_solver,
+            "--channel-batch-size", str(args.channel_batch_size),
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
             *(["--cartesian-axes"] if args.cartesian_axes else []),
+            *(["--scalar-polarized-oblique"] if args.scalar_polarized_oblique else []),
         ],
         capture_output=True, text=True,
     )
@@ -356,7 +486,7 @@ def _compare_cartesian(explicit, streamed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fixture", choices=("co", "rayleigh", *_CARTESIAN), default="co")
+    parser.add_argument("--fixture", choices=("co", "rayleigh", "coupled-cats", "scalar-camera", *_CARTESIAN), default="co")
     parser.add_argument("--co-catalog", type=Path)
     parser.add_argument("--platform", choices=("cpu", "gpu", "cuda"), default="cpu")
     parser.add_argument("--device-index", type=int, default=0)
@@ -365,17 +495,23 @@ def main():
     parser.add_argument("--geometry", choices=("explicit", "streamed", "compare"), default="explicit")
     parser.add_argument("--size", type=int, default=8, help="Cartesian cube side length in cells")
     parser.add_argument("--ray-batch-size", type=int, default=64)
+    parser.add_argument("--channel-batch-size", type=int, default=8)
     parser.add_argument("--krylov-restart", type=int, default=24)
     parser.add_argument("--linear-solver", choices=("gmres", "bicgstab"), default="gmres")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre polar nodes")
     parser.add_argument("--azimuth", type=int, default=4, help="Uniform azimuthal nodes")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
+    parser.add_argument(
+        "--scalar-polarized-oblique", action="store_true", help="Use polarized incidence and an oblique scalar CO camera",
+    )
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    if args.fixture == "co" and args.co_catalog is None:
-        parser.error("--co-catalog is required for the CO fixture")
-    if args.device_index < 0 or args.repeats < 1:
-        parser.error("device index must be nonnegative and repeats must be positive")
+    if args.fixture in ("co", "scalar-camera") and args.co_catalog is None:
+        parser.error(f"--co-catalog is required for the {args.fixture} fixture")
+    if args.scalar_polarized_oblique and args.fixture != "scalar-camera":
+        parser.error("--scalar-polarized-oblique requires --fixture scalar-camera")
+    if args.device_index < 0 or min(args.repeats, args.channel_batch_size) < 1:
+        parser.error("device index must be nonnegative and repeats and channel batch size must be positive")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
         parser.error("--geometry streamed or compare requires a Cartesian fixture")
     if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:

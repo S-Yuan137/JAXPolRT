@@ -25,7 +25,7 @@ from .molecular import (
     render_gaussian_line,
 )
 from .nonlocal_cartesian import solve_nonlocal_cartesian
-from .stokes import _formal_solve_rays
+from .stokes import _formal_solve_rays, _mean_transmission
 
 if TYPE_CHECKING:
     from .catalogs import AnomalousCatalog, LamdaCatalog
@@ -460,24 +460,59 @@ def _scalar_pair(nu, detuning, sigma, opacity, emission, temperature, ds, incide
             continuum=continuum, background_temperature_k=background,
         )
 
-    absolute = _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background)
-    if emission is None:
-        planck_contrast = (
-            planck_nu(nu, temperature) - incident[0] if background is None
+    lte = emission is None
+    if lte:
+        absolute_source = planck_nu(nu, temperature)
+        contrast_source = (
+            absolute_source - incident[0] if background is None
             else planck_nu_difference(nu, temperature, background)
         )
-        source = opacity * planck_contrast
     else:
-        source = emission - opacity * incident[0]
-    intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds)
+        absolute_source = emission
+        contrast_source = emission - opacity * incident[0]
+
+    # Advance both origins in one ordered scan with shared opacity. Keeping
+    # separate source terms preserves weak contrasts and dark absolute spectra.
+    inputs = (detuning, sigma, opacity, absolute_source, contrast_source, ds, incident)
+    dtype = jnp.result_type(*inputs, jnp.float32)
+    detuning, sigma, opacity, absolute_source, contrast_source, ds, incident = (
+        jnp.asarray(value, dtype=dtype) for value in inputs
+    )
+    profile_ds = jnp.exp(-0.5 * (detuning / sigma)**2) * (ds / (jnp.sqrt(2 * jnp.pi) * sigma))
+    if not lte:
+        absolute_source = absolute_source * profile_ds
+        contrast_source = contrast_source * profile_ds
+    tau, emitted, shifted = jnp.broadcast_arrays(opacity * profile_ds, absolute_source, contrast_source)
+    cells = tuple(jnp.moveaxis(jnp.atleast_1d(value), -1, 0) for value in (tau, emitted, shifted))
+    boundary = jnp.broadcast_to(incident[0], tau.shape[:-1])
+    zero = jnp.zeros_like(boundary)
+    initial = (boundary, zero)
+    if background is None:
+        initial += (jnp.ones_like(boundary), zero)
+
+    def step(carry, cell):
+        depth, source, contrast = cell
+        transmission = jnp.exp(-depth)
+        transmission_difference = jnp.expm1(-depth)
+        # In LTE the source already divides out opacity. Direct absorptance
+        # retains the derivative even when the transmission is very small.
+        weight = -transmission_difference if lte else _mean_transmission(depth)
+        updated = (carry[0] * transmission + source * weight, carry[1] * transmission + contrast * weight)
+        if background is None:
+            # A polarized incident beam has no local emission in Q, U or V.
+            # Evolve T and T - 1 directly so the contrast retains the thin limit.
+            updated += (carry[2] * transmission, carry[3] * transmission + transmission_difference)
+        return updated, None
+
+    result, _ = lax.scan(step, initial, cells)
+    intensity, contrast = result[:2]
     if background is not None:
-        zero = jnp.zeros_like(intensity)
-        return absolute, jnp.stack((intensity, zero, zero, zero), axis=-1)
-    # Scalar extinction changes an incident polarized beam by (T - 1) P.
-    # Propagate that difference directly to retain the thin limit.
-    contrast_transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, -opacity, ds)
-    contrast = jnp.concatenate((intensity[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1)
-    return absolute, contrast
+        return jnp.stack((intensity, zero, zero, zero), axis=-1), jnp.stack((contrast, zero, zero, zero), axis=-1)
+    transmission, contrast_transmission = result[2:]
+    return (
+        jnp.concatenate((intensity[..., None], transmission[..., None] * incident[1:]), axis=-1),
+        jnp.concatenate((contrast[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1),
+    )
 
 
 def _render_line_windows(

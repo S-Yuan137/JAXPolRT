@@ -78,3 +78,17 @@ python -m benchmarks.nonlocal_cartesian --streamed --cartesian-axes \
 ```
 
 For the GMRES comparison, repeat the first command with `--linear-solver gmres` and `--krylov-restart 24` or `8`. The second command runs the independent $2\times2\times3$ validation. The archive describes the timed CO setups.
+
+## Shared camera transport
+
+The coupled Zeeman and dust camera shares the matrix-squaring schedule across each channel and ray block. The reverse pass recomputes each layer's matrix response. Scalar CO cameras evolve absolute intensity and direct contrast with shared Gaussian optical depths. They retain independent state variables for the two products, including transmission and its contrast for a polarized boundary.
+
+| CPU FP64 workload | Median warm time | Estimated compiler temporaries |
+| --- | --- | --- |
+| CATS coupled Zeeman and dust, 33 channels, value and gradient | 6.28 to 2.01 s | 27.10 to 5.29 MB |
+| CO 24³ oblique, two 181-channel windows, polarized boundary, value and voxel gradient | 5.84 to 1.55 s | 88.95 to 34.99 MB |
+| CO 32³ axial, two 181-channel windows, blackbody boundary, value and voxel gradient | 2.17 to 1.31 s | 162.71 to 76.52 MB |
+
+The coupled camera's absolute and contrast Stokes arrays matched bit for bit. The largest scalar CO Stokes and voxel gradient differences were 4.67e-16 and 5.82e-15 relative to their respective peaks. Against independent ordered transfer, the coupled CATS case at peak optical depth 7.43 passed all six checks, including its weak contrast and directional derivative. The scalar closed-form comparison covers prescribed inversion, an additive perturbation in a vacuum cell, and polarized incidence. At optical depth 40 the scalar LTE absorptance retains a very small direct contrast tangent and adjoint, each agreeing with an 80-digit reference to about 7e-15 relative error. Both new paths passed CUDA-target exports for forward and reverse calculations. Execution and allocator results on NVIDIA are pending. [Resource archive](results/extreme_camera_report.json) · [GPU run instructions](cuda_handoff.md)
+
+The existing BiCGSTAB option also halved the estimated temporary buffer for a streamed 14³ Mueller cloud with 32 oblique ordinates. Several alternative Mueller adjoint implementations showed inconsistent speed or memory gains across grid sizes. [Resource archive](results/extreme_camera_report.json)

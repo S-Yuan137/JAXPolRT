@@ -176,19 +176,31 @@ def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=20):
     if K.shape[0] == 0:
         return stokes_in
 
-    if j.ndim == 3:
-        def step(stokes, cell):
-            matrix, source, length = cell
-            # Taylor starts at norm at most 1/4. Give it enough extra
-            # doublings to cover the Padé path's supported cell depths.
-            transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
-            return _multiply(transmission, stokes) + _multiply(integral, source * length), None
-    else:
-        def step(stokes, cell):
-            return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
+    def step(stokes, cell):
+        return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
 
     stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
     return stokes_out
+
+
+def _scan_stokes_pair(K, sources, ds, incident, *, max_squarings):
+    """Propagate both right-hand sides for a block of rays."""
+    K, sources, ds, incident = _transport_arrays(K, sources, ds, incident)
+    if K.shape[1] == 0:
+        return incident
+    cells = tuple(jnp.swapaxes(value, 0, 1) for value in (K, sources, ds))
+
+    def step(stokes, cell):
+        matrix, source, length = cell
+        length = length[:, None, None]
+        # Taylor starts at norm at most 1/4. Give it enough extra
+        # doublings to cover the Padé path's supported cell depths.
+        transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
+        return _multiply(transmission, stokes) + _multiply(integral, source * length), None
+
+    # The transpose recomputes each matrix response from the layer's
+    # inputs and incoming Stokes vectors.
+    return lax.scan(checkpoint(step), incident, cells)[0]
 
 
 def _ray_batch(sample_shape, dtype, stokes_in):
@@ -223,15 +235,15 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contra
         # Both equations use the same matrix transmission and integral.
         emissivity = jnp.stack((emissivity, contrast_source), axis=-1)
         incident = jnp.stack((incident, jnp.zeros_like(incident)), axis=-1)
+        result = _scan_stokes_pair(K, emissivity, ds, incident, max_squarings=max_squarings)
+        result = result.reshape(*stokes_shape, 2)
+        return result[..., 0], result[..., 1]
 
     def solve_ray(matrix, source, lengths, boundary):
         return _scan_stokes(*_transport_arrays(matrix, source, lengths, boundary), max_squarings=max_squarings)
 
     result = vmap(solve_ray)(K, emissivity, ds, incident)
-    if contrast_source is None:
-        return result.reshape(stokes_shape)
-    result = result.reshape(*stokes_shape, 2)
-    return result[..., 0], result[..., 1]
+    return result.reshape(stokes_shape)
 
 
 def _mean_transmission(tau):

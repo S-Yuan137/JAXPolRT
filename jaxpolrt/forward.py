@@ -329,10 +329,29 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
             direct=compute_contrast, continuum=continuum, background=line.background_temperature_k,
         )
 
-    cube, contrast = lax.map(
-        checkpoint(spectrum_channel), (frequency, channel_velocity, boundary),
-        batch_size=min(run.channel_batch_size, observation.line_channels),
-    )
+    channels = frequency, channel_velocity, boundary
+    batch = min(run.channel_batch_size, observation.line_channels)
+    if continuum is None:
+        cube, contrast = lax.map(checkpoint(spectrum_channel), channels, batch_size=batch)
+    else:
+        padding = (-frequency.size) % batch
+
+        def tile(values):
+            pad_width = ((0, padding),) + ((0, 0),) * (values.ndim - 1)
+            return jnp.pad(values, pad_width, mode="edge").reshape(-1, batch, *values.shape[1:])
+
+        def spectrum_block(data):
+            nu, channel_v, incident = data
+            volume_shape = (batch,) + (1,) * density.ndim
+            boundary_shape = (batch,) + (1,) * (density.ndim - 1) + (4,)
+            return spectrum_channel((
+                nu.reshape(volume_shape), channel_v.reshape(volume_shape), incident.reshape(boundary_shape),
+            ))
+
+        # Explicit channel and ray axes keep the matrix response's
+        # early skip scalar across the whole block.
+        cube, contrast = lax.map(checkpoint(spectrum_block), tuple(map(tile, channels)))
+        cube, contrast = (values.reshape(-1, *values.shape[2:])[:frequency.size] for values in (cube, contrast))
     outputs = {
         "zeeman_iquv": cube,
         "zeeman_boundary_iquv": boundary,
