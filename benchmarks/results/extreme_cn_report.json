@@ -1,0 +1,404 @@
+{
+  "baseline_revision": "8faa2368bfeafa41bd31d1969a842956db4171bc",
+  "environment": {
+    "backend": "cpu",
+    "cpu": "AMD EPYC 9V74",
+    "jax": "0.12.1",
+    "dtype": "float64",
+    "timed_process_cpu_affinity": [
+      2
+    ],
+    "process_peak_rss_scope": "Linux ru_maxrss, including inputs, JAX, compilation and execution",
+    "compiler_temporary_scope": "Compiled memory_analysis().temp_size_in_bytes, in bytes",
+    "timing_scope": "One fresh process per revision, field scale and operation. Five synchronized warm executions after lowering, compilation and a synchronized first execution."
+  },
+  "fixture": {
+    "cats_file": "examples/data/cats_cho_b1p.1_t900_16.npz",
+    "cats_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+    "catalog": "POLARIS input/gas/cn.dat and input/gas/cn_zeeman.dat",
+    "polaris_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+    "transition_ids": [
+      14,
+      15
+    ],
+    "rays_by_depth": [
+      4,
+      4,
+      16
+    ],
+    "channel_count": 258,
+    "ray_stride": 4,
+    "density_scale_relative_to_original_fixture": 100.0,
+    "weak_condition": "(maximum absolute component shift / Doppler width)^2 < 1e-5 per cell and line",
+    "timed_observable": "Full absolute Stokes array and 1e16 * mean(I - 0.8*Q + 0.6*U - 0.4*V), using the parameterization in anomalous_cn.py",
+    "gas_catalog_sha256": "8c12dede498e00619074a30b38b2e945ee8dcae2e071fc60760e856cb0544179",
+    "zeeman_catalog_sha256": "69a2c6a054f7243cd1ca4eb9b9d302e6093e4e96e07933956f59554e3c1cd818",
+    "gradient_parameters": [
+      "log_cn_abundance",
+      "log_temperature",
+      "log_field_strength",
+      "field_azimuth_rad",
+      "log_micro_sigma",
+      "bulk_velocity_in_100_m_s",
+      "continuum_angle_rad",
+      "field_offset_scale"
+    ]
+  },
+  "cases": {
+    "all_weak": {
+      "field_scale_relative_to_original_fixture": 0.1,
+      "weak_cell_line_fraction": 1.0,
+      "forward": {
+        "baseline": {
+          "trace_and_lower_seconds": 0.3468633079992287,
+          "compilation_seconds": 3.513331395000023,
+          "first_execution_seconds": 0.35896692300048016,
+          "warm_execution_seconds": [
+            0.34607694599981187,
+            0.3815525329991942,
+            0.350743911999416,
+            0.3455578480006807,
+            0.4565025140000216
+          ],
+          "warm_execution_median_seconds": 0.350743911999416,
+          "compiler_temporary_bytes": 220355688,
+          "process_peak_rss_bytes": 594984960
+        },
+        "optimized": {
+          "trace_and_lower_seconds": 0.2846204110001054,
+          "compilation_seconds": 3.0250579180001296,
+          "first_execution_seconds": 0.11168059400006314,
+          "warm_execution_seconds": [
+            0.0964377649997914,
+            0.09983124399968801,
+            0.09553116000006412,
+            0.09648308300074859,
+            0.09715916300046956
+          ],
+          "warm_execution_median_seconds": 0.09648308300074859,
+          "compiler_temporary_bytes": 220364584,
+          "process_peak_rss_bytes": 442130432
+        },
+        "spectrum_max_error_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gradient_max_absolute_difference": null
+      },
+      "value_and_gradient": {
+        "baseline": {
+          "trace_and_lower_seconds": 0.8663248350003414,
+          "compilation_seconds": 12.437036447000537,
+          "first_execution_seconds": 0.9465030880000995,
+          "warm_execution_seconds": [
+            0.5748123220000707,
+            0.5902880310004548,
+            0.7179644269999699,
+            0.5744813910005178,
+            0.5752552500007369
+          ],
+          "warm_execution_median_seconds": 0.5752552500007369,
+          "compiler_temporary_bytes": 283568584,
+          "process_peak_rss_bytes": 843059200
+        },
+        "optimized": {
+          "trace_and_lower_seconds": 0.8367063570003666,
+          "compilation_seconds": 9.007163491000028,
+          "first_execution_seconds": 0.32176756400076556,
+          "warm_execution_seconds": [
+            0.22306492400002753,
+            0.195580233000328,
+            0.1981196100005036,
+            0.20002441700034979,
+            0.23575235799944494
+          ],
+          "warm_execution_median_seconds": 0.20002441700034979,
+          "compiler_temporary_bytes": 279297672,
+          "process_peak_rss_bytes": 749850624
+        },
+        "spectrum_max_error_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gradient_max_absolute_difference": 0.0
+      },
+      "independent_validation": {
+        "reference": "SciPy wofz with resolved components and ordered cell matrix exponentials",
+        "peak_cats_scalar_tau": 6.341837970926631,
+        "cats_iquv_max_error_over_each_reference_contrast_peak": [
+          7.287590344178777e-11,
+          1.586385775862482e-10,
+          1.5861921714170255e-10,
+          1.5993380102340782e-10
+        ],
+        "opaque_overlap_directional_gradient_relative_error": 1.8886070771398714e-07,
+        "zero_field_quv_derivative_max_error_over_each_reference_peak": [
+          7.333876351836516e-10,
+          8.291872686367514e-10,
+          2.504668421676888e-11
+        ],
+        "cats_structured_vs_augmented_gradient_relative_l2_error": 1.0660312516199229e-16,
+        "checks": {
+          "catalog_splittings_match_published_cn_centroids_and_moments": true,
+          "real_blend_is_opaque_and_nonlinear": true,
+          "signed_dispersion_effect_matches_independently_resolved_quv": true,
+          "both_overlap_variants_match_independent_iquv": true,
+          "cats_ray_grid_matches_independent_iquv": true,
+          "full_directional_ad_matches_independent_reference": true,
+          "weak_field_derivative_is_finite_and_correct_at_zero": true,
+          "structured_transfer_preserves_spectra_and_gradient": true
+        }
+      }
+    },
+    "mixed": {
+      "field_scale_relative_to_original_fixture": 1.0,
+      "weak_cell_line_fraction": 0.80078125,
+      "forward": {
+        "baseline": {
+          "trace_and_lower_seconds": 0.24297174200000882,
+          "compilation_seconds": 3.997191058999306,
+          "first_execution_seconds": 0.5044604409995372,
+          "warm_execution_seconds": [
+            0.40789543199934997,
+            0.3386001020007825,
+            0.36734553499991307,
+            0.3363282069994966,
+            0.34122904099967855
+          ],
+          "warm_execution_median_seconds": 0.34122904099967855,
+          "compiler_temporary_bytes": 220355688,
+          "process_peak_rss_bytes": 606584832
+        },
+        "optimized": {
+          "trace_and_lower_seconds": 0.2608589949995803,
+          "compilation_seconds": 3.396216217000074,
+          "first_execution_seconds": 0.6436712969998553,
+          "warm_execution_seconds": [
+            0.3450087410001288,
+            0.3370266649999394,
+            0.33408876199973747,
+            0.3745054870005333,
+            0.34836105100021086
+          ],
+          "warm_execution_median_seconds": 0.3450087410001288,
+          "compiler_temporary_bytes": 220364584,
+          "process_peak_rss_bytes": 612405248
+        },
+        "spectrum_max_error_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gradient_max_absolute_difference": null
+      },
+      "value_and_gradient": {
+        "baseline": {
+          "trace_and_lower_seconds": 0.7726824100000158,
+          "compilation_seconds": 9.234508354999889,
+          "first_execution_seconds": 0.7103923180002312,
+          "warm_execution_seconds": [
+            0.5200421119998282,
+            0.4819367419995615,
+            0.5129032369995912,
+            0.5131867580003018,
+            0.524962030000097
+          ],
+          "warm_execution_median_seconds": 0.5131867580003018,
+          "compiler_temporary_bytes": 283568584,
+          "process_peak_rss_bytes": 886743040
+        },
+        "optimized": {
+          "trace_and_lower_seconds": 0.906431295999937,
+          "compilation_seconds": 9.974526478999906,
+          "first_execution_seconds": 0.7666396590002478,
+          "warm_execution_seconds": [
+            0.6104571719997693,
+            0.6508719479998035,
+            0.5604911860000357,
+            0.49336088899963215,
+            0.5372278300001199
+          ],
+          "warm_execution_median_seconds": 0.5604911860000357,
+          "compiler_temporary_bytes": 279297672,
+          "process_peak_rss_bytes": 904712192
+        },
+        "spectrum_max_error_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gradient_max_absolute_difference": 8.271806125530277e-25
+      },
+      "independent_validation": {
+        "reference": "SciPy wofz with resolved components and ordered cell matrix exponentials",
+        "peak_cats_scalar_tau": 6.3418335693537955,
+        "cats_iquv_max_error_over_each_reference_contrast_peak": [
+          7.287399182454467e-11,
+          1.5871435412260118e-10,
+          1.5852222568413079e-10,
+          1.5957635885231298e-10
+        ],
+        "opaque_overlap_directional_gradient_relative_error": 1.8886070771398714e-07,
+        "zero_field_quv_derivative_max_error_over_each_reference_peak": [
+          7.333876351836516e-10,
+          8.291872686367514e-10,
+          2.504668421676888e-11
+        ],
+        "cats_structured_vs_augmented_gradient_relative_l2_error": 1.484720611440676e-16,
+        "checks": {
+          "catalog_splittings_match_published_cn_centroids_and_moments": true,
+          "real_blend_is_opaque_and_nonlinear": true,
+          "signed_dispersion_effect_matches_independently_resolved_quv": true,
+          "both_overlap_variants_match_independent_iquv": true,
+          "cats_ray_grid_matches_independent_iquv": true,
+          "full_directional_ad_matches_independent_reference": true,
+          "weak_field_derivative_is_finite_and_correct_at_zero": true,
+          "structured_transfer_preserves_spectra_and_gradient": true
+        }
+      },
+      "value_and_gradient_reverse_order_repeat": {
+        "baseline": {
+          "trace_and_lower_seconds": 0.990117643999838,
+          "compilation_seconds": 9.701421845000368,
+          "first_execution_seconds": 1.0895731529999466,
+          "warm_execution_seconds": [
+            0.4732474080001339,
+            0.4587823339998067,
+            0.46279860399954487,
+            0.48679784599971754,
+            0.47507607199986523
+          ],
+          "warm_execution_median_seconds": 0.4732474080001339,
+          "compiler_temporary_bytes": 283568584,
+          "process_peak_rss_bytes": 883097600
+        },
+        "optimized": {
+          "trace_and_lower_seconds": 0.7749443760003487,
+          "compilation_seconds": 8.951629385999695,
+          "first_execution_seconds": 1.1465168920003634,
+          "warm_execution_seconds": [
+            0.46182059600050707,
+            0.4490563879999172,
+            0.4534784329998729,
+            0.45196342400049616,
+            0.452178494000691
+          ],
+          "warm_execution_median_seconds": 0.452178494000691,
+          "compiler_temporary_bytes": 279297672,
+          "process_peak_rss_bytes": 898301952
+        },
+        "spectrum_max_error_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gradient_max_absolute_difference": 8.271806125530277e-25
+      }
+    }
+  },
+  "scientific_stress": {
+    "command": "python benchmarks/scientific_stress.py --strict",
+    "passed_gates": 26,
+    "historical_diagnostics_outside_strict_still_failing": [
+      "nonlte_vacuum_limit.original_one_sided_gate_pass",
+      "scattering.tau=100000,albedo=0.9999999999.original_fp64_reference_gate_pass"
+    ]
+  },
+  "screened_alternatives": {
+    "cn_mixed_value_and_gradient": {
+      "baseline": {
+        "warm_execution_median_seconds": 0.4605691350006964,
+        "compiler_temporary_bytes": 283568584,
+        "process_peak_rss_bytes": 885923840
+      },
+      "component_scan_with_rematerialization": {
+        "warm_execution_median_seconds": 0.7976129850003417,
+        "compiler_temporary_bytes": 149187888,
+        "process_peak_rss_bytes": 801914880
+      },
+      "component_pairs": {
+        "warm_execution_median_seconds": 0.5850796190006804,
+        "compiler_temporary_bytes": 294233104,
+        "process_peak_rss_bytes": 923693056
+      },
+      "rematerialized_component_pairs": {
+        "warm_execution_median_seconds": 0.7601534160003212,
+        "compiler_temporary_bytes": 218146544,
+        "process_peak_rss_bytes": 875356160
+      },
+      "rematerialized_resolved_branch": {
+        "warm_execution_median_seconds": 0.767263685999751,
+        "compiler_temporary_bytes": 304939536,
+        "process_peak_rss_bytes": 931520512
+      },
+      "outcome": "Keep the existing resolved kernel for mixed fields. The scan saved temporary memory but increased execution time."
+    },
+    "aligned_dipole_18_cubed_six_axes_value_and_gradient": {
+      "reference_scope": "Separate anisotropic finite-depth check against independent iteration and ray integration, including a polarized boundary and a star.",
+      "baseline": {
+        "warm_execution_median_seconds": 3.92001553099999,
+        "compiler_temporary_bytes": 40370256,
+        "process_peak_rss_bytes": 1334063104
+      },
+      "cache_reciprocal_pairs": {
+        "warm_execution_median_seconds": 2.6434714260003602,
+        "compiler_temporary_bytes": 62445328,
+        "process_peak_rss_bytes": 1341046784
+      },
+      "one_ordinate_per_application": {
+        "warm_execution_median_seconds": 3.706706660999771,
+        "compiler_temporary_bytes": 55350736,
+        "process_peak_rss_bytes": 1349820416
+      },
+      "outcome": "Retain the current recurrence because both variants increased estimated temporary memory."
+    },
+    "co_oblique_8_cubed_eight_ordinates_two_41_channel_windows": {
+      "baseline": {
+        "warm_execution_median_seconds": 0.44816196199917613,
+        "compiler_temporary_bytes": 567984,
+        "process_peak_rss_bytes": 483745792
+      },
+      "batch_two_transitions": {
+        "warm_execution_median_seconds": 0.48723441599941,
+        "compiler_temporary_bytes": 589040,
+        "process_peak_rss_bytes": 504619008
+      },
+      "share_masks_and_rematerialize": {
+        "warm_execution_median_seconds": 0.4729846150003141,
+        "compiler_temporary_bytes": 559536,
+        "process_peak_rss_bytes": 512929792
+      },
+      "unroll_depth_two": {
+        "warm_execution_median_seconds": 0.5317012240002441,
+        "compiler_temporary_bytes": 569008,
+        "process_peak_rss_bytes": 530145280
+      },
+      "unroll_depth_four": {
+        "warm_execution_median_seconds": 0.49568838000050164,
+        "compiler_temporary_bytes": 570288,
+        "process_peak_rss_bytes": 544243712
+      },
+      "outcome": "Retain the existing streaming kernel. Same populations and spectra in all checks; each variant increased time or process peak RSS."
+    },
+    "co_oblique_4_cubed_value_and_six_parameter_gradient": {
+      "baseline": {
+        "warm_execution_median_seconds": 0.22844387900022411,
+        "compiler_temporary_bytes": 591848,
+        "process_peak_rss_bytes": 933212160
+      },
+      "share_masks_and_rematerialize": {
+        "warm_execution_median_seconds": 0.262051992999659,
+        "compiler_temporary_bytes": 591848,
+        "process_peak_rss_bytes": 901447680
+      },
+      "outcome": "Retain the existing reverse kernel. Identical gradients, longer execution and the same compiler temporary estimate."
+    }
+  }
+}

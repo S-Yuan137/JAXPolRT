@@ -92,3 +92,25 @@ The coupled Zeeman and dust camera shares the matrix-squaring schedule across ea
 The coupled camera's absolute and contrast Stokes arrays matched bit for bit. The largest scalar CO Stokes and voxel gradient differences were 4.67e-16 and 5.82e-15 relative to their respective peaks. Against independent ordered transfer, the coupled CATS case at peak optical depth 7.43 passed all six checks, including its weak contrast and directional derivative. The scalar closed-form comparison covers prescribed inversion, an additive perturbation in a vacuum cell, and polarized incidence. At optical depth 40 the scalar LTE absorptance retains a very small direct contrast tangent and adjoint, each agreeing with an 80-digit reference to about 7e-15 relative error. Both new paths passed CUDA-target exports for forward and reverse calculations. Execution and allocator results on NVIDIA are pending. [Resource archive](results/extreme_camera_report.json) · [GPU run instructions](cuda_handoff.md)
 
 The existing BiCGSTAB option also halved the estimated temporary buffer for a streamed 14³ Mueller cloud with 32 oblique ordinates. Several alternative Mueller adjoint implementations showed inconsistent speed or memory gains across grid sizes. [Resource archive](results/extreme_camera_report.json)
+
+## Weak-field CN camera
+
+Anomalous Zeeman transfer uses the existing weak-field expansion when the squared ratio of magnetic splitting to Doppler width is below `1e-5`. When every cell and line in a transfer block meets that criterion, a JAX conditional skips the explicitly shifted Voigt components. Mixed blocks use the existing per-sample selection. The shortcut applies when JAX preserves the scalar conditional. Vectorizing over independent predicates with `jax.vmap` can evaluate both branches.
+
+The CPU FP64 measurements use 16 CATS rays, 16 cells per ray and 258 channels across two overlapping CN transitions. Scaling the CATS magnetic field by 0.1 makes the block entirely weak. With the original magnetic field, 80.1% of cell–line pairs meet the criterion. The density, velocity and frequency grid are held fixed across the two cases.
+
+| CPU workload | Median warm execution | Compiler temporaries | Process peak RSS |
+| --- | --- | --- | --- |
+| All weak, forward | 0.351 to 0.096 s | 220.36 to 220.36 MB | 595 to 442 MB |
+| All weak, value and gradient | 0.575 to 0.200 s | 283.57 to 279.30 MB | 843 to 750 MB |
+| Mixed, forward | 0.341 to 0.345 s | 220.36 to 220.36 MB | 607 to 612 MB |
+| Mixed, value and gradient | 0.513 to 0.560 s | 283.57 to 279.30 MB | 887 to 905 MB |
+
+The reverse-order mixed gradient repeat was 0.473 to 0.452 s, with peak RSS rising from 883 to 898 MB. Peak RSS includes JAX and compilation. Both field scales produced identical Stokes arrays before and after the change, with gradients agreeing to floating-point roundoff. At peak optical depth 6.34, independent SciPy transfer agreed for all four Stokes components within `1.60e-10` of their respective reference contrast peaks. All eight CN checks passed at each field scale, including a separate zero-field derivative case. [Resource and validation archive](results/extreme_cn_report.json)
+
+```sh
+python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zeeman.dat \
+  --cats-field-scale 0.1 --output-dir benchmarks/results/local/cn-all-weak --no-plot
+```
+
+Use `--cats-field-scale 1.0` and a separate output directory to validate the mixed field. For the resource comparison, compile the structured camera and the gradient of `1e16 * mean(I - 0.8*Q + 0.6*U - 0.4*V)` in fresh CPU processes at the baseline and optimized revisions, returning the full spectrum in both modes. The archive records the exact input hashes, compile times, warm samples and screened alternatives. A rematerialized component scan cut the mixed gradient temporary estimate from 283.57 to 149.19 MB in screening and increased its execution time from 0.461 to 0.798 s. [Resource and validation archive](results/extreme_cn_report.json)

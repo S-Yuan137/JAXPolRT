@@ -208,10 +208,11 @@ def _performance(predict, objective):
     return results, outputs[0], outputs[1]
 
 
-def benchmark(crop, gas, zeeman, output_dir, plot):
+def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
     catalog = load_anomalous_catalog(gas, zeeman, transition_ids=(14, 15))
     rest = np.array([line.frequency_hz for line in catalog.transitions])
     overlap, frequency_offsets, cats, cats_frequency_offsets = _physical_scenes(rest, crop)
+    cats = cats._replace(field_t=cats.field_t * cats_field_scale)
     frequencies = rest.mean() + frequency_offsets
     cats_frequencies = rest.mean() + cats_frequency_offsets
     predict, reference = _observations(catalog, overlap, frequencies, frequency_offsets)
@@ -306,6 +307,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot):
             "channel_count": cats_frequencies.size,
             "ray_stride": RAY_STRIDE,
             "density_scale_relative_to_original_fixture": CATS_DENSITY_SCALE,
+            "magnetic_field_scale_relative_to_original_fixture": cats_field_scale,
             "peak_scalar_tau": float(cats_tau.max()),
             "full_iquv_peak_normalized_error": cats_error.tolist(),
             "structured_vs_augmented_iquv_peak_normalized_error": structured_error.tolist(),
@@ -362,10 +364,15 @@ def main():
     parser.add_argument("--zeeman", type=Path, required=True, help="POLARIS CN Zeeman catalog")
     parser.add_argument("--crop", type=Path, default=CATS_CROP)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--cats-field-scale", type=float, default=1.0, help="multiply only the CATS magnetic field")
     parser.add_argument("--no-plot", action="store_true")
     args = parser.parse_args()
+    if not np.isfinite(args.cats_field_scale):
+        parser.error("--cats-field-scale must be finite")
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.crop, args.gas, args.zeeman, args.output_dir, not args.no_plot)
+    report = benchmark(
+        args.crop, args.gas, args.zeeman, args.output_dir, not args.no_plot, cats_field_scale=args.cats_field_scale,
+    )
     text = json.dumps(report, indent=2) + "\n"
     (args.output_dir / "anomalous_cn_report.json").write_text(text, encoding="utf-8")
     print(text, end="")

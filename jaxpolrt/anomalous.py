@@ -1,6 +1,6 @@
 """Stokes coefficients and finite-depth transfer for anomalous Zeeman lines."""
 
-from jax import Array
+from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -41,9 +41,18 @@ def _project_profile(z, field, shifts, weights, width):
     circular_series = -(first_plus * first + small_sq * third_plus * third / 6)
 
     regular_sq = jnp.where(small, 1, split_sq)
-    split = jnp.where(small, 0, jnp.sqrt(regular_sq))
-    offsets = z[..., None, None] - split[..., None, None] * relative_shift
-    pi, plus, minus = jnp.moveaxis(jnp.sum(weights * complex_voigt(offsets), axis=-1), -1, 0)
+
+    def resolved_profiles():
+        split = jnp.where(small, 0, jnp.sqrt(regular_sq))
+        offsets = z[..., None, None] - split[..., None, None] * relative_shift
+        return jnp.sum(weights * complex_voigt(offsets), axis=-1)
+
+    # The existing per-sample criterion still selects the weak-field
+    # expansion. Evaluate the shifted components only if a sample needs them.
+    profiles = lax.cond(
+        jnp.all(small), lambda: jnp.zeros((*average_series.shape, 3), dtype=z.dtype), resolved_profiles,
+    )
+    pi, plus, minus = jnp.moveaxis(profiles, -1, 0)
     average = (plus + minus) / 2
     transverse = jnp.where(small, transverse_series, (pi - average) / (2 * regular_sq))
     circular = jnp.where(small, circular_series, (plus - minus) / (2 * jnp.sqrt(regular_sq)))
