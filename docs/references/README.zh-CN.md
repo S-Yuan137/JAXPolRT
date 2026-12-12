@@ -44,9 +44,9 @@ w^{(n+1)}=-2(zw^{(n)}+nw^{(n-1)}),\quad
 w(z)\sim\frac{i}{\sqrt{\pi}z}\sum_{k\geq0}\frac{(1/2)_k}{z^{2k}}.
 $$
 
-远翼对逆幂级数逐项求导，避免递推中的相消。线心 40 个系数、远翼 24 项、$|z|=6.5$ 切换点和 $\mathrm{Im}(z)\leq10^{-6}$ 的近实轴高斯修正均为本项目的数值选择。对各自的多项式自变量，按幂次模 4 将多项式写成 $\sum_{r=0}^3 z^r P_r(z^4)$，每组用 Horner 法独立求值。重组保留所有系数，舍入顺序会变化。[Higham 2002，第 5 章](https://doi.org/10.1137/1.9780898718027.ch5) · [系数、导数和分支](../../jaxpolrt/voigt.py)
+远翼对逆幂级数逐项求导，避免递推中的相消。线心 40 个系数、远翼 24 项、$|z|=6.5$ 切换点和 $\mathrm{Im}(z)\leq10^{-6}$ 的近实轴高斯修正均为本项目的数值选择。对各自的多项式自变量，按幂次模 4 将多项式写成 $\sum_{r=0}^3 z^r P_r(z^4)$，各组用 Goertzel 递推。令 $v=z^4$，由 $v^2=2\operatorname{Re}(v)v-|v|^2$ 可知，在 $a v+b$ 上用实系数 $c$ 做一步 Horner 递推，等价于 $(a,b)\leftarrow(2\operatorname{Re}(v)a+b,c-|v|^2 a)$。各组内部由此只需实数运算。分组由本项目选定，保留原有系数，舍入顺序会变化。[Goertzel 1958，原始递推](https://doi.org/10.2307/2310304) · [Higham 2002，第 5 章](https://doi.org/10.1137/1.9780898718027.ch5) · [系数、导数和分支](../../jaxpolrt/voigt.py)
 
-弱场展开用到四阶导数，计算其切线需要五阶导数。压力测试用 SciPy `wofz` 在每个采样点周围的圆上求值，再用离散傅里叶系数独立计算 $w^{(k)}(z)=k!\,\widehat w_k/R^k$。本项目选择 $R=\max(1,|z|/3)$，比较 64 和 128 个节点的结果，同时核对切线和投影伴随。独立 CN 光谱对照由投影偶极构造系数，使用 SciPy DOP853 逐层积分 Stokes 微分方程。[Bornemann 2011](https://doi.org/10.1007/s10208-010-9075-z) · [Hairer、Nørsett 与 Wanner，常微分方程 I](https://doi.org/10.1007/978-3-540-78862-1) · [压力测试](../../benchmarks/scientific_stress.py) · [CN 参考解](../../benchmarks/anomalous_reference.py)
+弱场展开用到四阶导数，自定义 JVP 使用解析恒等式 $D w^{(k)}(z)[\delta z]=w^{(k+1)}(z)\delta z$，其中 $k=0,\ldots,4$。仅求导时计算五阶导数，可省去多项式递推的反向传播。该规则以整函数的导数为目标，精度受各阶导数的数值近似限制。压力测试用 SciPy `wofz` 在每个采样点周围的圆上求值，再用离散傅里叶系数独立计算 $w^{(k)}(z)=k!\,\widehat w_k/R^k$。本项目选择 $R=\max(1,|z|/3)$，比较 64 和 128 个节点的结果，同时核对切线和投影伴随。独立 CN 光谱对照由投影偶极构造系数，使用 SciPy DOP853 逐层积分 Stokes 微分方程。[Bornemann 2011](https://doi.org/10.1007/s10208-010-9075-z) · [Hairer、Nørsett 与 Wanner，常微分方程 I](https://doi.org/10.1007/978-3-540-78862-1) · [压力测试](../../benchmarks/scientific_stress.py) · [CN 参考解](../../benchmarks/anomalous_reference.py)
 
 ## 斜视射线与像素平均
 

@@ -45,6 +45,10 @@ $$
 
 The symmetric $\pi$ and mirrored $\sigma$ branches give $\Phi_0-A=O(s^2)$ and $\Phi_{+}-\Phi_{-}=O(s)$. The implementation cancels those powers analytically against the angular denominators and evaluates Cartesian field products. The fourth-order even terms, third-order odd terms, `split_sq < 1e-5` switch and whole-block shortcut are JAXPolRT numerical choices. [Published expansion through second order, Eqs. A.4–A.9](https://doi.org/10.1051/0004-6361/202345840) · [Weak and mixed field checks](../../benchmarks/extreme.md#weak-field-cn-camera)
 
+For a shared field mask over at least 64 cell/line pairs, the camera packs the two regimes into eight blocks using a prefix count. At most one block needs both expressions. The inverse permutation restores the original cell and line order before any depth integration. The rate of skipping unused work depends on batching, especially under `vmap`. The masks choose the existing piecewise formula, and AD follows the selected branch. The switch has no guarantee of exact differentiability at equality.
+
+For a longitudinal field, each of $I\pm V$ propagates independently with optical depth $\tau_I\pm\tau_V$. Linear polarization $Q+iU$ acquires the factor $\exp(-\tau_I+i\int \rho_V\,ds)$. The [isothermal regression](../../tests/test_pattern_transport.py) uses these modes to check all four components and each cell's longitudinal derivative with both signs of the field, including the zero-field limit and both sides of the switch. [Block measurements](../../benchmarks/extreme.md#grouped-cn-profiles)
+
 ## What the benchmarks check
 
 The CATS cuts, two-layer blends, optical depths and incident spectra are project fixtures. The spectroscopic checks and external executable audits have different reference inputs. [CATS provenance](../../examples/data/README.md) · [Pinned POLARIS data](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas) · [Reissl et al. 2016](https://doi.org/10.1051/0004-6361/201424930) · [Brauer et al. 2017](https://doi.org/10.1051/0004-6361/201629001)

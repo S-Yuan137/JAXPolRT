@@ -21,6 +21,8 @@ The slab driver compares against a continuous polarized transfer solution. The s
 
 [Extreme branch benchmarks and reproduction commands](extreme.md)
 
+See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for the latest comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
+
 ## External comparisons
 
 | Reference | What to run | What the comparison tests |

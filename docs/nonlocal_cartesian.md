@@ -75,6 +75,8 @@ $$
 
 The stable limits at zero optical depth are $\beta=1$ and $\gamma=1/2$. Emissivity and opacity enter independently, so a transparent segment can still emit. At the boundary the input is $[\exp(h\nu_0/k_B T_{\rm bg})-1]^{-1}$ with the physical zero-temperature limit.
 
+During upstream propagation, the solver evaluates $T=\exp(-\tau)$ explicitly, preserving small transmitted signals and $dT/d\tau=-T$ even if $1-T$ rounds to one. For $0\leq\tau<1/4$ it evaluates $\beta$ as $\sum_{k=0}^{p}(-\tau)^k/(k+1)!$ with $p=12$ in FP64 and $p=6$ in FP32. The first omitted term bounds the absolute truncation error by $1.8\times10^{-19}$ and $1.6\times10^{-9}$, respectively, before roundoff. At larger depths it reuses $T$ in $(1-T)/\tau$. The target chord still uses the separate joint evaluation of $\beta,\gamma$ for its mean occupation. [Formal solution](references/README.md) · [Implementation](../jaxpolrt/nonlocal_transport.py)
+
 The Gaussian and angular average of $n_{\rm mean}$ is $\bar n$. For a fixed $\bar n$ the downward and upward radiative rates are $A_{ul}(1+\bar n)$ and $A_{ul}r\,\bar n$. The net downward contribution to the rate equations is $A_{ul}(f_u-\Delta\bar n)$. The local segment contributes $\Delta\gamma Q=f_u(1-\beta)$ ray by ray. Substituting this identity gives the same radiative balance through
 
 $$
@@ -96,6 +98,8 @@ Use FP64 for quantitative convergence and derivative checks. Applications should
 ## Low-level Python API
 
 Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
+
+For multiple streamed batches with more than one target per batch, the oblique solver groups targets by distance to the upstream box boundary. Rays of similar lengths finish together. Empty tail steps can then be skipped for the entire batch. The solver restores the cell order before angular accumulation. The per-direction permutation uses $O(N)$ additional space for $N$ voxels. Segment order, chord lengths and quadrature are unchanged. The reverse pass recomputes local attenuation from the saved incident state. [Scaling and independent checks](../benchmarks/extreme.md#streamed-co-transport)
 
 With generated paths and a fixed host NumPy array of signed coordinate unit vectors, each direction propagates through every column once per spectral tile and evaluates the same full-cell average occupation at each layer. `ray_batch_size` bounds the number of columns in a block in this case. General quadratures and dynamic direction arrays use target-ray blocks. Choose the angular rule by convergence of the excitation and camera observables. Six signed axes are useful for transport checks, while a molecular cloud can require finer angular sampling.
 

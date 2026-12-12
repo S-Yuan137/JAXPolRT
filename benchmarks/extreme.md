@@ -2,6 +2,8 @@
 
 English · [简体中文](extreme.zh-CN.md)
 
+The sections follow the order of development. For the latest measurements relative to `1461e7a`, see [grouped CN profiles](#grouped-cn-profiles) and [streamed CO](#streamed-co-transport).
+
 The comparison baseline is `v0.1.1`, commit `48d12ce`. Keep the physical inputs, precision, angular and spectral rules, solvers' tolerances and derivative probes fixed. Measure geometry preparation, compilation, synchronized warm execution, host peak RSS and GPU allocator memory separately. Use isolated processes for peak RSS. Count physical Python source lines in `jaxpolrt/` to measure runtime code size.
 
 | CPU FP64 case | Result and scope |
@@ -139,3 +141,50 @@ python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zee
 ```
 
 Use separate output paths for field factors `0.1` (all weak) and `0` (zero field). With the dense fixture's density fixed at 100 times the base value, the three fields are 10, 1 and 0 times the base CATS field. Each case passed all nine checks at peak optical depth 6.34. The largest CATS directional derivative error was approximately 1.06e-9 relative, and the zero-field Stokes V spectrum was exactly zero in both integrations. The strict stress suite also checks the profile derivatives at 171 complex arguments against a circle integral. [Stress driver](scientific_stress.py) · [Validation record](results/extreme_voigt_report.json)
+
+## Grouped CN profiles
+
+The next two comparisons use commit `1461e7a` as the baseline. Each operation runs in a fresh process on one AMD EPYC 9V74 CPU core with JAX 0.12.1 and FP64. The tables show the final repeat under lighter load. The archives retain all runs, including the earlier measurements affected by a shared CPU quota. Times are synchronized warm medians. Compiler temporaries are estimates. Peak process RSS includes the compiler and runtime. Device memory and accelerator throughput remain unmeasured.
+
+The [camera](../jaxpolrt/anomalous.py) groups cell/line pairs by the existing weak-field switch. A homogeneous block evaluates just its selected formula. Reverse mode replays the block. The [Voigt recurrence and analytic tangent](../docs/references/README.md#line-profiles-and-their-derivatives) keep the same order and switching thresholds. This run uses the same dense 16-ray CATS scene as the earlier CN measurements. The field factors in the table refer to the original crop. The final row in each group uses an artificial field to force every sample onto the explicit component path.
+
+| CN workload, seven warm executions | Time (ms) | Compiler temporaries (MB) | Peak RSS (MB) |
+| --- | ---: | ---: | ---: |
+| Base field, forward | 127.0 → 73.8 | 30.13 → 17.45 | 409 → 443 |
+| 10× field, forward | 417.3 → 125.0 | 30.13 → 17.45 | 409 → 428 |
+| 1,000× field, forward | 385.7 → 254.0 | 30.13 → 17.45 | 411 → 428 |
+| Base field, value and gradient | 273.1 → 210.6 | 160.94 → 57.57 | 755 → 757 |
+| 10× field, value and gradient | 430.8 → 231.1 | 160.94 → 57.57 | 794 → 761 |
+| 1,000× field, value and gradient | 395.6 → 422.8 | 160.94 → 57.57 | 782 → 744 |
+
+All three forward timings improved in each of three rounds. Forward peak RSS increased. For the fully resolved gradient, the final repeat took 6.9% longer and the earlier two rounds favored the new version. Its speed benefit is inconclusive. [Timings, compiler memory, individual checks and input hashes](results/extreme_cn_blocks_report.json)
+
+Run the two CN commands above with `--cats-field-scale` set to `0.1`, `1` and `100`, using separate output paths. For the zero-field check also run `anomalous_cn.py` with scale `0`. Peak depths were 6.30–6.34. All nine checks passed in each case. The largest IQUV error relative to the corresponding contrast peak was below `1.65e-10`. The eight-control directional derivative differed from independent integration by at most `1.07e-9` through 10× and `1.99e-7` at 1,000×. Both zero-field V spectra vanished exactly. The [analytic eigenmode test](../tests/test_pattern_transport.py) checks the derivative of a separate Stokes objective with respect to each longitudinal field in 33 cells.
+
+## Streamed CO transport
+
+The [non-local solver](../docs/nonlocal_cartesian.md) batches targets with similar upstream distances, evaluates the transmission and its chord average together and recomputes local attenuation during the reverse sweep. All paths, line samples and convergence gates are retained. The benchmark extends the [small CO cloud](nonlocal_cartesian.py) to cubic index grids with the same physical extent. The field recipe samples both endpoints along each coordinate. Use the [pinned CO catalog from RADMC-3D](provenance.md). Both workloads use eight oblique directions, three levels and two transitions.
+
+| CO workload | Time (ms) | Compiler temporaries (MB) | Peak RSS (MB) |
+| --- | ---: | ---: | ---: |
+| 10³, 41 channels, forward, five repeats | 1379 → 787 | 1.062 → 1.098 | 493 → 529 |
+| 4³, 81 channels, value and gradient, three repeats | 733 → 383 | 0.983 → 0.470 | 957 → 1005 |
+
+Both revisions converged in 32 and 21 iterations respectively. In two rounds, forward speedups were 1.69–1.75× and gradient speedups 1.63–1.91×. Sorting added 3.4% to the estimated forward workspace. The smaller gradient workspace did not reduce peak process RSS. [Raw comparisons and Decimal attenuation audit](results/extreme_co_transport_report.json)
+
+```sh
+co=/path/to/molecule_co.inp
+out=benchmarks/results/local/extreme
+mkdir -p "$out"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 10 \
+  --channels 41 --ray-batch-size 32 --repeats 5 --report "$out/co10.json" --arrays "$out/co10.npz"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gradient \
+  --channels 81 --ray-batch-size 17 --repeats 3 --report "$out/co4.json" --arrays "$out/co4.npz"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --report "$out/oblique.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --cartesian-axes --report "$out/axis.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --report "$out/explicit.json"
+```
+
+For a paired comparison keep the benchmark scripts fixed and swap the imported `jaxpolrt` package in a separate process. The optional NPZ contains populations, occupations, spectra and any requested gradient. The scaling camera uses the computed populations. The last three commands independently solve the excitation with SciPy on a 2×2×3 cloud. Peak-relative spectrum, tangent and projected adjoint differences were below `4.82e-11`, `2.68e-9` and `1.63e-9`. The six-axis calculation checks the axial algorithm at that quadrature. Physical applications still need angular refinement.
+
+An early axial implementation returned mean transmission in place of mean occupation. The corrected implementation passes all three independent checks above. The [whole-box thermal regression](../tests/test_nonlocal_cartesian_workflow.py) also verifies Boltzmann populations, Planck occupation and both temperature derivatives in every cell using axial and oblique directions.

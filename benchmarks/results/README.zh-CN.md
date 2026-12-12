@@ -24,6 +24,7 @@
 | Extreme 分支与 v0.1.1 对照 | [几何、CO 与取向颗粒散射报告](extreme_initial_report.json) · [测量范围与复现方法](../extreme.zh-CN.md) · [体积散射与光谱分块](extreme_volume_report.json) · [散射求解器、星源和轴向 CO](extreme_throughput_report.json) |
 | Extreme 相机正向与反向传输 | [CATS 耦合与标量 CO 资源报告](extreme_camera_report.json) · [GPU 接手指南](../cuda_handoff.md) |
 | Extreme CN 弱场与混合场相机 | [CPU 资源与独立传输验证](extreme_cn_report.json) · [Voigt 内存与导数](extreme_voigt_report.json) · [复现方法](../extreme.zh-CN.md#弱场-cn-相机) |
+| 分组线型与三维 CO | [CN 资源和光谱](extreme_cn_blocks_report.json) · [三维 CO 传输与梯度](extreme_co_transport_report.json) · [测量与复现](../extreme.zh-CN.md#cn-线型分组) |
 | 历史观测算子验证 | [解析报告](analytic_observation_report.json) · [CATS 报告](observation_report.json) · [CATS 图](observation_diagnostics.png) |
 
 新运行写入 Git 忽略的 `benchmarks/results/local/` 或临时目录。归档结果时记录比较范围、数据来源、适用的外部版本、精度、离散设置、误差指标和判定。归档约定匹配结果时，继续保留原始对照和未通过的判据。CI 每次运行的临时报告通过工作流的 Artifacts 发布。 [数值回归工作流](../../.github/workflows/numerical-regression.yml)

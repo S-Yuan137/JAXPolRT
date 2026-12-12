@@ -2,6 +2,8 @@
 
 [English](extreme.md) · 简体中文
 
+本页按开发先后记录各次测量。相对 `1461e7a` 的最新结果见 [CN 线型分组](#cn-线型分组)和[三维 CO 流式传输](#三维-co-流式传输)。
+
 对照基线为 `v0.1.1`，提交 `48d12ce`。比较时固定物理输入、精度、角度与谱道规则、求解容差和导数扰动。分别计量几何准备、编译、同步预热后运行时间、主机峰值 RSS 和 GPU 分配器峰值。用独立进程测量峰值 RSS，以 `jaxpolrt/` 的 Python 源码物理行数衡量运行时代码量。
 
 | CPU FP64 算例 | 结果与范围 |
@@ -139,3 +141,50 @@ python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zee
 ```
 
 磁场倍率 `0.1`（全弱场）与 `0`（零场）应使用各自的输出路径。密度固定为基础值的 100 倍，三种磁场依次是 CATS 基础磁场的 10、1 和 0 倍。各组峰值光深约 6.34，均通过九项检查。CATS 方向导数最大相对误差约 1.06e-9，零场时两种积分得到的 Stokes V 光谱均严格为零。严格科学压力测试还在 171 个复自变量上用圆周积分独立检验线型导数。[压力测试](scientific_stress.py) · [验证记录](results/extreme_voigt_report.json)
+
+## CN 线型分组
+
+下面两组比较以 `1461e7a` 为基线。每项操作使用独立进程，固定在 AMD EPYC 9V74 的一个 CPU 核心上，采用 JAX 0.12.1 和 FP64。表中列出负载较低时的最后一轮复测。归档保留所有轮次，包括早先受共享 CPU 配额影响的计时。耗时取同步热运行中位数。临时缓冲由编译器估算。实测进程峰值 RSS 包含编译器与运行时。加速器吞吐量及显存占用待实测。
+
+[相机](../jaxpolrt/anomalous.py)按原弱场判据给体素与谱线组合分组。同一组内若样本都走同一条分支，就只计算该分支，反向传播时按块重算。[Voigt 递推与解析切线](../docs/references/README.zh-CN.md#线型及其导数)保留原近似阶数和分支阈值。沿用上文 16 条射线的高密度 CATS 算例。表中磁场倍率相对原始裁块。每组最后一行人为放大磁场，使全部样本进入显式分量分支。
+
+| CN 算例，七次热运行 | 耗时（ms） | 编译器临时缓冲（MB） | 峰值 RSS（MB） |
+| --- | ---: | ---: | ---: |
+| 基础磁场，正向 | 127.0 → 73.8 | 30.13 → 17.45 | 409 → 443 |
+| 10 倍磁场，正向 | 417.3 → 125.0 | 30.13 → 17.45 | 409 → 428 |
+| 1,000 倍磁场，正向 | 385.7 → 254.0 | 30.13 → 17.45 | 411 → 428 |
+| 基础磁场，求值加梯度 | 273.1 → 210.6 | 160.94 → 57.57 | 755 → 757 |
+| 10 倍磁场，求值加梯度 | 430.8 → 231.1 | 160.94 → 57.57 | 794 → 761 |
+| 1,000 倍磁场，求值加梯度 | 395.6 → 422.8 | 160.94 → 57.57 | 782 → 744 |
+
+三轮中三个磁场强度的正向耗时均缩短，正向进程峰值 RSS 上升。全显式分量的梯度在最后一轮慢了 6.9%，前两轮较快，尚不能断言这一情形有稳定的速度收益。[计时、编译器缓冲、逐项检查和输入哈希](results/extreme_cn_blocks_report.json)
+
+分别以 `--cats-field-scale 0.1`、`1` 和 `100` 运行上文两条 CN 命令，每次指定不同输出路径。另以倍率 `0` 运行 `anomalous_cn.py` 核对零场。各组峰值光深为 6.30–6.34，全部通过九项检查。按各自对比度峰值归一化，IQUV 的最大误差低于 `1.65e-10`。八个参数的联合方向导数与独立积分的相对差异，在 10 倍及以下磁场不超过 `1.07e-9`，在 1,000 倍时为 `1.99e-7`。两种方法的零场 V 光谱都严格为零。[解析本征模测试](../tests/test_pattern_transport.py)还对另一个 Stokes 目标函数逐一检查了 33 个体素的纵向磁场导数。
+
+## 三维 CO 流式传输
+
+[非局域求解器](../docs/nonlocal_cartesian.zh-CN.md)把到上游边界距离相近的目标放入同一批次，联合计算透射率及弦段平均透射率，反向扫描时重算局部衰减。保留全部路径、谱线采样和收敛条件。规模测试将[小型 CO 模型](nonlocal_cartesian.py)扩展到相同物理范围的等格数三维网格，物性公式在各坐标轴上包含两个端点。使用 [RADMC-3D 示例中固定版本的 CO 谱表](provenance.zh-CN.md)。两个算例均采用八个斜向、三个能级和两条跃迁。
+
+| CO 算例 | 耗时（ms） | 编译器临时缓冲（MB） | 峰值 RSS（MB） |
+| --- | ---: | ---: | ---: |
+| 10³，41 谱道，正向，五次复测 | 1379 → 787 | 1.062 → 1.098 | 493 → 529 |
+| 4³，81 谱道，求值加梯度，三次复测 | 733 → 383 | 0.983 → 0.470 | 957 → 1005 |
+
+新旧版本在两组算例中分别都迭代了 32 和 21 次。两轮中正向提速 1.69–1.75 倍，梯度提速 1.63–1.91 倍。排序使正向临时缓冲估算增加 3.4%。梯度的临时缓冲缩小，进程峰值 RSS 仍有所增加。[原始对照与 Decimal 高精度衰减审计](results/extreme_co_transport_report.json)
+
+```sh
+co=/path/to/molecule_co.inp
+out=benchmarks/results/local/extreme
+mkdir -p "$out"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 10 \
+  --channels 41 --ray-batch-size 32 --repeats 5 --report "$out/co10.json" --arrays "$out/co10.npz"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gradient \
+  --channels 81 --ray-batch-size 17 --repeats 3 --report "$out/co4.json" --arrays "$out/co4.npz"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --report "$out/oblique.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --cartesian-axes --report "$out/axis.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --report "$out/explicit.json"
+```
+
+成对比较时固定基准脚本，在独立进程中切换导入的 `jaxpolrt` 版本。可选 NPZ 保存布居、光子占据数、光谱及请求的梯度。规模测试的参考相机复用求解得到的布居。最后三条命令则在 2×2×3 云模型上用 SciPy 独立求解激发。光谱峰值归一化误差、切线误差和投影伴随误差分别低于 `4.82e-11`、`2.68e-9` 和 `1.63e-9`。六轴算例只在对应角度求积下核对轴向算法。科学应用仍需检验角度加密收敛。
+
+开发时曾在轴向扫描中误将平均透射率作为平均占据数返回。修正后通过上述三组独立核验。[全盒热平衡回归](../tests/test_nonlocal_cartesian_workflow.py)还用轴向和斜向两组射线，逐格核对 Boltzmann 布居、Planck 光子占据数及两者的温度导数。

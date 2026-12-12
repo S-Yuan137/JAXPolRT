@@ -21,6 +21,8 @@ python benchmarks/scientific_stress.py --strict \
 
 [Extreme 分支基准与复现命令](extreme.zh-CN.md)
 
+分模块查看 [CN 线型分组](extreme.zh-CN.md#cn-线型分组)和[三维 CO 流式传输](extreme.zh-CN.md#三维-co-流式传输)。后者含独立的激发核验，以及可直接生成布居、光谱和梯度 NPZ 的[规模测试脚本](nonlocal_cartesian_scaling.py)。
+
 ## 外部软件对照
 
 | 参考软件 | 运行方式 | 对照范围 |
