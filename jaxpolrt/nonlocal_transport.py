@@ -1,12 +1,45 @@
 """Discrete-ordinate molecular line transport along Cartesian cell chords."""
 
+from math import factorial
+
 from jax import checkpoint, lax, vmap
 import jax.numpy as jnp
 
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
-from .stokes import _mean_transmission
 from .streamed_cartesian import volume_ray_block_from_template, volume_ray_template
+
+
+def _attenuation(tau):
+    """Transmission and its cell mean for a passive chord, including the vacuum limit."""
+    # Keep exp(-tau) for the transmitted beam and its derivative even when
+    # the absorbed fraction rounds to one. Below 1/4 use the series of
+    # (1-exp(-tau))/tau. First omitted term < 1.8e-19 (FP64), 1.6e-9 (FP32).
+    transmission = jnp.exp(-tau)
+    small = tau < 0.25
+    x = jnp.where(small, -tau, 0)
+    order = 12 if tau.dtype == jnp.float64 else 6
+    mean = 1 / factorial(order + 1)
+    for power in range(order - 1, -1, -1):
+        mean = 1 / factorial(power + 1) + x * mean
+    return transmission, jnp.where(small, mean, (1 - transmission) / jnp.where(small, 1, tau))
+
+
+def _upstream_order(shape, template):
+    """Batch cells with similar ray lengths so empty tail steps can be skipped."""
+    # The first upstream face fixes the length. This key only orders targets.
+    # The actual chords still come from the same fixed-geometry DDA template.
+    def distance(axis):
+        direction = template.direction[axis]
+        speed = jnp.abs(direction)
+        i = jnp.arange(shape[axis])
+        widths = jnp.where(direction > 0, i, shape[axis] - 1 - i) + 0.5
+        length = widths * template.spacing[axis] / jnp.where(speed > 0, speed, 1)
+        return jnp.where(speed > 0, length, jnp.inf)
+
+    plane = jnp.minimum(distance(0)[:, None], distance(1)[None, :])
+    depth = jnp.minimum(plane[..., None], distance(2))
+    return jnp.argsort(depth.ravel()).astype(template.offsets.dtype)
 
 
 def cartesian_excitation_transport(
@@ -45,7 +78,6 @@ def cartesian_excitation_transport(
             jnp.pad(spectral_weights, (0, spectral_padding)).reshape(-1, n_channels),
         )
     targets = jnp.minimum(jnp.arange(n_cells + padding), n_cells - 1).reshape(-1, batch)
-    starts = jnp.arange(0, n_cells, batch)
     geometry = paths if paths is not None else vmap(
         lambda direction: volume_ray_template(grid_shape, cell_size_m, direction),
     )(directions)
@@ -100,6 +132,9 @@ def cartesian_excitation_transport(
         def integrate_angle(accumulated, angular_data):
             direction, weight, angle_geometry = angular_data
             projected, sigma = kinematics(direction)
+            order = None
+            if paths is None and not axis_rule and 1 < batch < n_cells:
+                order = _upstream_order(grid_shape, angle_geometry)
 
             if n_tiles > 1:
                 area = profile_area(projected, sigma)
@@ -108,7 +143,7 @@ def cartesian_excitation_transport(
                 def integrate_spectrum(spectrum, tile):
                     samples, weights = tile
                     profile = profile_for(projected, sigma, samples)
-                    mean = integrate_channel_block(profile, weights, normalizer, angle_geometry)
+                    mean = integrate_channel_block(profile, weights, normalizer, angle_geometry, order)
                     return spectrum + mean, None
 
                 means, _ = lax.scan(checkpoint(integrate_spectrum), jnp.zeros_like(accumulated), spectral_tiles)
@@ -116,11 +151,14 @@ def cartesian_excitation_transport(
                 profile = profile_for(projected, sigma, channels)
                 area = jnp.sum(profile * spectral_weights, axis=-1, keepdims=True)
                 means = integrate_channel_block(
-                    profile, spectral_weights, jnp.where(area > 0, area, 1), angle_geometry,
+                    profile, spectral_weights, jnp.where(area > 0, area, 1), angle_geometry, order,
                 )
+            if order is not None:
+                # Invert the permutation after the padded rows have been dropped.
+                means = jnp.zeros_like(means).at[order].set(means, unique_indices=True)
             return accumulated + weight * means, None
 
-        def integrate_channel_block(profile, quadrature, normalizer, angle_geometry):
+        def integrate_channel_block(profile, quadrature, normalizer, angle_geometry, order):
             if axis_rule:
                 return _integrate_axis(
                     grid_shape, angle_geometry, batch, profile, quadrature, normalizer,
@@ -147,7 +185,8 @@ def cartesian_excitation_transport(
                             path = jnp.where(active, distance, 0)[:, None] * profile[index]
                             tau = path * alpha[index, None]
                             emit = path * source[index, None]
-                            return jnp.exp(-tau) * incoming + _mean_transmission(tau) * emit
+                            transmission, mean_transmission = _attenuation(tau)
+                            return transmission * incoming + mean_transmission * emit
 
                         values = (incoming, index)
                         if paths is None:
@@ -156,7 +195,7 @@ def cartesian_excitation_transport(
                         return through(values), None
 
                     incoming, _ = lax.scan(
-                        propagate,
+                        checkpoint(propagate),
                         jnp.broadcast_to(incident, (batch, n_channels)),
                         (cell[:, 1:].T, length[:, 1:].T),
                         reverse=True,
@@ -174,12 +213,11 @@ def cartesian_excitation_transport(
                 return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
 
             if paths is None:
-                def integrate_block(block):
-                    start, target = block
-                    rays = volume_ray_block_from_template(grid_shape, angle_geometry, start, batch, width.dtype)
+                def integrate_block(target):
+                    rays = volume_ray_block_from_template(grid_shape, angle_geometry, target, batch, width.dtype)
                     return integrate_cells(rays, target)
 
-                blocks = starts, targets
+                blocks = targets if order is None else order[targets]
             else:
                 def integrate_block(block):
                     cell, length, target = block
@@ -240,7 +278,8 @@ def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, ext
                         ), axis=-1)
                     path = length * local_profile
                     tau = path * alpha[cells, None]
-                    outgoing = jnp.exp(-tau) * incoming + _mean_transmission(tau) * path * source[cells, None]
+                    transmission, mean_transmission = _attenuation(tau)
+                    outgoing = transmission * incoming + mean_transmission * path * source[cells, None]
                     return outgoing, mean
 
                 return lax.scan(

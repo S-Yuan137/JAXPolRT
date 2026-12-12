@@ -95,7 +95,11 @@ def _block_cells(shape, cell_size, start, batch_size, dtype):
         raise ValueError("cell_size must be a scalar or XYZ vector")
     spacing = jnp.broadcast_to(spacing, (3,))
 
-    rows = jnp.asarray(start, dtype=index_dtype) + jnp.arange(batch_size, dtype=index_dtype)
+    rows = jnp.asarray(start, dtype=index_dtype)
+    if rows.ndim == 0:
+        rows = rows + jnp.arange(batch_size, dtype=index_dtype)
+    elif rows.shape != (batch_size,):
+        raise ValueError("expected a scalar start or one target index per ray")
     active = (rows >= 0) & (rows < n_cells)
     padded_rows = jnp.where(active, rows, 0)
     origins = jnp.stack(jnp.unravel_index(padded_rows, shape), axis=-1)
@@ -200,7 +204,7 @@ def volume_ray_template(shape, cell_size, direction):
 
 
 def volume_ray_block_from_template(shape, template, start, batch_size, dtype):
-    """Translate the template to a block of cells and truncate at the open box faces."""
+    """Translate a template to cells specified by a scalar start or a vector of target indices."""
     shape, spacing, origins, active, dtype = _block_cells(shape, template.spacing, start, batch_size, dtype)
     cells = origins[:, None] + template.offsets[None]
     dims = jnp.asarray(shape, dtype=origins.dtype)
