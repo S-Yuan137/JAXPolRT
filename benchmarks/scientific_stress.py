@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from math import factorial
 from pathlib import Path
 import resource
 from tempfile import TemporaryDirectory
@@ -27,7 +28,7 @@ from jaxpolrt import (
 )
 from jaxpolrt.dispersive import _formal_solve_lte_dispersive
 from jaxpolrt.stokes import propagate_cell
-from jaxpolrt.voigt import complex_voigt
+from jaxpolrt.voigt import complex_voigt, complex_voigt_derivatives
 
 
 _NU = 1.667359e9
@@ -292,13 +293,64 @@ def _vacuum_nonlte_limit(directory):
     }
 
 
+def _voigt_points():
+    x = [0.0, 0.3, 1.0, 4.0, 6.4999, 6.5001, 9.0, 30.0, 300.0, 1e5]
+    y = [0.0, 1e-13, 0.9999e-6, 1.0001e-6, 1e-2, 0.7, 4.0, 100.0, 1e5]
+    return (np.array(x)[:, None] + 1j * np.array(y)).ravel()
+
+
+def _voigt_moment_stress():
+    """Check the weak-field profile derivatives independently of their recurrence."""
+    # Bornemann (2011), doi:10.1007/s10208-010-9075-z. The Faddeeva
+    # function is entire. Use SciPy on circles even across the real axis.
+    positive = _voigt_points()
+    points = np.concatenate((positive, -positive[positive.real > 0].conj()))
+    radius = np.maximum(1, np.abs(points) / 3)
+    phase = np.exp(2j * np.pi * np.arange(128) / 128)
+    samples = wofz(points[:, None] + radius[:, None] * phase)
+
+    def cauchy_derivatives(values):
+        coefficients = np.fft.fft(values, axis=-1, norm="forward")
+        return np.stack([factorial(k) * coefficients[:, k] / radius**k for k in range(6)])
+
+    reference = cauchy_derivatives(samples)
+    coarse = cauchy_derivatives(samples[:, ::2])
+    direction = np.full_like(points, 0.37 + 0.61j)
+    profiles = jax.jit(complex_voigt_derivatives)
+    values, tangent = jax.jvp(profiles, (points,), (direction,))
+    # JAX transposes the complex-linear map under Re(sum(cotangent * dz)).
+    # The highest derivative needed for the fourth-order moment is w^(5).
+    weights = tuple(np.full_like(points, 0.73 - 0.24j) for _ in range(5))
+    _, pullback = jax.vjp(profiles, points)
+    adjoint, = pullback(weights)
+    expected_adjoint = np.sum(reference[1:] * np.asarray(weights), axis=0)
+
+    def errors(actual, expected):
+        return np.max(np.abs(np.asarray(actual) - expected) / np.abs(expected), axis=-1)
+
+    refinement = float(np.max(errors(coarse, reference)))
+    value_error = errors(values, reference[:-1])
+    tangent_error = errors(tangent, reference[1:] * direction)
+    adjoint_error = float(errors(adjoint, expected_adjoint))
+    return {
+        "points": points.size,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": refinement,
+        "orders_zero_to_four_max_relative_error": value_error.tolist(),
+        "orders_zero_to_four_jvp_max_relative_error": tangent_error.tolist(),
+        "projected_vjp_max_relative_error": adjoint_error,
+        "pass": bool(
+            refinement < 5e-10 and value_error.max() < 5e-9
+            and tangent_error.max() < _STOKES_JVP_RTOL and adjoint_error < _STOKES_JVP_RTOL
+        ),
+    }
+
+
 def _voigt_stress():
     # Probe the core/wing and weak-damping branches as well as the remote
     # damping wings. Use a Cauchy integral for the remote derivative to
     # avoid the cancellation in w'(z) = -2 z w(z) + 2 i/sqrt(pi).
-    x = [0.0, 0.3, 1.0, 4.0, 6.4999, 6.5001, 9.0, 30.0, 300.0, 1e5]
-    y = [0.0, 1e-13, 0.9999e-6, 1.0001e-6, 1e-2, 0.7, 4.0, 100.0, 1e5]
-    points = (np.array(x)[:, None] + 1j * np.array(y)).ravel()
+    points = _voigt_points()
     reference = wofz(points)
     derivative = 2j / np.sqrt(np.pi) - 2 * points * reference
     far = np.abs(points) > 12
@@ -539,6 +591,7 @@ def main():
             "jax": jax.__version__, "backend": jax.default_backend(), "dtype": "float64",
             "visible_gpu_devices": accelerator, "normal_zeeman": _normal_cases(),
             "normal_zeeman_direct_contrast": _normal_direct_contrast_cases(), "voigt_dispersion": _voigt_stress(),
+            "voigt_weak_field_moments": _voigt_moment_stress(),
             "dust_orientation_limit": _dust_orientation_limit(), "nonlte_vacuum_limit": _vacuum_nonlte_limit(Path(directory)),
             "scattering": _scattering_stress(), "general_stokes_tau": _general_tau_stress(), "timings": _timings(),
         }

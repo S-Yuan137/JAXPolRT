@@ -12,6 +12,12 @@ from .zeeman import _line_frequency_input
 
 
 def _project_profile(z, field, shifts, weights, width):
+    """Project complex branch profiles onto the camera Stokes basis.
+
+    See Lankhaar & Teague (2023), Appendix A, doi:10.1051/0004-6361/202345840.
+    Our q = m_upper - m_lower, higher moments and numerical switch are
+    specified in docs/references/zeeman.md.
+    """
     # Scale the magnetic vector so its norm bounds all dimensionless shifts.
     scale = jnp.max(jnp.abs(shifts), axis=(-2, -1))
     relative_shift = shifts / jnp.where(scale > 0, scale, 1)[:, None, None]

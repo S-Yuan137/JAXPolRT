@@ -97,7 +97,7 @@ The existing BiCGSTAB option also halved the estimated temporary buffer for a st
 
 Anomalous Zeeman transfer uses the existing weak-field expansion when the squared ratio of magnetic splitting to Doppler width is below `1e-5`. When every cell and line in a transfer block meets that criterion, a JAX conditional skips the explicitly shifted Voigt components. Mixed blocks use the existing per-sample selection. The shortcut applies when JAX preserves the scalar conditional. Vectorizing over independent predicates with `jax.vmap` can evaluate both branches.
 
-The CPU FP64 measurements use 16 CATS rays, 16 cells per ray and 258 channels across two overlapping CN transitions. Scaling the CATS magnetic field by 0.1 makes the block entirely weak. With the original magnetic field, 80.1% of cell–line pairs meet the criterion. The density, velocity and frequency grid are held fixed across the two cases.
+The CPU FP64 measurements use 16 CATS rays, 16 cells per ray and 258 channels across two overlapping CN transitions. The dense CN fixture multiplies the base CATS density by 100 and magnetic field by 10 to preserve the Alfvén speed. An additional `--cats-field-scale 0.1` restores the base field and makes the block entirely weak. With the dense scene’s default field, 80.1% of cell–line pairs meet the criterion. The density, velocity and frequency grid are held fixed across the two cases.
 
 | CPU workload | Median warm execution | Compiler temporaries | Process peak RSS |
 | --- | --- | --- | --- |
@@ -114,3 +114,28 @@ python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zee
 ```
 
 Use `--cats-field-scale 1.0` and a separate output directory to validate the mixed field. For the resource comparison, compile the structured camera and the gradient of `1e16 * mean(I - 0.8*Q + 0.6*U - 0.4*V)` in fresh CPU processes at the baseline and optimized revisions, returning the full spectrum in both modes. The archive records the exact input hashes, compile times, warm samples and screened alternatives. A rematerialized component scan cut the mixed gradient temporary estimate from 283.57 to 149.19 MB in screening and increased its execution time from 0.461 to 0.798 s. [Resource and validation archive](results/extreme_cn_report.json)
+
+## Voigt memory and derivative audit
+
+Compared with `ba79138`, the core and wing polynomials now use four shorter Horner chains. The approximation orders and switching criteria are the same. For this workload we chose the lower temporary storage and faster mixed-field gradient despite the slower forward-only calls. [Polynomial and derivative formulas](../docs/references/README.md#line-profiles-and-their-derivatives) · [CN physics and catalog](../docs/references/zeeman.md)
+
+The table gives two runs in opposite revision order, each with seven synchronized warm calls in a fresh process. Each pair shows the baseline followed by the optimized result. Process peak RSS includes the Python runtime and compilation. The compiler's temporary buffer estimates fell from 220.36 to 30.13 MB for forward calls and from 279.30 to 160.94 MB for value and gradient. All measurements use CPU FP64 and JAX 0.12.1. [Raw samples, compilation times and validation](results/extreme_voigt_report.json)
+
+| CN workload | First run (ms) | Reverse-order repeat (ms) | Peak RSS, first / repeat (MB) |
+| --- | ---: | ---: | --- |
+| All weak, forward | 108.1 → 127.5 | 95.8 → 136.5 | 441 → 408 / 444 → 408 |
+| All weak, value and gradient | 210.5 → 212.5 | 198.3 → 211.5 | 768 → 776 / 769 → 763 |
+| Mixed, forward | 342.5 → 362.2 | 339.9 → 378.6 | 616 → 410 / 615 → 410 |
+| Mixed, value and gradient | 448.1 → 358.9 | 455.5 → 345.3 | 909 → 793 / 913 → 793 |
+
+Use the same driver with each revision's `jaxpolrt` package. The resource objective returns the full spectrum and a signed linear combination of Stokes components. The independent check uses a frequency-weighted quadratic and compares its directional derivative against two perturbed SciPy integrations. Both use the same eight physical parameters.
+
+```sh
+python benchmarks/solver_resources.py --fixture cn-cats --operation both --repeats 7 \
+  --cn-gas /path/to/cn.dat --cn-zeeman /path/to/cn_zeeman.dat \
+  --cats-field-scale 1 --report benchmarks/results/local/cn-mixed-resources.json
+python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zeeman.dat \
+  --cats-field-scale 1 --no-plot --output-dir benchmarks/results/local/cn-mixed
+```
+
+Use separate output paths for field factors `0.1` (all weak) and `0` (zero field). With the dense fixture's density fixed at 100 times the base value, the three fields are 10, 1 and 0 times the base CATS field. Each case passed all nine checks at peak optical depth 6.34. The largest CATS directional derivative error was approximately 1.06e-9 relative, and the zero-field Stokes V spectrum was exactly zero in both integrations. The strict stress suite also checks the profile derivatives at 171 complex arguments against a circle integral. [Stress driver](scientific_stress.py) · [Validation record](results/extreme_voigt_report.json)

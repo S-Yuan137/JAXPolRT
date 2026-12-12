@@ -26,6 +26,10 @@ def rayleigh_scattering_emissivity(
     solid-angle quadrature weights in sr, so SI specific intensity gives
     emissivity in W m^-3 Hz^-1 sr^-1. The incident field is prescribed and
     unpolarized. Use the result as an additive source in the transfer equation.
+
+    For the dipole projection see Bohren & Huffman, ch. 5 (DOI
+    10.1002/9783527618156.ch5). The inclined-ring check uses Yang & Wang
+    (2026), Eq. (13), with the sign of Q set by the sky basis above.
     """
     direction, intensity, weights, coefficient = (
         jnp.asarray(value)

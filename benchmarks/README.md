@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md).
+Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md). [Input data, reference solvers and published test cases](provenance.md)
 
 ## Run from a checkout
 
@@ -33,4 +33,4 @@ See the [pinned reference revisions](scientific_review.md#reproducibility-and-re
 
 ## Continuous integration
 
-The numerical regression workflow runs the CPU test suite and selected independent numerical checks on pushes and pull requests. Download the independent-check reports as `cpu-benchmark-reports`. To run the full `--strict` stress job on GitHub, manually dispatch **Numerical regression** with `strict_stress` enabled. Download its separate `scientific-stress-report` from **Artifacts**. [Workflow](../.github/workflows/numerical-regression.yml)
+Pull requests targeting `main` run CPU regression and the full `--strict` scientific stress suite. Pushes to `main` run CPU regression. Manual runs of **Numerical regression** select CPU regression by default or stress alone with `strict_stress` enabled. Download the respective `cpu-benchmark-reports` and `scientific-stress-report` artifacts. [Workflow](../.github/workflows/numerical-regression.yml)

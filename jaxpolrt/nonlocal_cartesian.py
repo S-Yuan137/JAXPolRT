@@ -57,6 +57,10 @@ def solve_nonlocal_cartesian(
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
 
+    For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
+    A&A 245, 171. The central-chord integration used here and the independent
+    CO checks are described in docs/references/excitation.md.
+
     ``molecule_density_m3`` defines the grid shape. ``collision_down_s``
     broadcasts to the grid followed by (from_level, to_level). Its entries
     are downward rates in s^-1. Upward rates follow kinetic detailed balance

@@ -1,4 +1,9 @@
-"""LTE line strengths and Doppler profiles from molecular spectroscopy."""
+"""LTE line strengths, prescribed populations and Gaussian line transfer.
+
+Line coefficients and widths follow van der Tak et al. (2007), Eqs. 7–11,
+doi:10.1051/0004-6361:20066820. See docs/references/excitation.md for
+the conversion to frequency-integrated coefficients and one-sigma widths.
+"""
 
 from operator import index
 

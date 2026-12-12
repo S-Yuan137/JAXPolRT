@@ -122,6 +122,9 @@ def mueller_phase_matrix(
     must be covariant under arbitrary rotations of the plane. The returned
     dimensionless phase matrix maps incoming IQUV to outgoing IQUV before
     angular quadrature and the scattering coefficient are applied.
+
+    See Hovenier, van der Mee & Domke (2004), ch. 2 (DOI
+    10.1007/978-1-4020-2856-4_2), and the basis convention above.
     """
     return _sample_phase(
         incoming_direction, outgoing_direction, scattering_cosine, mueller_matrix,

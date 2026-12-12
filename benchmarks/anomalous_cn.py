@@ -27,6 +27,9 @@ from jaxpolrt.stokes import _formal_solve_rays
 
 CN_ABUNDANCE = 1e-8
 CATS_DENSITY_SCALE = 100.0
+# The dense CN scene preserves the base crop's Alfvén speed before
+# applying any additional --cats-field-scale perturbation.
+CATS_FIELD_SCALE = np.sqrt(CATS_DENSITY_SCALE)
 RAY_STRIDE = 4
 POLARIZED_FRACTION = 0.08
 CONTINUUM_T_K = 12.0
@@ -133,7 +136,7 @@ def _observations(catalog, scene, frequency, frequency_offset):
     return predict, reference
 
 
-def _physical_scenes(rest, crop):
+def _physical_scenes(rest, crop, *, cats_field_scale=1.0):
     rest_offset = rest - rest.mean()
     # A receding warm rear layer in transition 15 overlaps an approaching
     # cool foreground in transition 14. The extra 55 m/s offsets their peaks.
@@ -154,7 +157,7 @@ def _physical_scenes(rest, crop):
     depth = (np.arange(density.shape[-1]) + 0.5) / density.shape[-1]
     cats = Scene(
         density / (2.8 * HYDROGEN_MASS), np.broadcast_to(18 - 7 * depth, density.shape),
-        velocity[indices][..., 2], magnetic[indices] * np.sqrt(CATS_DENSITY_SCALE), 85.0, CELL_LENGTH,
+        velocity[indices][..., 2], magnetic[indices] * CATS_FIELD_SCALE * cats_field_scale, 85.0, CELL_LENGTH,
     )
     cats_offset = (rest_offset[:, None] + windows).ravel()
     return overlap, blended_offset, cats, cats_offset
@@ -208,11 +211,29 @@ def _performance(predict, objective):
     return results, outputs[0], outputs[1]
 
 
-def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
+def _cn_scenes(crop, gas, zeeman, cats_field_scale):
     catalog = load_anomalous_catalog(gas, zeeman, transition_ids=(14, 15))
     rest = np.array([line.frequency_hz for line in catalog.transitions])
-    overlap, frequency_offsets, cats, cats_frequency_offsets = _physical_scenes(rest, crop)
-    cats = cats._replace(field_t=cats.field_t * cats_field_scale)
+    overlap, offsets, cats, cats_offsets = _physical_scenes(rest, crop, cats_field_scale=cats_field_scale)
+    return catalog, rest, overlap, offsets, cats, cats_offsets
+
+
+def _cats_inputs(crop, cats, channel_count, cats_field_scale):
+    return {
+        "crop_sha256": hashlib.sha256(Path(crop).read_bytes()).hexdigest(),
+        "ray_grid_shape": list(cats.hydrogen_m3.shape),
+        "channel_count": channel_count,
+        "ray_stride": RAY_STRIDE,
+        "density_scale_relative_to_original_fixture": CATS_DENSITY_SCALE,
+        "magnetic_field_scale_relative_to_dense_scene": cats_field_scale,
+        "magnetic_field_scale_relative_to_original_fixture": CATS_FIELD_SCALE * cats_field_scale,
+    }
+
+
+def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
+    catalog, rest, overlap, frequency_offsets, cats, cats_frequency_offsets = _cn_scenes(
+        crop, gas, zeeman, cats_field_scale,
+    )
     frequencies = rest.mean() + frequency_offsets
     cats_frequencies = rest.mean() + cats_frequency_offsets
     predict, reference = _observations(catalog, overlap, frequencies, frequency_offsets)
@@ -252,11 +273,15 @@ def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
     derivative = np.asarray(jax.jit(jax.grad(lambda p: objective(predict(p))))(ZERO))
     direction = np.array([0.14, -0.11, 0.23, 0.19, -0.17, 0.08, 0.21, -0.16])
     step = 2e-4
-    finite_difference = (
-        objective(reference(step * direction)[0]) - objective(reference(-step * direction)[0])
-    ) / (2 * step)
-    ad = derivative @ direction
-    ad_error = abs(ad - finite_difference) / abs(finite_difference)
+
+    def directional_check(gradient, independent_spectrum):
+        forward = objective(independent_spectrum(step * direction)[0])
+        backward = objective(independent_spectrum(-step * direction)[0])
+        finite_difference = (forward - backward) / (2 * step)
+        ad = gradient @ direction
+        return float(ad), float(finite_difference), float(abs(ad - finite_difference) / abs(finite_difference))
+
+    ad, finite_difference, ad_error = directional_check(derivative, reference)
 
     magnetic_predict, magnetic_reference = _observations(
         catalog, overlap._replace(field_t=np.zeros_like(overlap.field_t)), frequencies, frequency_offsets,
@@ -273,6 +298,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
 
     runtime, (cats_actual, cats_gradient), (cats_dense, cats_dense_gradient) = _performance(cats_predict, objective)
     cats_expected, cats_tau = cats_reference(ZERO)
+    cats_ad, cats_difference, cats_ad_error = directional_check(cats_gradient, cats_reference)
     cats_error = _error(cats_actual, cats_expected, cats_expected - cats_incident)
     structured_error = _error(cats_actual, cats_dense, cats_dense - cats_incident)
     structured_derivative_error = np.linalg.norm(cats_gradient - cats_dense_gradient) / np.linalg.norm(cats_dense_gradient)
@@ -282,6 +308,12 @@ def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
         "polaris_catalog_revision": POLARIS_REVISION,
         "gas_catalog_sha256": hashlib.sha256(gas.read_bytes()).hexdigest(),
         "zeeman_catalog_sha256": hashlib.sha256(zeeman.read_bytes()).hexdigest(),
+        "reference_method": "SciPy wofz, projected dipole coherencies and layer-by-layer DOP853 integration",
+        "references": {
+            "cn_centroid_separations": "https://doi.org/10.1051/0004-6361/201935459",
+            "cn_anomalous_moments": "https://doi.org/10.1051/0004-6361/202345840",
+            "voigt_rational_approximation": "https://doi.org/10.1137/0731077",
+        },
         "rest_frequencies_hz": rest.tolist(),
         "natural_hwhm_hz": [line.radiative_hwhm_hz for line in catalog.transitions],
         "sigma_centroid_separation_hz_per_microgauss": centroid_separation,
@@ -303,20 +335,21 @@ def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
             "sum_independent_lines_peak_normalized_error_in_overlap": blend_error.tolist(),
         },
         "cats": {
-            "ray_grid_shape": list(cats.hydrogen_m3.shape),
-            "channel_count": cats_frequencies.size,
-            "ray_stride": RAY_STRIDE,
-            "density_scale_relative_to_original_fixture": CATS_DENSITY_SCALE,
-            "magnetic_field_scale_relative_to_original_fixture": cats_field_scale,
+            **_cats_inputs(crop, cats, cats_frequencies.size, cats_field_scale),
             "peak_scalar_tau": float(cats_tau.max()),
             "full_iquv_peak_normalized_error": cats_error.tolist(),
             "structured_vs_augmented_iquv_peak_normalized_error": structured_error.tolist(),
             "structured_vs_augmented_gradient_relative_l2_error": float(structured_derivative_error),
+            "directional_ad": cats_ad,
+            "directional_independent_fd": cats_difference,
+            "directional_relative_error": cats_ad_error,
         },
         "gradient": {
             "parameters": ["log_cn_abundance", "log_temperature", "log_field_strength", "field_azimuth_rad",
                            "log_micro_sigma", "bulk_velocity_in_100_m_s", "continuum_angle_rad", "field_offset_scale"],
             "values": derivative.tolist(),
+            "direction": direction.tolist(),
+            "step": step,
             "directional_ad": float(ad),
             "directional_independent_fd": float(finite_difference),
             "directional_relative_error": float(ad_error),
@@ -334,6 +367,7 @@ def benchmark(crop, gas, zeeman, output_dir, plot, *, cats_field_scale=1.0):
             "both_overlap_variants_match_independent_iquv": bool(max(overlap_error.max(), no_dispersion_error.max()) < 2e-7),
             "cats_ray_grid_matches_independent_iquv": bool(cats_error.max() < 2e-7),
             "full_directional_ad_matches_independent_reference": bool(ad_error < 3e-6),
+            "cats_directional_ad_matches_independent_reference": bool(cats_ad_error < 3e-6),
             "weak_field_derivative_is_finite_and_correct_at_zero": bool(
                 np.all(np.isfinite(zero_tangent)) and zero_error.max() < 1e-5),
             "structured_transfer_preserves_spectra_and_gradient": bool(
@@ -364,7 +398,10 @@ def main():
     parser.add_argument("--zeeman", type=Path, required=True, help="POLARIS CN Zeeman catalog")
     parser.add_argument("--crop", type=Path, default=CATS_CROP)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--cats-field-scale", type=float, default=1.0, help="multiply only the CATS magnetic field")
+    parser.add_argument(
+        "--cats-field-scale", type=float, default=1.0,
+        help="field multiplier on the dense CN scene (default 1 gives 10 times the base CATS field)",
+    )
     parser.add_argument("--no-plot", action="store_true")
     args = parser.parse_args()
     if not np.isfinite(args.cats_field_scale):

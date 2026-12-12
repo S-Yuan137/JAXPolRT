@@ -78,9 +78,23 @@ def _complex_argument(value):
     return value.astype(jnp.promote_types(value.dtype, jnp.complex64))
 
 
+def _profile_polynomial(coefficients, z):
+    """Evaluate the 40-term core or 24-term wing polynomial in four groups.
+
+    See Higham (2002), doi:10.1137/1.9780898718027.ch5, for Horner's
+    method. The grouping and unrolling are local implementation choices.
+    """
+    # In descending order, each fourth coefficient forms one Horner
+    # polynomial in z**4. The four shorter recurrences are independent
+    # and can fuse with the profile without a full-array loop carry.
+    z4 = z**4
+    groups = [jnp.polyval(coefficients[i::4], z4, unroll=coefficients.size // 4) for i in range(4)]
+    return ((groups[0] * z + groups[1]) * z + groups[2]) * z + groups[3]
+
+
 def _wing_series(inverse, derivative_order):
     coefficient = jnp.asarray(_WING_COEFFICIENTS[derivative_order], dtype=inverse.real.dtype)
-    polynomial = jnp.polyval(coefficient, inverse**2)
+    polynomial = _profile_polynomial(coefficient, inverse**2)
     return (1j / _SQRT_PI) * (-1)**derivative_order * inverse**(derivative_order + 1) * polynomial
 
 
@@ -101,7 +115,7 @@ def complex_voigt(z: ArrayLike) -> Array:
     iw = 1j * center
     denominator = _WEIDEMAN_LENGTH - iw
     argument = (_WEIDEMAN_LENGTH + iw) / denominator
-    numerator = jnp.polyval(jnp.asarray(_WEIDEMAN_COEFFICIENTS, dtype=z.real.dtype), argument)
+    numerator = _profile_polynomial(jnp.asarray(_WEIDEMAN_COEFFICIENTS, dtype=z.real.dtype), argument)
     core = (1 / _SQRT_PI + 2 * numerator / denominator) / denominator
     tail = _wing_series(inverse, 0)
 

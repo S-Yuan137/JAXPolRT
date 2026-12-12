@@ -2,7 +2,7 @@
 
 [English](forward.md) · 简体中文
 
-从源码安装 JAXPolRT 需要 Python 3.12 或更新版本。安装后的 `jaxpolrt forward` 命令与 Python API 使用同一套经过验证的 TOML 配置。可以在规则笛卡尔网格上计算有限光深的热尘埃辐射、标量分子谱线、普通 Zeeman 三重线及相互重叠的 Zeeman 分量。
+从源码安装 JAXPolRT 需要 Python 3.12 或更新版本。安装后的 `jaxpolrt forward` 命令与 Python API 使用同一套经过验证的 TOML 配置。可以在规则笛卡尔网格上计算有限光深的热尘埃辐射、标量分子谱线、普通 Zeeman 三重线及相互重叠的 Zeeman 分量。 [科学文献](references/README.zh-CN.md)
 
 原生输出是辐射离开模型边界时的 Stokes 量。理想相机负责选定视线方向和在像平面采样。物理照明和背景辐射进入传输方程。科学验证使用原生 Stokes 和直接求得的背景对比度。可选的波束和接收机产物属于后处理。
 

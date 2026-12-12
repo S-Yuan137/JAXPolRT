@@ -171,6 +171,10 @@ def scattering_coherency(material: AlignedMaterial, mean_coherency: ArrayLike) -
     any outgoing sky basis to obtain a per-steradian Stokes emissivity.
     The 3/2 factor makes the continuum integral of this source equal the
     angular integral of the scattering part of extinction.
+
+    For incoherent Jones mixtures see Kim, Mandel & Wolf (1987), DOI
+    10.1364/JOSAA.4.000433. The mass and angular normalization used here
+    is derived in docs/references/scattering.md.
     """
     mean = jnp.asarray(mean_coherency)
     jones = material.jones

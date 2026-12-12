@@ -2,7 +2,7 @@
 
 [English](transport.md) · 简体中文
 
-以下函数均可从 `jaxpolrt` 导入，接收固定射线几何下的连续模型数组。完整场景的模型、数组格式与配置参数见正向指南。[正向计算工作流](forward.zh-CN.md)
+以下函数均可从 `jaxpolrt` 导入，接收固定射线几何下的连续模型数组。完整场景的模型、数组格式与配置参数见正向指南。[正向计算工作流](forward.zh-CN.md) · [公式与文献](references/README.zh-CN.md)
 
 ## 单位与数值设计
 

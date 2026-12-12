@@ -2,7 +2,7 @@
 
 English · [简体中文](numerical_design.zh-CN.md)
 
-JAXPolRT uses SI at its interfaces and FP64 by default. The numerical formulation is part of the physical model implementation. Preserve a small observable or parameter perturbation before rounding can erase it, and estimate the effect of rounding separately from the choice of physical model.
+JAXPolRT uses SI at its interfaces and FP64 by default. The numerical formulation is part of the physical model implementation. Preserve a small observable or parameter perturbation before rounding can erase it, and estimate the effect of rounding separately from the choice of physical model. [Numerical methods and references](references/README.md)
 
 - Form small differences in their native coordinates. For radio line profiles, use Doppler offsets or velocity differences before adding the carrier. Use dimensionless quantities such as optical depth, detuning divided by line width and the Planck variable $h\nu/kT$ where they govern the equations. Carry the absolute carrier for radiometry and metadata. Convert file units before the solver and select the working dtype before sensitive arithmetic. [Frequency offsets and precision](forward.md#unit-conversion-and-precision) · [CoreFinder precision comparison](../benchmarks/results/corefinder-validation.md)
 - Use stable expressions in the weak-signal and optically thick limits. Existing transport uses `expm1` for thin-cell absorptance, analytic limits at coincident polarized modes, and weak-field profile moments for Zeeman polarization. Check the differentiated expression as well as its value near singular limits, exactly zero fields and saturated cells. Rescale residuals or observables when products of small SI intensities would underflow.

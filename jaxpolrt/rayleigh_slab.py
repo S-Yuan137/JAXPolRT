@@ -20,7 +20,12 @@ class RayleighSlabResult(NamedTuple):
 
 
 def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres"):
-    """Check the actual linear equations in primal, JVP and VJP solves."""
+    """Check the actual linear equations in primal, JVP and VJP solves.
+
+    GMRES follows Saad & Schultz (1986), doi:10.1137/0907058, and BiCGSTAB
+    follows van der Vorst (1992), doi:10.1137/0913035. The residual checks
+    and work budget are specific to this solver.
+    """
     krylov_restart = index(krylov_restart)
     if krylov_restart < 1:
         raise ValueError("krylov_restart must be positive")

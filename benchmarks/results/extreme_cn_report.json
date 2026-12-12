@@ -46,7 +46,8 @@
   },
   "cases": {
     "all_weak": {
-      "field_scale_relative_to_original_fixture": 0.1,
+      "field_scale_relative_to_dense_scene": 0.1,
+      "field_scale_relative_to_original_fixture": 1.0,
       "weak_cell_line_fraction": 1.0,
       "forward": {
         "baseline": {
@@ -127,7 +128,7 @@
         "gradient_max_absolute_difference": 0.0
       },
       "independent_validation": {
-        "reference": "SciPy wofz with resolved components and ordered cell matrix exponentials",
+        "reference": "SciPy wofz with resolved components, projected dipole coherencies and ordered DOP853 integration",
         "peak_cats_scalar_tau": 6.341837970926631,
         "cats_iquv_max_error_over_each_reference_contrast_peak": [
           7.287590344178777e-11,
@@ -155,7 +156,8 @@
       }
     },
     "mixed": {
-      "field_scale_relative_to_original_fixture": 1.0,
+      "field_scale_relative_to_dense_scene": 1.0,
+      "field_scale_relative_to_original_fixture": 10.0,
       "weak_cell_line_fraction": 0.80078125,
       "forward": {
         "baseline": {
@@ -236,7 +238,7 @@
         "gradient_max_absolute_difference": 8.271806125530277e-25
       },
       "independent_validation": {
-        "reference": "SciPy wofz with resolved components and ordered cell matrix exponentials",
+        "reference": "SciPy wofz with resolved components, projected dipole coherencies and ordered DOP853 integration",
         "peak_cats_scalar_tau": 6.3418335693537955,
         "cats_iquv_max_error_over_each_reference_contrast_peak": [
           7.287399182454467e-11,

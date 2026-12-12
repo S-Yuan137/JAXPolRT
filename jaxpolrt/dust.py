@@ -130,6 +130,10 @@ def thermal_dust_emissivity(
     gives unpolarized emission, with a zero field gradient by convention.
     The nonzero-field orientation formula has no unique limit there.
 
+    The Q and U angular factors follow Planck intermediate results XX,
+    Appendix B, Eqs. (B.9) and (B.10), in this camera basis. Here kappa_i
+    is prescribed independently of the field inclination.
+
     All inputs broadcast over the sample dimensions, excluding the magnetic
     field's component axis. The returned final dimension has size four.
     """

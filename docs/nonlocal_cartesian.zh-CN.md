@@ -2,7 +2,7 @@
 
 [English](nonlocal_cartesian.md) · 简体中文
 
-M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md)
+M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md) · [速率方程与碰撞数据](references/excitation.zh-CN.md)
 
 ## 模型假设
 

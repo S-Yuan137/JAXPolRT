@@ -2,7 +2,7 @@
 
 English · [简体中文](nonlocal_cartesian.zh-CN.md)
 
-M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md)
+M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md) · [Rate equations and collision data](references/excitation.md)
 
 ## Model assumptions
 

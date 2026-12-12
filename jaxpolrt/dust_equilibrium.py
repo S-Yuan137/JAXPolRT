@@ -74,6 +74,9 @@ def solve_dust_equilibrium(
     implicit energy Jacobian with a matrix-free linear solve. Tangent and
     adjoint solves independently check the residual in the original
     linear equation and return NaN when it exceeds linear_tolerance.
+
+    For the radiative terms in the energy balance see Steinacker, Baes
+    & Gordon (2013), Eqs. (11)–(13), here integrated over frequency.
     """
     inputs = tuple(map(jnp.asarray, (
         frequencies_hz, frequency_weights_hz, kappa_abs_m2_kg, density_kg_m3, angular_weights,

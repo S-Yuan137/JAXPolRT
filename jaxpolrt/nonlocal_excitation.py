@@ -86,7 +86,9 @@ def solve_nonlocal_slab(
     velocity integral across their line profiles. Use a resolved frequency
     grid that spans the Doppler-shifted profiles and has coverage near one.
 
-    The nonlinear solve uses a diagonal accelerated lambda iteration.
+    The nonlinear solve uses diagonal accelerated Lambda iteration
+    (Rybicki & Hummer 1991, A&A 245, 171). See docs/references/excitation.md
+    for the segment average and the independent CO slab comparison.
     Its JVP and VJP use implicit differentiation of the converged rate
     equations with a matrix-free Krylov solve. Each tangent and adjoint
     solve checks the relative residual in its original equation, with

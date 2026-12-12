@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。
+这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。[输入数据、参考程序与文献算例](provenance.zh-CN.md)
 
 ## 从仓库检出目录运行
 
@@ -33,4 +33,4 @@ python benchmarks/scientific_stress.py --strict \
 
 ## 持续集成
 
-推送和拉取请求会运行 CPU 回归测试及选定的独立数值检查。可从 **Artifacts** 下载 `cpu-benchmark-reports`。要运行完整的 `--strict` 压力测试，从 **Numerical regression** 手动发起运行并启用 `strict_stress`，再下载单独的 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)
+指向 `main` 的拉取请求自动运行 CPU 回归和完整的 `--strict` 科学压力测试。推送到 `main` 时运行 CPU 回归。手动启动 **Numerical regression** 时默认运行 CPU 回归，启用 `strict_stress` 可单独运行压力测试。可从 **Artifacts** 下载对应的 `cpu-benchmark-reports` 和 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)

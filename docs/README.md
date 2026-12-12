@@ -6,6 +6,7 @@ Use the forward workflow for a complete scene calculation. Use the array APIs to
 
 | Reference | What it covers |
 | --- | --- |
+| [Scientific references](references/README.md) | Literature, derivations, sign conventions and numerical choices by model. |
 | [Forward workflow](forward.md) | Supported scene files and arrays, TOML and CLI settings, physical models, camera axes, archive keys and the differentiable parameter tree. |
 | [NVIDIA CUDA](cuda.md) | Installation, strict device selection and the scientific regression suite on a GPU. |
 | [Low-level transport API](transport.md) | Stokes transfer with prescribed coefficients, thermal dust, normal and overlapping Zeeman lines, local line excitation, and Rayleigh source and transport functions. |

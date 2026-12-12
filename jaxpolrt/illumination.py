@@ -208,6 +208,10 @@ def point_source_mean_intensity(
     Each point source contributes its beam flux divided by 4*pi. The array
     axes are frequency, x, y, z. The scalar mean is independent of the
     relative direction of the sources.
+
+    For the point-source normalization see Dullemond, Radiative Transfer
+    in Astrophysics, Eqs. (4.7)–(4.8). Each beam here also includes the
+    attenuation along its finite path in the grid.
     """
     return _point_source_field(spectral_luminosity_w_hz, extinction_m_inv, paths, sum_sources=True) / (4 * jnp.pi)
 

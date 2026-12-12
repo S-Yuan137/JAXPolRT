@@ -37,7 +37,10 @@ def _oriented_faces(spacing, basis):
 
 
 def _clip_polygon(vertices, count, axis, bound, sign):
-    """Clip a batch of ordered face polygons against one pixel edge."""
+    """Clip ordered faces against one pixel edge, carrying depth at each vertex.
+
+    Sutherland & Hodgman (1974), doi:10.1145/360767.360802.
+    """
     rows = np.arange(count.size)[:, None]
     column = np.arange(vertices.shape[1])[None, :]
     last = column == count[:, None] - 1

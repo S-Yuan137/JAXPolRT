@@ -153,6 +153,10 @@ def solve_escape_probability(
 ) -> EscapeProbabilitySolution:
     """Solve multilevel statistical equilibrium for a finite local column.
 
+    See van der Tak et al. (2007), Eqs. 12–15, 18 and 21,
+    doi:10.1051/0004-6361:20066820. The finite-column prescription and
+    collision data sources are described in docs/references/excitation.md.
+
     Energies are divided by Boltzmann's constant. Radiative data are matching
     vectors over transitions with zero-based level indices. The input
     collision matrix has downward rates in s^-1 with shape (..., n, n)

@@ -77,6 +77,28 @@ def _rayleigh_objective():
     return objective
 
 
+def _cn_objective(args):
+    from anomalous_cn import CATS_CROP, ZERO, _cats_inputs, _cn_scenes, _observations
+
+    catalog, rest, _, _, cats, offsets = _cn_scenes(
+        CATS_CROP, args.cn_gas, args.cn_zeeman, args.cats_field_scale,
+    )
+    predict, _ = _observations(catalog, cats, rest.mean() + offsets, offsets)
+
+    def objective(parameters):
+        spectrum = predict(parameters)
+        signal = 1e16 * jnp.mean(spectrum @ jnp.array([1.0, -0.8, 0.6, -0.4]))
+        return signal, (jnp.all(jnp.isfinite(spectrum)), None, spectrum)
+
+    fixture = {
+        "fixture": "Overlapping CN lines 14 and 15 on CATS rays",
+        "gas_catalog_sha256": hashlib.sha256(args.cn_gas.read_bytes()).hexdigest(),
+        "zeeman_catalog_sha256": hashlib.sha256(args.cn_zeeman.read_bytes()).hexdigest(),
+        **_cats_inputs(CATS_CROP, cats, offsets.size, args.cats_field_scale),
+    }
+    return objective, fixture, ZERO.size
+
+
 def _coupled_objective(args):
     from cats import CATS_CROP
     from coupled_forward import _scene
@@ -346,6 +368,9 @@ def _measure(args):
     elif args.fixture == "rayleigh":
         fixture = {"fixture": "Rayleigh slab, 9 cells, 8 angles, tau=1e5, albedo=1-1e-10"}
         function, size, residual_name = _rayleigh_objective(), 1, "relative_scattering_balance_error"
+    elif args.fixture == "cn-cats":
+        function, fixture, size = _cn_objective(args)
+        residual_name = None
     elif args.fixture == "coupled-cats":
         function, fixture, size = _coupled_objective(args)
         residual_name = None
@@ -428,6 +453,10 @@ def _measure(args):
         report["camera_stokes_center_pixel_iquv"] = camera[..., center, center, :].tolist()
         report["camera_stokes_peak_abs_iquv"] = np.max(np.abs(camera), axis=(2, 3, 4)).tolist()
         report["camera_stokes_sha256"] = hashlib.sha256(camera.tobytes()).hexdigest()
+    elif args.fixture == "cn-cats":
+        report["camera_stokes_shape"] = list(camera.shape)
+        report["camera_stokes_peak_abs_iquv"] = np.max(np.abs(camera), axis=(0, 1, 2)).tolist()
+        report["camera_stokes_sha256"] = hashlib.sha256(camera.tobytes()).hexdigest()
     elif camera is not None:
         report["camera_stokes_iquv"] = camera.tolist()
     del result, image
@@ -451,6 +480,8 @@ def _worker(args, geometry, operation):
             "--linear-solver", args.linear_solver,
             "--channel-batch-size", str(args.channel_batch_size),
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
+            *(["--cn-gas", str(args.cn_gas), "--cn-zeeman", str(args.cn_zeeman),
+               "--cats-field-scale", str(args.cats_field_scale)] if args.fixture == "cn-cats" else []),
             *(["--cartesian-axes"] if args.cartesian_axes else []),
             *(["--scalar-polarized-oblique"] if args.scalar_polarized_oblique else []),
         ],
@@ -486,8 +517,13 @@ def _compare_cartesian(explicit, streamed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--fixture", choices=("co", "rayleigh", "coupled-cats", "scalar-camera", *_CARTESIAN), default="co")
+    parser.add_argument(
+        "--fixture", choices=("co", "rayleigh", "cn-cats", "coupled-cats", "scalar-camera", *_CARTESIAN), default="co",
+    )
     parser.add_argument("--co-catalog", type=Path)
+    parser.add_argument("--cn-gas", type=Path, help="POLARIS CN gas catalog")
+    parser.add_argument("--cn-zeeman", type=Path, help="POLARIS CN Zeeman catalog")
+    parser.add_argument("--cats-field-scale", type=float, help="multiply the dense CN field (10 times the base crop)")
     parser.add_argument("--platform", choices=("cpu", "gpu", "cuda"), default="cpu")
     parser.add_argument("--device-index", type=int, default=0)
     parser.add_argument("--operation", choices=("both", "forward", "gradient"), default="both")
@@ -508,6 +544,15 @@ def main():
     args = parser.parse_args()
     if args.fixture in ("co", "scalar-camera") and args.co_catalog is None:
         parser.error(f"--co-catalog is required for the {args.fixture} fixture")
+    if args.fixture == "cn-cats":
+        if args.cn_gas is None or args.cn_zeeman is None:
+            parser.error("cn-cats requires --cn-gas and --cn-zeeman")
+        if args.cats_field_scale is None:
+            args.cats_field_scale = 1.0
+        if not np.isfinite(args.cats_field_scale):
+            parser.error("--cats-field-scale must be finite")
+    elif any(option is not None for option in (args.cn_gas, args.cn_zeeman, args.cats_field_scale)):
+        parser.error("CN catalog and field options require --fixture cn-cats")
     if args.scalar_polarized_oblique and args.fixture != "scalar-camera":
         parser.error("--scalar-polarized-oblique requires --fixture scalar-camera")
     if args.device_index < 0 or min(args.repeats, args.channel_batch_size) < 1:

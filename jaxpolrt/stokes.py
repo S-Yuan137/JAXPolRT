@@ -74,7 +74,12 @@ def _segment_log_scale(generator):
 
 
 def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
-    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G."""
+    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G.
+
+    For matrix exponentials and phi functions see Higham (2008), Ch. 10,
+    and Al-Mohy & Higham (2011), doi:10.1137/100788860. The doubling
+    identity follows by splitting the source integral at its midpoint.
+    """
     identity = jnp.eye(4, dtype=generator.dtype)
     log_scale = _segment_log_scale(generator)
     # Scaling changes the numerical representation of the same entire matrix

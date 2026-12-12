@@ -2,7 +2,7 @@
 
 [English](mueller_cartesian.md) · 简体中文
 
-求解器在笛卡尔云体中传播 Stokes IQUV，用户提供尘埃吸收、散射、温度和相矩阵。相矩阵表可描述随机取向、镜像对称的颗粒集合，其响应随散射角和频率变化。可选的 `[illumination]` 模式与解析 Rayleigh 模式共用数据文件、光源、相机和归档格式。[可运行教程](tutorials/tabulated-mueller.zh-CN.md) · [照明工作流](forward.zh-CN.md#illumination-from-toml-and-model-files)
+求解器在笛卡尔云体中传播 Stokes IQUV，用户提供尘埃吸收、散射、温度和相矩阵。相矩阵表可描述随机取向、镜像对称的颗粒集合，其响应随散射角和频率变化。可选的 `[illumination]` 模式与解析 Rayleigh 模式共用数据文件、光源、相机和归档格式。[可运行教程](tutorials/tabulated-mueller.zh-CN.md) · [照明工作流](forward.zh-CN.md#illumination-from-toml-and-model-files) · [相矩阵文献](references/scattering.zh-CN.md)
 
 <a id="optical-coefficients-and-phase-file"></a>
 

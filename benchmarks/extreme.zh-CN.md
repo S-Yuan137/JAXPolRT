@@ -97,7 +97,7 @@ Zeeman 与尘埃耦合相机在每个谱道和射线块内共享矩阵平方的�
 
 反常 Zeeman 传输沿用原有弱场判据，即磁分裂与多普勒宽度之比的平方小于 `1e-5`。当一个传输块中的所有体素和谱线均满足判据时，JAX 条件分支跳过显式位移的 Voigt 分量。混合场块仍逐采样点选择表达式。该优化依赖 JAX 保留标量条件分支。对独立判据应用 `jax.vmap` 时，两个分支都可能执行。
 
-CPU FP64 计时使用 16 条 CATS 射线，每条 16 个体素，覆盖两条重叠 CN 线的 258 个谱道。将 CATS 磁场缩为 0.1 倍后，整个块处于弱场范围。原始磁场下，80.1% 的体素与谱线组合满足判据。两组算例的密度、速度和频率网格相同。
+CPU FP64 计时使用 16 条 CATS 射线，每条 16 个体素，覆盖两条重叠 CN 线的 258 个谱道。高密度 CN 算例将基础 CATS 密度乘以 100、磁场乘以 10，以保持阿尔芬速度。额外指定 `--cats-field-scale 0.1` 后，磁场回到基础值，整个块处于弱场范围。使用高密度算例的默认磁场时，80.1% 的体素与谱线组合满足判据。两组算例的密度、速度和频率网格相同。
 
 | CPU 算例 | 热运行中位数 | 编译器临时缓冲估算 | 进程峰值 RSS |
 | --- | --- | --- | --- |
@@ -114,3 +114,28 @@ python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zee
 ```
 
 用 `--cats-field-scale 1.0` 和独立的输出目录复现混合场验证。测量资源时，分别在优化前后用独立 CPU 进程编译结构化相机和 `1e16 * mean(I - 0.8*Q + 0.6*U - 0.4*V)` 的梯度，两种运行均返回完整谱线数组。输入哈希、编译时间、热运行样本和替代方案见归档。试验中的逐分量重算将混合场梯度的临时缓冲估算从 283.57 MB 降到 149.19 MB，耗时由 0.461 s 升到 0.798 s。 [资源与科学验证归档](results/extreme_cn_report.json)
+
+## Voigt 内存与导数验证
+
+相对 `ba79138`，线心与远翼多项式改用四组较短的 Horner 递推。近似阶数和切换判据相同。这组算例的纯正向耗时有所增加，本次取舍优先降低临时存储并加快混合场的梯度计算。[多项式和导数公式](../docs/references/README.zh-CN.md#线型及其导数) · [CN 物理与谱表](../docs/references/zeeman.zh-CN.md)
+
+两轮测量对调版本执行顺序，每个版本和操作使用独立进程，取七次同步热运行的中位数。每对数值均按旧版 → 优化版排列。进程峰值 RSS 包含 Python 运行时和编译。编译器估算的临时缓冲在纯正向时从 220.36 降至 30.13 MB，求值加梯度时从 279.30 降至 160.94 MB。测量使用 CPU FP64 和 JAX 0.12.1。[原始计时、编译耗时及验证](results/extreme_voigt_report.json)
+
+| CN 算例 | 首轮（ms） | 对调顺序复测（ms） | 峰值 RSS，首轮 / 复测（MB） |
+| --- | ---: | ---: | --- |
+| 全弱场，正向 | 108.1 → 127.5 | 95.8 → 136.5 | 441 → 408 / 444 → 408 |
+| 全弱场，求值加梯度 | 210.5 → 212.5 | 198.3 → 211.5 | 768 → 776 / 769 → 763 |
+| 混合场，正向 | 342.5 → 362.2 | 339.9 → 378.6 | 616 → 410 / 615 → 410 |
+| 混合场，求值加梯度 | 448.1 → 358.9 | 455.5 → 345.3 | 909 → 793 / 913 → 793 |
+
+比较版本时，固定基准脚本，分别加载两个版本的 `jaxpolrt` 包。资源测试返回完整光谱和 Stokes 分量的带符号线性组合。独立验证使用带频率权重的二次型，并以两次物理扰动后的 SciPy 积分计算方向导数。两者采用同一组八个物理参数。
+
+```sh
+python benchmarks/solver_resources.py --fixture cn-cats --operation both --repeats 7 \
+  --cn-gas /path/to/cn.dat --cn-zeeman /path/to/cn_zeeman.dat \
+  --cats-field-scale 1 --report benchmarks/results/local/cn-mixed-resources.json
+python benchmarks/anomalous_cn.py --gas /path/to/cn.dat --zeeman /path/to/cn_zeeman.dat \
+  --cats-field-scale 1 --no-plot --output-dir benchmarks/results/local/cn-mixed
+```
+
+磁场倍率 `0.1`（全弱场）与 `0`（零场）应使用各自的输出路径。密度固定为基础值的 100 倍，三种磁场依次是 CATS 基础磁场的 10、1 和 0 倍。各组峰值光深约 6.34，均通过九项检查。CATS 方向导数最大相对误差约 1.06e-9，零场时两种积分得到的 Stokes V 光谱均严格为零。严格科学压力测试还在 171 个复自变量上用圆周积分独立检验线型导数。[压力测试](scientific_stress.py) · [验证记录](results/extreme_voigt_report.json)

@@ -33,6 +33,9 @@ def trace_cartesian_rays(
 ) -> RayPaths:
     """Trace rays backwards from targets to the upstream boundary or endpoint.
 
+    The traversal follows Amanatides & Woo (1987), doi:10.2312/egtp.19871000,
+    with simultaneous crossings for edge and corner ties.
+
     The grid occupies [0, shape * cell_size] in (x, y, z) coordinates.
     Origins are inside or on its faces, and directions point towards the
     target from the incident boundary. Origins and directions broadcast

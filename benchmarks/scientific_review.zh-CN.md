@@ -98,7 +98,7 @@ python benchmarks/loc_reference_checks.py --loc /path/to/LOC_OT.py \
 
 ## 可复现性与资源
 
-常规 CPU 回归在 GitHub Actions 上运行，使用 Python 3.12 和包固定的 JAX 0.12.1。回归包含采用 76 位高精度参考的严格散射比较。手动启动的压力测试任务即使失败也会保留 JSON。外部求解器比较使用固定的参考版本。根据源代码推导的外部程序常数和查表约定，与原始差异一起报告。[CPU 回归工作流](../.github/workflows/numerical-regression.yml)
+常规 CPU 回归在 GitHub Actions 上运行，使用 Python 3.12 和包固定的 JAX 0.12.1。回归包含采用 76 位高精度参考的严格散射比较。针对 `main` 的拉取请求自动运行压力测试，也可手动启动。任务失败时仍会保留 JSON。外部求解器比较使用固定的参考版本。根据源代码推导的外部程序常数和查表约定，与原始差异一起报告。[CPU 回归工作流](../.github/workflows/numerical-regression.yml)
 
 资源测试脚本分别报告追踪及降低、编译、首次执行和同步热执行的时间。Linux 的峰值 RSS 是进程累计驻留内存峰值，包含导入和运行时。编译器缓冲区大小是估计值。仅在设备提供分配器计数时才报告这些计数。本审计环境仅提供 CPU。GPU 数值正确性、执行时间和设备峰值内存尚无测量结果。[资源测试脚本](solver_resources.py) · [CPU 测量](results/solver_resources_cpu.json)
 

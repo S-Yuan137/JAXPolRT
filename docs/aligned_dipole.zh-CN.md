@@ -2,7 +2,7 @@
 
 [English](aligned_dipole.md) · 简体中文
 
-取向电偶极连续谱模型在笛卡尔网格上处理给定的各向异性颗粒吸收、双折射相位延迟和弹性多次散射。求解器沿每条光线传播完整的 Stokes 矢量。每个体素可以有各自的颗粒坐标系和光学系数。尘埃温度和颗粒取向由材料数据提供。[可运行教程](tutorials/aligned-dipole.zh-CN.md)
+取向电偶极连续谱模型在笛卡尔网格上处理给定的各向异性颗粒吸收、双折射相位延迟和弹性多次散射。求解器沿每条光线传播完整的 Stokes 矢量。每个体素可以有各自的颗粒坐标系和光学系数。尘埃温度和颗粒取向由材料数据提供。[可运行教程](tutorials/aligned-dipole.zh-CN.md) · [偶极归一化与出处](references/scattering.zh-CN.md)
 
 <a id="optical-model-and-grain-frame"></a>
 

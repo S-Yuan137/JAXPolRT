@@ -98,7 +98,7 @@ The non-local slab output can supply populations to a camera that includes dust.
 
 ## Reproducibility and resources
 
-The regular CPU regression runs in GitHub Actions with Python 3.12 and the package-pinned JAX 0.12.1. It includes the strict 76-digit scattering comparison. The manually selected stress job retains its JSON even on failure. External solver comparisons use pinned reference revisions. Vendor constants and lookup conventions are derived from source and reported alongside the original discrepancies. [CPU regression workflow](../.github/workflows/numerical-regression.yml)
+The regular CPU regression runs in GitHub Actions with Python 3.12 and the package-pinned JAX 0.12.1. It includes the strict 76-digit scattering comparison. The stress job runs on pull requests to `main` and by manual dispatch. It retains its JSON even on failure. External solver comparisons use pinned reference revisions. Vendor constants and lookup conventions are derived from source and reported alongside the original discrepancies. [CPU regression workflow](../.github/workflows/numerical-regression.yml)
 
 The resource driver reports tracing/lowering, compilation, first execution and synchronized warm execution separately. Linux peak RSS is a measured cumulative process high-water mark, including imports and runtime. Compiler buffers are estimates, and device allocator counters are reported only if supplied by the device. The available execution environment exposes CPU only. GPU numerical correctness, execution time and device peak memory are unmeasured. [Resource driver](solver_resources.py) · [CPU measurements](results/solver_resources_cpu.json)
 
