@@ -63,7 +63,7 @@ _WEIDEMAN_COEFFICIENTS = (
 # The wing expansion coefficients are (1/2)_n. Differentiating k times
 # multiplies each by (2n+1)_k and shifts the power of 1/z by k.
 _WING_TERMS = 24
-_WING_ORDERS = (0, 1, 2, 3, 4)
+_WING_ORDERS = (0, 1, 2, 3, 4, 5)
 _WING_COEFFICIENTS = tuple(
     tuple(
         prod(k + 0.5 for k in range(n)) * prod(2 * n + 1 + k for k in range(order))
@@ -79,22 +79,25 @@ def _complex_argument(value):
 
 
 def _profile_polynomial(coefficients, z):
-    """Evaluate the 40-term core or 24-term wing polynomial in four groups.
+    """Evaluate a real-coefficient polynomial in four short Goertzel chains.
 
-    See Higham (2002), doi:10.1137/1.9780898718027.ch5, for Horner's
-    method. The grouping and unrolling are local implementation choices.
+    See Higham (2002), doi:10.1137/1.9780898718027.ch5. Each chain uses
+    v² = 2 Re(v) v - |v|² to keep its partial polynomial in the form
+    a v + b with real a and b. The last three steps combine the residues.
     """
-    # In descending order, each fourth coefficient forms one Horner
-    # polynomial in z**4. The four shorter recurrences are independent
-    # and can fuse with the profile without a full-array loop carry.
-    z4 = z**4
-    groups = [jnp.polyval(coefficients[i::4], z4, unroll=coefficients.size // 4) for i in range(4)]
+    v = z**4
+    r, s = 2 * v.real, -(v.real**2 + v.imag**2)
+    groups = []
+    for i in range(4):
+        a, b, *rest = coefficients[i::4]
+        for coefficient in rest:
+            a, b = r * a + b, s * a + coefficient
+        groups.append(v * a + b)
     return ((groups[0] * z + groups[1]) * z + groups[2]) * z + groups[3]
 
 
 def _wing_series(inverse, derivative_order):
-    coefficient = jnp.asarray(_WING_COEFFICIENTS[derivative_order], dtype=inverse.real.dtype)
-    polynomial = _profile_polynomial(coefficient, inverse**2)
+    polynomial = _profile_polynomial(_WING_COEFFICIENTS[derivative_order], inverse**2)
     return (1j / _SQRT_PI) * (-1)**derivative_order * inverse**(derivative_order + 1) * polynomial
 
 
@@ -115,7 +118,7 @@ def complex_voigt(z: ArrayLike) -> Array:
     iw = 1j * center
     denominator = _WEIDEMAN_LENGTH - iw
     argument = (_WEIDEMAN_LENGTH + iw) / denominator
-    numerator = _profile_polynomial(jnp.asarray(_WEIDEMAN_COEFFICIENTS, dtype=z.real.dtype), argument)
+    numerator = _profile_polynomial(_WEIDEMAN_COEFFICIENTS, argument)
     core = (1 / _SQRT_PI + 2 * numerator / denominator) / denominator
     tail = _wing_series(inverse, 0)
 
@@ -151,13 +154,7 @@ def _complex_voigt_jvp(primals, tangents):
     return value, derivative * dz
 
 
-def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array, Array]:
-    """Return w(z) and its first four complex derivatives.
-
-    The core uses the Faddeeva differential recurrence. The far wings
-    directly differentiate the inverse-power series to avoid subtracting
-    nearly equal terms at large detuning.
-    """
+def _voigt_moments(z, highest):
     z = _complex_argument(z)
     value = complex_voigt(z)
     wings = jnp.abs(z) >= _WING_RADIUS
@@ -174,13 +171,33 @@ def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array,
     )
 
     derivatives = [value, first]
-    for order in (2, 3, 4):
+    for order in range(2, highest + 1):
         gaussian, gaussian_derivative = gaussian_derivative, -2 * (x * gaussian_derivative + (order - 1) * gaussian)
         wing = _wing_series(inverse, order) + jnp.where(near_axis, gaussian_derivative, 0)
         core = -2 * (center * derivatives[-1] + (order - 1) * derivatives[-2])
         derivatives.append(jnp.where(wings, wing, core))
-    value, first, second, third, fourth = derivatives
-    return value, first, second, third, fourth
+    return tuple(derivatives)
+
+
+@custom_jvp
+def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array, Array]:
+    """Return w(z) and its first four complex derivatives.
+
+    The core uses the Faddeeva differential recurrence. The far wings
+    directly differentiate the inverse-power series to avoid subtracting
+    nearly equal terms at large detuning.
+    """
+    return _voigt_moments(z, 4)
+
+
+@complex_voigt_derivatives.defjvp
+def _voigt_moments_jvp(primals, tangents):
+    # w is entire, so D w^(k)[dz] = w^(k+1) dz. The fifth derivative
+    # uses the same cancellation-safe wing expansion as orders 0 through 4.
+    # No differentiation through the numerical core/wing switch is needed.
+    (z,), (dz,) = primals, tangents
+    derivatives = _voigt_moments(z, 5)
+    return derivatives[:-1], tuple(value * dz for value in derivatives[1:])
 
 
 def voigt_line_profile(

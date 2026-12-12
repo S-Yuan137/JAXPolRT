@@ -1,6 +1,6 @@
 """Stokes coefficients and finite-depth transfer for anomalous Zeeman lines."""
 
-from jax import Array, lax
+from jax import Array, checkpoint, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -9,6 +9,37 @@ from .dust import planck_nu
 from .stokes import _formal_solve_lte_dichroic, propagation_matrix
 from .voigt import complex_voigt, complex_voigt_derivatives
 from .zeeman import _line_frequency_input
+
+
+def _profile_blocks(evaluate, z, split_sq, weak):
+    """Group cell/line pairs by the existing weak-field test, retaining channel order."""
+    # Small inputs and general broadcasting need no permutation. For spectral
+    # cubes the same field mask applies across the leading frequency axes.
+    if weak.size < 64 or z.shape[-weak.ndim:] != weak.shape:
+        return evaluate(z, split_sq, weak, slice(None))
+
+    # Exclusive positions from each end form a bijection, even if one
+    # class is empty. Only integer addresses depend on the discrete mask.
+    # All physical inputs, including the component tables, stay in the AD path.
+    index = jnp.arange(weak.size)
+    resolved = jnp.cumsum(~weak.ravel(), dtype=index.dtype)
+    position = jnp.where(weak.ravel(), weak.size - 1 - index + resolved, resolved - 1)
+    order = jnp.zeros_like(index).at[position].set(index, unique_indices=True)
+
+    # At most one block straddles the switch. Replay a block on the reverse
+    # pass instead of keeping the component profiles for every channel.
+    flat = z.reshape((*z.shape[:-weak.ndim], weak.size))
+    blocks = 8
+    indices = jnp.pad(order, (0, -order.size % blocks), mode="edge").reshape(blocks, -1)
+
+    def piece(ids):
+        return evaluate(flat[..., ids], split_sq.ravel()[ids], weak.ravel()[ids], ids % weak.shape[-1])
+
+    def restore(values):
+        packed = jnp.moveaxis(values, 0, -2).reshape((*flat.shape[:-1], -1))
+        return packed[..., position].reshape(z.shape)
+
+    return tuple(map(restore, lax.map(checkpoint(piece), indices)))
 
 
 def _project_profile(z, field, shifts, weights, width):
@@ -35,34 +66,36 @@ def _project_profile(z, field, shifts, weights, width):
     fourth = jnp.sum(weights * squared_shift**2, axis=-1)
     first_plus = jnp.sum(weights[:, 1] * relative_shift[:, 1], axis=-1)
     third_plus = jnp.sum(weights[:, 1] * relative_shift[:, 1]**3, axis=-1)
-    small_sq = jnp.where(small, split_sq, 0)
-    profile, first, second_derivative, third, fourth_derivative = complex_voigt_derivatives(z)
-    average_series = profile + small_sq * (
-        second[:, 1] * second_derivative / 2 + small_sq * fourth[:, 1] * fourth_derivative / 24
-    )
-    transverse_series = (
-        (second[:, 0] - second[:, 1]) * second_derivative / 4
-        + small_sq * (fourth[:, 0] - fourth[:, 1]) * fourth_derivative / 48
-    )
-    circular_series = -(first_plus * first + small_sq * third_plus * third / 6)
+    delta_second = second[:, 0] - second[:, 1]
+    delta_fourth = fourth[:, 0] - fourth[:, 1]
 
-    regular_sq = jnp.where(small, 1, split_sq)
+    def evaluate(argument, squared, weak, line):
+        def series():
+            u = jnp.where(weak, squared, 0)
+            profile, d1, d2, d3, d4 = complex_voigt_derivatives(argument)
+            average = profile + u * (second[line, 1] * d2 / 2 + u * fourth[line, 1] * d4 / 24)
+            transverse = delta_second[line] * d2 / 4 + u * delta_fourth[line] * d4 / 48
+            circular = -(first_plus[line] * d1 + u * third_plus[line] * d3 / 6)
+            return average, transverse, circular
 
-    def resolved_profiles():
-        split = jnp.where(small, 0, jnp.sqrt(regular_sq))
-        offsets = z[..., None, None] - split[..., None, None] * relative_shift
-        return jnp.sum(weights * complex_voigt(offsets), axis=-1)
+        def resolved():
+            regular = jnp.where(weak, 1, squared)
+            magnitude = jnp.sqrt(regular)
+            shift = jnp.where(weak, 0, magnitude)[..., None, None] * relative_shift[line]
+            offsets = argument[..., None, None] - shift
+            profiles = jnp.sum(weights[line] * complex_voigt(offsets), axis=-1)
+            pi, plus, minus = jnp.moveaxis(profiles, -1, 0)
+            average = (plus + minus) / 2
+            return average, (pi - average) / (2 * regular), (plus - minus) / (2 * magnitude)
 
-    # The existing per-sample criterion still selects the weak-field
-    # expansion. Evaluate the shifted components only if a sample needs them.
-    profiles = lax.cond(
-        jnp.all(small), lambda: jnp.zeros((*average_series.shape, 3), dtype=z.dtype), resolved_profiles,
-    )
-    pi, plus, minus = jnp.moveaxis(profiles, -1, 0)
-    average = (plus + minus) / 2
-    transverse = jnp.where(small, transverse_series, (pi - average) / (2 * regular_sq))
-    circular = jnp.where(small, circular_series, (plus - minus) / (2 * jnp.sqrt(regular_sq)))
-    average = jnp.where(small, average_series, average)
+        def empty():
+            return (jnp.zeros(jnp.broadcast_shapes(argument.shape, weak.shape), dtype=z.dtype),) * 3
+
+        moments = lax.cond(jnp.any(weak), series, empty)
+        components = lax.cond(jnp.all(weak), empty, resolved)
+        return tuple(jnp.where(weak, a, b) for a, b in zip(moments, components, strict=True))
+
+    average, transverse, circular = _profile_blocks(evaluate, z, split_sq, small)
     return jnp.stack((
         average + transverse * transverse_sq,
         transverse * (bx**2 - by**2),
