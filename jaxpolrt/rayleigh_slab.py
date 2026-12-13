@@ -5,8 +5,10 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import bicgstab, gmres
+from jax.scipy.sparse.linalg import bicgstab
 from jax.typing import ArrayLike
+
+from ._krylov import scattering_gmres
 
 
 class RayleighSlabResult(NamedTuple):
@@ -44,25 +46,26 @@ def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_res
         def nonzero(value):
             normalized = value / scale
 
-            def preconditioned(vector):
-                return matvec(apply_inverse(vector))
-
             if linear_solver == "gmres":
-                solution, _ = gmres(
-                    preconditioned, normalized, tol=tol, maxiter=maxiter,
-                    restart=krylov_restart, solve_method="incremental",
+                physical, residual = scattering_gmres(
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
                 )
             else:
+                def preconditioned(vector):
+                    return matvec(apply_inverse(vector))
+
                 # A BiCGSTAB iteration applies the operator twice. Keep
                 # a comparable budget without storing a restart basis.
                 steps = (index(maxiter) * krylov_restart + 1) // 2
                 solution, _ = bicgstab(preconditioned, normalized, tol=tol, atol=0, maxiter=steps)
-            physical = apply_inverse(solution)
-            # Re-evaluate A x - b (or A^T x - b in reverse mode) in the unpreconditioned
-            # equations and return the residual before invalidating output.
-            residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
+                physical = apply_inverse(solution)
+                residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
+            # An accurate unit-scale solution can overflow in physical
+            # units. Invalidate the primal and its derivatives together.
+            physical = scale * physical
+            residual = jnp.where(jnp.all(jnp.isfinite(physical)), residual, jnp.inf)
             valid = jnp.isfinite(residual) & (residual <= tol)
-            return scale * jnp.where(valid, physical, jnp.nan), residual
+            return jnp.where(valid, physical, jnp.nan), residual
 
         def zero_or_invalid(value):
             zero = jnp.all(value == 0)

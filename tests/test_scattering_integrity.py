@@ -32,6 +32,37 @@ def test_scattering_linear_primal_tangent_and_adjoint_equations():
     assert residual < 1e-11
 
 
+def test_restarted_scattering_with_nonsymmetric_blocks_and_small_rhs():
+    """Exercise multiple cycles and check each equation in physical variables."""
+    rng = np.random.default_rng(209)
+    matrix = np.diag(np.linspace(0.9, 2.1, 12)) + 0.08 * rng.normal(size=(12, 12))
+    inverse = np.broadcast_to(np.array([[0.91, -0.2], [0.12, 0.72]]), (6, 2, 2))
+    b, db, weight = rng.normal(size=(3, 6, 2))
+    scale = 1e-180  # Squaring the unscaled RHS underflows in FP64.
+    tol = 1e-11
+
+    def solve(rhs, cycles=32):
+        return _solve_scattering_linear(
+            lambda x: (matrix @ x.ravel()).reshape(rhs.shape), rhs, inverse, tol, cycles, krylov_restart=3,
+        )
+
+    value, error = solve(scale * b, cycles=1)
+    assert error > tol and np.isnan(value).all()
+
+    forward = jax.jit(solve)
+    (x, error), (dx, _) = jax.jvp(forward, (scale * b,), (scale * db,))
+    adjoint = jax.vjp(lambda rhs: forward(rhs)[0], scale * b)[1](scale * weight)[0]
+
+    def relative_residual(a, solution, rhs):
+        return np.linalg.norm(a @ (np.asarray(solution).ravel() / scale) - rhs.ravel()) / np.linalg.norm(rhs)
+
+    actual = relative_residual(matrix, x, b)
+    assert actual <= tol
+    np.testing.assert_allclose(actual, error, rtol=0, atol=1e-15)
+    assert relative_residual(matrix, dx, db) <= tol
+    assert relative_residual(matrix.T, adjoint, weight) <= tol
+
+
 @pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab"))
 def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(linear_solver):
     eigenvalues = jnp.geomspace(1.0, 1e4, 48).reshape(24, 2)
@@ -57,6 +88,22 @@ def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(l
     assert np.isnan(primal).all()
     _, tangent_to_invalid_state = jax.jvp(lambda x: solve(x)[0], (hard,), (easy,))
     assert np.isnan(tangent_to_invalid_state).all()
+
+
+@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab"))
+def test_scattering_rejects_overflow_after_rescaling(linear_solver):
+    # The unit-scale equation is exact but 2 * 1e308 is outside FP64.
+    def solve(b):
+        return _solve_scattering_linear(
+            lambda x: 0.5 * x, b, jnp.ones_like(b), 1e-10, 2, linear_solver=linear_solver,
+        )
+
+    large = jnp.full((2, 1), 1e308)
+    small = jnp.ones_like(large)
+    (value, residual), (tangent, _) = jax.jvp(solve, (large,), (small,))
+    assert np.isinf(residual) and np.isnan(value).all()
+    assert np.isnan(tangent).all()
+    assert np.isnan(jax.vjp(lambda b: solve(b)[0], large)[1](small)[0]).all()
 
 
 def test_scattering_invalid_moments_cannot_make_a_camera_image():

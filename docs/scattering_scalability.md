@@ -6,6 +6,22 @@ The Rayleigh slab and Cartesian solvers solve a linear moment equation with an i
 
 The tangent equation is $A\,\delta x=\delta b-\delta A\,x$. The adjoint equation is $A^T\lambda=\bar x$. The regression exercises both equations independently, including a case with an easy, converged primal right-hand side and difficult tangent and adjoint right-hand sides that exhaust the iteration limit. It also checks that an invalid primal cannot produce a finite derivative through an easier tangent solve. [Residual and physical-limit regression](../tests/test_scattering_integrity.py)
 
+## Choosing the scattering workspace
+
+For Cartesian scattering, set the following fields in the existing illumination section. The same keys can be overridden using `--set illumination.krylov_restart=8` and `--set 'illumination.linear_solver="gmres"'`.
+
+```toml
+[illumination]
+linear_solver = "gmres"
+krylov_restart = 8
+```
+
+The default restart length is 24. Smaller values save memory and can require more transport evaluations. If convergence fails, examine the residual and physical validity checks before reducing the restart length again. For example, with $N$ cells and $A$ ordinates, Mueller has $n=4AN$ unknowns. Rayleigh and aligned grains use $6N$ and $9N$ respectively. The FP64 basis alone occupies $8mn$ bytes for $m=\min(n,\texttt{krylov\_restart})$. For $14^3$ cells and 32 Mueller ordinates the default basis is 67.44 MB. Reducing the length to eight gives 22.48 MB. The next direction, physical field, small triangular system and transport arrays require additional memory. The `bicgstab` option uses a fixed number of vectors and has different convergence behaviour.
+
+The [real GMRES kernel](../jaxpolrt/_krylov.py) stores each Arnoldi vector in a row. Two classical Gram–Schmidt passes reduce loss of orthogonality. Givens rotations update the least-squares residual estimate after each step. A cycle ends at the estimate threshold, a breakdown or the configured step limit. The basis update uses all rows directly, with zero rows for unused directions. The right preconditioner maps the correction back to physical variables. Each cycle recomputes $b-Ax$ there, which supplies both the next starting vector and the acceptance check. The transpose solve applies the transposed preconditioner. A solution that overflows after restoring the right-hand-side scale fails the check. The iterations and stopping decisions are internal to the implicit solve.
+
+[Saad & Schultz 1986](https://doi.org/10.1137/0907058) · [Giraud et al. 2005](https://doi.org/10.1007/s00211-005-0615-4) · [CPU measurements and commands](../benchmarks/extreme.md#scattering-workspace)
+
 ## Accuracy beyond equation convergence
 
 An accepted equation residual measures the accuracy of the assembled linear problem. The accuracy of a small physical derivative also depends on cancellation when assembling $\delta b-\delta A\,x$ and on the conditioning of the operator.
