@@ -241,12 +241,14 @@ def solve_nonlocal_cartesian(
         rates = collision.at[:, upper, lower].add(a_rate * (escape + photons))
         return rates.at[:, lower, upper].add(a_rate * ratios * photons)
 
-    def balance_matrix(fractions):
-        escape, remote = exchange(*populations(fractions))
-        rates = transitions(escape, remote)
+    def normalized_generator(rates):
         generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None, :] * level_identity
         normalized = generator.at[:, 0, :].set(1)
         return jnp.where(empty[:, None, None], level_identity, normalized)
+
+    def balance_matrix(fractions):
+        escape, remote = exchange(*populations(fractions))
+        return normalized_generator(transitions(escape, remote))
 
     target = jnp.zeros((density.size, n_levels), dtype=dtype).at[:, 0].set(~empty)
 
@@ -268,7 +270,13 @@ def solve_nonlocal_cartesian(
         return solution, (iteration.astype(dtype), error)
 
     def tangent_solve(linear, rhs):
-        return _solve_implicit_krylov(linear, rhs, linear_tolerance, linear_max_iterations)
+        # Use the local collision + background rate matrix as a cheap
+        # approximation to each diagonal Jacobian block. The full exchange
+        # derivative remains in both the operator and the residual check.
+        return _solve_implicit_krylov(
+            linear, rhs, linear_tolerance, linear_max_iterations,
+            rate_blocks=normalized_generator(transitions(1, background)),
+        )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))

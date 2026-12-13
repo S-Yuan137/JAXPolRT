@@ -308,3 +308,31 @@ def test_named_line_additive_gas_derivative_at_vacuum(tmp_path, metastable):
         assert not np.any(result["line_mol_excitation_converged"])
         assert np.all(np.isinf(result["line_mol_excitation_relative_balance_error"]))
         assert np.all(np.isnan(result["line_mol_iquv"]))
+
+
+def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
+    """A single GMRES step suffices only with the correctly oriented blocks."""
+    from jaxpolrt.excitation import _solve_implicit_krylov
+
+    # The first rate matrix has a normalization row and is nonsymmetric.
+    # The second, singular preconditioner must fall back to identity.
+    blocks = jnp.array([[[1., 1.], [0., -0.125]], [[1., 1.], [0., 0.]]])
+    matrix = blocks.at[1].set(jnp.eye(2))
+
+    @jax.jit
+    def solve(rhs):
+        return _solve_implicit_krylov(
+            lambda x: jnp.einsum("cij,cj->ci", matrix, x), rhs, 1e-12, 1, restart=1, rate_blocks=blocks,
+        )
+
+    rhs = jnp.array([[0., 1.], [1., 0.]])
+    expected = jnp.array([[8., -8.], [1., 0.]])
+    adjoint = jnp.array([[0., -8.], [1., 0.]])
+    value, pullback = jax.vjp(solve, rhs)
+    np.testing.assert_allclose(value, expected, atol=1e-13)
+    np.testing.assert_allclose(pullback(rhs)[0], adjoint, atol=1e-13)
+    # At this scale the normalized solve is finite but the rescaled
+    # tangent and adjoint each contain a component above FP64's range.
+    large = rhs * (jnp.finfo(rhs.dtype).max / 4)
+    assert jnp.all(jnp.isnan(jax.jvp(solve, (rhs,), (large,))[1]))
+    assert jnp.all(jnp.isnan(pullback(large)[0]))

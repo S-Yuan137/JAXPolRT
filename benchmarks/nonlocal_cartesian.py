@@ -268,7 +268,7 @@ def jax_spectrum(catalog, scene, molecules, width, fractions, *, channels=CHANNE
 
 
 def predict(catalog, scene, paths, directions, angular_weights, *, channels=CHANNELS,
-            ray_batch_size=RAY_BATCH_SIZE, spectral_batch_size=64):
+            ray_batch_size=RAY_BATCH_SIZE, spectral_batch_size=64, linear_tolerance=None):
     down, molecules, width = jax_inputs(catalog, scene)
     geometry = {"cell_size_m": scene.spacing_m} if paths is None else {"paths": paths}
     result = solve_nonlocal_cartesian(
@@ -277,7 +277,7 @@ def predict(catalog, scene, paths, directions, angular_weights, *, channels=CHAN
         velocity_m_s=scene.velocity_m_s, velocity_variance_m2_s2=scene.variance_m2_s2,
         channel_velocity_m_s=channels, directions=directions, angle_weights=angular_weights,
         background_temperature_k=BACKGROUND_K, ray_batch_size=ray_batch_size,
-        spectral_batch_size=spectral_batch_size, **geometry,
+        spectral_batch_size=spectral_batch_size, linear_tolerance=linear_tolerance, **geometry,
     )
     return result, jax_spectrum(catalog, scene, molecules, width, result.fractions, channels=channels)
 
@@ -327,8 +327,10 @@ def device_environment():
             "jax_device_kind": jax.devices()[0].device_kind}
 
 
-def co_catalog(catalog_path):
-    catalog = load_lamda_catalog(catalog_path, levels=3)
+def co_catalog(catalog_path, *, levels=3):
+    if levels not in (3, 6):
+        raise ValueError("the CO fixtures use three or six levels")
+    catalog = load_lamda_catalog(catalog_path, levels=levels)
     if {partner.lamda_id for partner in catalog.partners} != COLLIDER_FRACTIONS.keys():
         raise ValueError("supply the CO catalog with LAMDA para- and ortho-H2 partner IDs 2 and 3")
     digest = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
@@ -336,8 +338,15 @@ def co_catalog(catalog_path):
     return catalog, {"catalog_sha256": digest, "catalog_source": source}
 
 
-def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
-    catalog, provenance = co_catalog(catalog_path)
+def depth_check(peak_depth, levels):
+    """The original two thick lines or a mixed ladder with one thin upper line."""
+    if levels == 3:
+        return peak_depth.min() > 1
+    return peak_depth[:4].min() > 1 and 0 < peak_depth[4] < 1
+
+
+def benchmark(catalog_path, *, streamed=False, cartesian_axes=False, levels=3):
+    catalog, provenance = co_catalog(catalog_path, levels=levels)
     scene = cloud()
     directions, angular = angular_rule(cartesian_axes=cartesian_axes)
     shape = scene.hydrogen_m3.shape
@@ -397,10 +406,16 @@ def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
     occupation_error = relative(result.mean_photon_occupation, expected_occupation)
     balance = float(np.max(np.asarray(result.relative_balance_error)))
     peak_depth = depths.max(axis=(0, 1, -1))
+    spectrum_errors = [
+        relative(spectrum[..., i, :], expected_spectrum[..., i, :]) for i in range(peak_depth.size)
+    ]
+    jvp_errors = [
+        relative(tangent[2][..., i, :], reference_tangent[2][..., i, :]) for i in range(peak_depth.size)
+    ]
     checks = {
         "converged_finite_depth_and_resolved_profiles": bool(
             result.converged and balance < 2e-9 and result.minimum_profile_coverage > 0.99999
-            and result.maximum_profile_coverage < 1.00001 and peak_depth.min() > 1
+            and result.maximum_profile_coverage < 1.00001 and depth_check(peak_depth, levels)
         ),
         "populations_radiation_and_spectra_match_independent_solution": (
             population_error < 2e-8 and occupation_error < 2e-7 and max(intensity_error, contrast_error) < 2e-7
@@ -411,6 +426,8 @@ def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
             slab["max_absolute_fraction_error"], slab["peak_relative_occupation_error"], slab["peak_relative_spectrum_error"],
         ) < 2e-8,
     }
+    if levels == 6:
+        checks["each_transition_spectrum_and_jvp_match_scipy"] = max(spectrum_errors) < 2e-7 and max(jvp_errors) < 2e-5
     return {
         "jax_version": jax.__version__, "backend": jax.default_backend(), "dtype": str(result.fractions.dtype),
         "device_environment": device_environment(),
@@ -421,7 +438,10 @@ def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
         "ray_batch_size": RAY_BATCH_SIZE,
         "hydrogen_density_m3_range": [float(scene.hydrogen_m3.min()), float(scene.hydrogen_m3.max())],
         "kinetic_temperature_k_range": [float(scene.kinetic_k.min()), float(scene.kinetic_k.max())],
-        "peak_optical_depth_1_0_and_2_1": peak_depth.tolist(), "iterations": int(result.iterations),
+        "peak_optical_depth_1_0_and_2_1": peak_depth[:2].tolist(), "iterations": int(result.iterations),
+        "peak_optical_depth_by_line": peak_depth.tolist(),
+        "peak_relative_spectrum_error_by_line": spectrum_errors,
+        "peak_relative_spectrum_jvp_error_by_line": jvp_errors,
         "minimum_profile_coverage": float(result.minimum_profile_coverage),
         "maximum_profile_coverage": float(result.maximum_profile_coverage), "relative_balance_error": balance,
         "scipy_scaled_balance_residual": scipy_balance, "max_absolute_population_error": population_error,
@@ -441,12 +461,15 @@ def benchmark(catalog_path, *, streamed=False, cartesian_axes=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--co-catalog", type=Path, required=True, help="LAMDA CO table with para- and ortho-H2 colliders")
+    parser.add_argument(
+        "--levels", type=int, choices=(3, 6), default=3, help="two thick lines or a mixed five-line CO ladder",
+    )
     parser.add_argument("--streamed", action="store_true", help="test the bounded-storage open Cartesian geometry")
     parser.add_argument("--cartesian-axes", action="store_true", help="use the six signed axis directions for the 3D cloud")
     parser.add_argument("--report", type=Path, help="write the checked benchmark report as JSON")
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.co_catalog, streamed=args.streamed, cartesian_axes=args.cartesian_axes)
+    report = benchmark(args.co_catalog, streamed=args.streamed, cartesian_axes=args.cartesian_axes, levels=args.levels)
     encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
     print(encoded, end="")
     if not all(report["checks"].values()):

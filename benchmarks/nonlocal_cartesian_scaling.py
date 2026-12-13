@@ -19,7 +19,7 @@ from .aligned_cloud_scaling import _peak_rss
 
 
 def benchmark(args):
-    catalog, provenance = case.co_catalog(args.co_catalog)
+    catalog, provenance = case.co_catalog(args.co_catalog, levels=args.levels)
     scene = case.cloud(args.size)
     channels = np.linspace(case.CHANNELS[0], case.CHANNELS[-1], args.channels)
     directions, weights = case.angular_rule(polar_nodes=args.polar, cartesian_axes=args.cartesian_axes)
@@ -28,6 +28,7 @@ def benchmark(args):
         return case.predict(
             catalog, case.perturb(scene, parameters, jnp), None, directions, weights,
             channels=channels, ray_batch_size=args.ray_batch_size, spectral_batch_size=args.spectral_batch_size,
+            linear_tolerance=args.linear_tolerance,
         )
 
     def objective(parameters):
@@ -81,9 +82,11 @@ def benchmark(args):
             "abundance in voxel (0,0,0)",
         ] if args.gradient else None,
         "iterations": int(solution.iterations), "relative_balance_error": balance,
-        "peak_optical_depth_1_0_and_2_1": peak.tolist(), "same_population_spectrum_relative_error": error,
+        "linear_tolerance_override": args.linear_tolerance,
+        "levels": args.levels, "peak_optical_depth_by_line": peak.tolist(),
+        "peak_optical_depth_1_0_and_2_1": peak[:2].tolist(), "same_population_spectrum_relative_error": error,
         "checks": {
-            "converged_finite_depth": bool(solution.converged and balance < 2e-9 and peak.min() > 1),
+            "converged_finite_depth": bool(solution.converged and balance < 2e-9 and case.depth_check(peak, args.levels)),
             "same_population_camera_matches_scipy": error < 2e-7,
         },
         "tracing_and_lowering_seconds": lowering, "compilation_seconds": compilation,
@@ -99,6 +102,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--co-catalog", type=Path, required=True)
     parser.add_argument("--size", type=int, default=10, help="cells per edge of the cubic grid")
+    parser.add_argument(
+        "--levels", type=int, choices=(3, 6), default=3, help="two thick lines or a mixed five-line CO ladder",
+    )
+    parser.add_argument("--linear-tolerance", type=float, help="override the implicit linear residual tolerance")
     parser.add_argument("--channels", type=int, default=41, help="velocity samples per transition")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre nodes with four azimuths each")
     parser.add_argument("--cartesian-axes", action="store_true", help="use the six signed axes")

@@ -1,0 +1,1280 @@
+{
+  "baseline": "d35a16308ecb6c7d88c08a4df98f2483493e5e17",
+  "optimized_source_sha256": {
+    "jaxpolrt/excitation.py": "c87107dcf96bef55a8dd9c207e8162f2566096c45bf8de2aa509672556c90131",
+    "jaxpolrt/nonlocal_cartesian.py": "28fa3b21c123c79360f2f8fd354640372a5bdded826b9c2b66764670617c7d0b",
+    "benchmarks/nonlocal_cartesian.py": "b19893fe7803a6e7295f6ec184002991d14db908fce91d5537d13d2bb3f669a8",
+    "benchmarks/nonlocal_cartesian_scaling.py": "ba3254ba161c004ab37e3f4b8e20ed0e7cc3d5090953900601ba27ced954f8a4"
+  },
+  "method": "Cartesian implicit GMRES right-preconditioned by the local collision, spontaneous and background rate matrix per cell. Pivoted LU and transposed LU applications reuse the normalized blocks. Guarded identity fallback. Original full residual in each orientation. Nonlinear transport unchanged.",
+  "readme": "docs/nonlocal_cartesian.md#local-rate-blocks-in-the-implicit-solve",
+  "reproduction": {
+    "scope": "CPU FP64 JAX 0.12.1, fresh process per executable, pinned to one shared CPU core with OPENBLAS_NUM_THREADS=1 and JAX_ENABLE_COMPILATION_CACHE=0. Warm synchronized times after a cold execution. Wall clock subject to concurrent work. Cumulative Linux process high-water RSS includes compilation. Compiler estimates are not measured device memory.",
+    "compare": "Use the current benchmark driver for both versions. Extract only the baseline package into a separate empty directory using git archive d35a163 jaxpolrt | tar -x -C <package directory>. In a neutral working directory, run separate processes with PYTHONPATH=<package directory>:<current checkout> and PYTHONPATH=<current checkout>. Use distinct output paths. Compare each NPZ array to its baseline via max(abs(new - old))/max(abs(old)).",
+    "driver_3_levels": "python -m benchmarks.nonlocal_cartesian_scaling --co-catalog \"$co\" --size 4 --gradient --channels 81 --ray-batch-size 17 --levels 3 --repeats 7 --report \"$out.json\" --arrays \"$out.npz\"",
+    "driver_6_levels": "python -m benchmarks.nonlocal_cartesian_scaling --co-catalog \"$co\" --size 4 --gradient --channels 41 --ray-batch-size 32 --levels 6 --repeats 7 --report \"$out.json\" --arrays \"$out.npz\"",
+    "refinement": "Repeat each pair with --linear-tolerance 1e-12 in both versions. Default linear tolerance 2e-10, nonlinear tolerance fixed at 2e-10. No solver tolerance or threshold relaxed.",
+    "independent": "python -m benchmarks.nonlocal_cartesian --co-catalog \"$co\" --streamed --levels \"$levels\" --report \"$out.json\" for levels 3 and 6. Coupled SciPy roots, velocity-gradient cloud, independent voxel intersections and centred differences. JVP for fractions, occupations and spectra. Projected VJP for a remote population and single-voxel partial. Equal discretization, separate from spatial and angular refinement.",
+    "physics": "LAMDA CO catalog pinned below. Collider mixture 95% para-H2 and 5% ortho-H2. 2.725 K isotropic blackbody. Three levels require both lines optically thick. Six levels additionally sample two more thick lines and one thin upper line. Ordered by ascending upper J."
+  },
+  "criteria": {
+    "strict_pair": "Carry over 1e-11 of each baseline array peak from extreme_co_transport_report.json, which originally compared two discretely equivalent transport schedules with the same solver for three levels. Applied here also to six levels and a changed Krylov history. Retain strict misses even when the independent model passes.",
+    "scope": "The scaling driver checks finite depth and compares the camera at shared populations. Independent excitation uses a different, smaller fixture. A small relative linear residual does not bound the relative error of an individual gradient component.",
+    "sensitivity": "For each solver version separately, linear_tolerance_sensitivity uses the refined gradient as denominator and records the difference to that version\u2019s default. The same 1e-11 threshold is also applied to these differences for visibility."
+  },
+  "paired_scaling": {
+    "six_level_default": {
+      "fixture": {
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "catalog_source": {
+          "repository": "https://github.com/dullemond/radmc3d-2.0",
+          "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+          "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+        },
+        "jax_version": "0.12.1",
+        "backend": "cpu",
+        "dtype": "float64",
+        "device_environment": {
+          "system": "Linux",
+          "machine": "x86_64",
+          "processor": "AMD EPYC 9V74 80-Core Processor",
+          "jax_device_kind": "cpu"
+        },
+        "grid_shape": [
+          4,
+          4,
+          4
+        ],
+        "cell_size_pc": [
+          0.0105,
+          0.009,
+          0.01875
+        ],
+        "angles": 8,
+        "angular_rule": [
+          2,
+          4
+        ],
+        "channels": 41,
+        "channel_velocity_range_m_s": [
+          -1375.0,
+          1375.0
+        ],
+        "ray_batch_size": 32,
+        "spectral_batch_size": 64,
+        "geometry_mode": "streamed",
+        "operation": "value_and_gradient",
+        "gradient_log_control_order": [
+          "hydrogen density",
+          "abundance",
+          "temperature",
+          "velocity scale",
+          "microturbulent width",
+          "abundance in voxel (0,0,0)"
+        ],
+        "linear_tolerance_override": null,
+        "levels": 6,
+        "peak_optical_depth_1_0_and_2_1": [
+          6.356665362558036,
+          14.008434432401838
+        ]
+      },
+      "baseline": {
+        "tracing_and_lowering_seconds": 4.096322401001089,
+        "compilation_seconds": 31.482753012001922,
+        "first_execution_seconds": 1.283892535000632,
+        "warm_seconds": [
+          1.2591312930017011,
+          1.1984702310001012,
+          1.2924918659991818,
+          1.516055217001849,
+          1.3681856190014514,
+          1.6289595060006832,
+          1.3771466680009326
+        ],
+        "warm_median_seconds": 1.3681856190014514,
+        "compiler_estimated_temporary_bytes": 940688,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178520064,
+          "after_compile": 1072218112,
+          "after_execution": 1072218112
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.845273099567012,
+          1.057891783395561,
+          2.523913457511861,
+          0.15947027834530733,
+          0.23391626289553347,
+          0.0019392893800197128
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 25,
+        "relative_balance_error": 1.1866831918065305e-11,
+        "same_population_spectrum_relative_error": 5.34964805129448e-16,
+        "peak_optical_depth_by_line": [
+          6.356665362558036,
+          14.008434432401838,
+          9.63904476637452,
+          2.7259488902346156,
+          0.20979216964497882
+        ]
+      },
+      "rate_blocks": {
+        "tracing_and_lowering_seconds": 3.8001113060017815,
+        "compilation_seconds": 32.347971865001455,
+        "first_execution_seconds": 0.23791111100217677,
+        "warm_seconds": [
+          0.2632432689970301,
+          0.24588706199938315,
+          0.2935775799996918,
+          0.25602760599940666,
+          0.2416704640017997,
+          0.3649352339998586,
+          0.34917359800238046
+        ],
+        "warm_median_seconds": 0.2632432689970301,
+        "compiler_estimated_temporary_bytes": 947240,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178728960,
+          "after_compile": 963747840,
+          "after_execution": 963747840
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.8452731000034803,
+          1.0578917835778725,
+          2.523913458412098,
+          0.15947027832800167,
+          0.23391626278254643,
+          0.0019392894090961104
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 25,
+        "relative_balance_error": 1.1866831918065305e-11,
+        "same_population_spectrum_relative_error": 5.34964805129448e-16,
+        "peak_optical_depth_by_line": [
+          6.356665362558036,
+          14.008434432401838,
+          9.63904476637452,
+          2.7259488902346156,
+          0.20979216964497882
+        ]
+      },
+      "warm_median_speedup": 5.197419194094901,
+      "comparison": {
+        "peak_relative_differences": {
+          "gradient": 3.5668290104632216e-10,
+          "fractions": 0.0,
+          "occupations": 0.0,
+          "spectrum": 0.0
+        },
+        "pass_below_1e_minus_11": {
+          "gradient": false,
+          "fractions": true,
+          "occupations": true,
+          "spectrum": true
+        },
+        "all_pass": false,
+        "abs_gradient_difference": [
+          4.364684169644306e-10,
+          1.8231149923053636e-10,
+          9.00236774015184e-10,
+          1.730565690749586e-11,
+          1.1298703639361918e-10,
+          2.9076397539684606e-11
+        ],
+        "component_relative_gradient_difference": [
+          2.365332356857349e-10,
+          1.723347341307097e-10,
+          3.5668290104632216e-10,
+          1.0851963818626586e-10,
+          4.830234332363584e-10,
+          1.499332582298215e-08
+        ]
+      }
+    },
+    "three_level_default": {
+      "fixture": {
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "catalog_source": {
+          "repository": "https://github.com/dullemond/radmc3d-2.0",
+          "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+          "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+        },
+        "jax_version": "0.12.1",
+        "backend": "cpu",
+        "dtype": "float64",
+        "device_environment": {
+          "system": "Linux",
+          "machine": "x86_64",
+          "processor": "AMD EPYC 9V74 80-Core Processor",
+          "jax_device_kind": "cpu"
+        },
+        "grid_shape": [
+          4,
+          4,
+          4
+        ],
+        "cell_size_pc": [
+          0.0105,
+          0.009,
+          0.01875
+        ],
+        "angles": 8,
+        "angular_rule": [
+          2,
+          4
+        ],
+        "channels": 81,
+        "channel_velocity_range_m_s": [
+          -1375.0,
+          1375.0
+        ],
+        "ray_batch_size": 17,
+        "spectral_batch_size": 64,
+        "geometry_mode": "streamed",
+        "operation": "value_and_gradient",
+        "gradient_log_control_order": [
+          "hydrogen density",
+          "abundance",
+          "temperature",
+          "velocity scale",
+          "microturbulent width",
+          "abundance in voxel (0,0,0)"
+        ],
+        "linear_tolerance_override": null,
+        "levels": 3,
+        "peak_optical_depth_1_0_and_2_1": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "baseline": {
+        "tracing_and_lowering_seconds": 4.461147870999412,
+        "compilation_seconds": 30.38003229399692,
+        "first_execution_seconds": 0.5416376780012797,
+        "warm_seconds": [
+          0.54293546199915,
+          0.5147813129988208,
+          0.5113087449972227,
+          0.47260426600041683,
+          0.6231724560020666,
+          0.5623317569989013,
+          0.5875521340021805
+        ],
+        "warm_median_seconds": 0.54293546199915,
+        "compiler_estimated_temporary_bytes": 469848,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178438144,
+          "after_compile": 919076864,
+          "after_execution": 919076864
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.2408929756188687,
+          0.7845764323304689,
+          1.5590599067484632,
+          0.22429126616481385,
+          0.4474891823485154,
+          0.0028594652029993134
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 21,
+        "relative_balance_error": 1.1445676436995787e-11,
+        "same_population_spectrum_relative_error": 5.740334701675325e-16,
+        "peak_optical_depth_by_line": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "rate_blocks": {
+        "tracing_and_lowering_seconds": 3.9351495189985144,
+        "compilation_seconds": 32.860829919001844,
+        "first_execution_seconds": 0.20071638099761913,
+        "warm_seconds": [
+          0.2844798420010193,
+          0.1882980080008565,
+          0.20092603100056294,
+          0.20302395100225112,
+          0.22418788999857497,
+          0.21050091199867893,
+          0.19135508199906326
+        ],
+        "warm_median_seconds": 0.20302395100225112,
+        "compiler_estimated_temporary_bytes": 474736,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 177856512,
+          "after_compile": 919986176,
+          "after_execution": 919986176
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.2408929756386915,
+          0.7845764323393082,
+          1.5590599067859872,
+          0.22429126616422695,
+          0.44748918234300394,
+          0.0028594652061139925
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 21,
+        "relative_balance_error": 1.1445676436995787e-11,
+        "same_population_spectrum_relative_error": 5.740334701675325e-16,
+        "peak_optical_depth_by_line": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "warm_median_speedup": 2.6742434048735952,
+      "comparison": {
+        "peak_relative_differences": {
+          "gradient": 2.4068340002633325e-11,
+          "fractions": 0.0,
+          "occupations": 0.0,
+          "spectrum": 0.0
+        },
+        "pass_below_1e_minus_11": {
+          "gradient": false,
+          "fractions": true,
+          "occupations": true,
+          "spectrum": true
+        },
+        "all_pass": false,
+        "abs_gradient_difference": [
+          1.9822810060077245e-11,
+          8.839262655158109e-12,
+          3.7523983920095816e-11,
+          5.868916463924734e-13,
+          5.511480161146665e-12,
+          3.1146790875624664e-12
+        ],
+        "component_relative_gradient_difference": [
+          1.597463314690056e-11,
+          1.1266286228994133e-11,
+          2.4068340002633325e-11,
+          2.6166495754730515e-12,
+          1.2316454516780229e-11,
+          1.0892523134380014e-09
+        ]
+      }
+    },
+    "six_level_refined": {
+      "fixture": {
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "catalog_source": {
+          "repository": "https://github.com/dullemond/radmc3d-2.0",
+          "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+          "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+        },
+        "jax_version": "0.12.1",
+        "backend": "cpu",
+        "dtype": "float64",
+        "device_environment": {
+          "system": "Linux",
+          "machine": "x86_64",
+          "processor": "AMD EPYC 9V74 80-Core Processor",
+          "jax_device_kind": "cpu"
+        },
+        "grid_shape": [
+          4,
+          4,
+          4
+        ],
+        "cell_size_pc": [
+          0.0105,
+          0.009,
+          0.01875
+        ],
+        "angles": 8,
+        "angular_rule": [
+          2,
+          4
+        ],
+        "channels": 41,
+        "channel_velocity_range_m_s": [
+          -1375.0,
+          1375.0
+        ],
+        "ray_batch_size": 32,
+        "spectral_batch_size": 64,
+        "geometry_mode": "streamed",
+        "operation": "value_and_gradient",
+        "gradient_log_control_order": [
+          "hydrogen density",
+          "abundance",
+          "temperature",
+          "velocity scale",
+          "microturbulent width",
+          "abundance in voxel (0,0,0)"
+        ],
+        "linear_tolerance_override": 1e-12,
+        "levels": 6,
+        "peak_optical_depth_1_0_and_2_1": [
+          6.356665362558036,
+          14.008434432401838
+        ]
+      },
+      "baseline": {
+        "tracing_and_lowering_seconds": 3.839619259000756,
+        "compilation_seconds": 34.12866557899906,
+        "first_execution_seconds": 1.702682144001301,
+        "warm_seconds": [
+          1.539592877998075,
+          1.7358591219999653,
+          1.6293149340017408,
+          1.4889580960007152,
+          1.5240500769978098,
+          1.3959547260019463,
+          1.3940392139993492
+        ],
+        "warm_median_seconds": 1.5240500769978098,
+        "compiler_estimated_temporary_bytes": 940688,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178544640,
+          "after_compile": 991969280,
+          "after_execution": 991969280
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.8452731000130602,
+          1.0578917835807902,
+          2.5239134584873564,
+          0.15947027832783076,
+          0.23391626278042277,
+          0.0019392894092412382
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 25,
+        "relative_balance_error": 1.1866831918065305e-11,
+        "same_population_spectrum_relative_error": 5.34964805129448e-16,
+        "peak_optical_depth_by_line": [
+          6.356665362558036,
+          14.008434432401838,
+          9.63904476637452,
+          2.7259488902346156,
+          0.20979216964497882
+        ]
+      },
+      "rate_blocks": {
+        "tracing_and_lowering_seconds": 4.66325353099819,
+        "compilation_seconds": 30.204257952998887,
+        "first_execution_seconds": 0.22883897999781766,
+        "warm_seconds": [
+          0.23121771199657815,
+          0.2586620510010107,
+          0.24109269099790254,
+          0.2737361669969687,
+          0.24839898700156482,
+          0.2715966549985751,
+          0.3095387299981667
+        ],
+        "warm_median_seconds": 0.2586620510010107,
+        "compiler_estimated_temporary_bytes": 947240,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178708480,
+          "after_compile": 958861312,
+          "after_execution": 958861312
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.845273100011474,
+          1.0578917835801154,
+          2.5239134584828964,
+          0.15947027832786753,
+          0.2339162627808427,
+          0.0019392894093842486
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 25,
+        "relative_balance_error": 1.1866831918065305e-11,
+        "same_population_spectrum_relative_error": 5.34964805129448e-16,
+        "peak_optical_depth_by_line": [
+          6.356665362558036,
+          14.008434432401838,
+          9.63904476637452,
+          2.7259488902346156,
+          0.20979216964497882
+        ]
+      },
+      "warm_median_speedup": 5.892051312126396,
+      "comparison": {
+        "peak_relative_differences": {
+          "gradient": 1.7670922588594458e-12,
+          "fractions": 0.0,
+          "occupations": 0.0,
+          "spectrum": 0.0
+        },
+        "pass_below_1e_minus_11": {
+          "gradient": true,
+          "fractions": true,
+          "occupations": true,
+          "spectrum": true
+        },
+        "all_pass": true,
+        "abs_gradient_difference": [
+          1.5862866575844237e-12,
+          6.747935543671701e-13,
+          4.459987934524179e-12,
+          3.677613769070831e-14,
+          4.1994185906446546e-13,
+          1.4301038651909348e-13
+        ],
+        "component_relative_gradient_difference": [
+          8.596487195164751e-13,
+          6.378663345726201e-13,
+          1.7670922588594458e-12,
+          2.306143695009162e-13,
+          1.795265767642094e-12,
+          7.374370521367792e-11
+        ]
+      }
+    },
+    "three_level_refined": {
+      "fixture": {
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "catalog_source": {
+          "repository": "https://github.com/dullemond/radmc3d-2.0",
+          "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+          "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+        },
+        "jax_version": "0.12.1",
+        "backend": "cpu",
+        "dtype": "float64",
+        "device_environment": {
+          "system": "Linux",
+          "machine": "x86_64",
+          "processor": "AMD EPYC 9V74 80-Core Processor",
+          "jax_device_kind": "cpu"
+        },
+        "grid_shape": [
+          4,
+          4,
+          4
+        ],
+        "cell_size_pc": [
+          0.0105,
+          0.009,
+          0.01875
+        ],
+        "angles": 8,
+        "angular_rule": [
+          2,
+          4
+        ],
+        "channels": 81,
+        "channel_velocity_range_m_s": [
+          -1375.0,
+          1375.0
+        ],
+        "ray_batch_size": 17,
+        "spectral_batch_size": 64,
+        "geometry_mode": "streamed",
+        "operation": "value_and_gradient",
+        "gradient_log_control_order": [
+          "hydrogen density",
+          "abundance",
+          "temperature",
+          "velocity scale",
+          "microturbulent width",
+          "abundance in voxel (0,0,0)"
+        ],
+        "linear_tolerance_override": 1e-12,
+        "levels": 3,
+        "peak_optical_depth_1_0_and_2_1": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "baseline": {
+        "tracing_and_lowering_seconds": 3.141944481001701,
+        "compilation_seconds": 21.61335926600077,
+        "first_execution_seconds": 0.4341605580011674,
+        "warm_seconds": [
+          0.4332858599991596,
+          0.43365438700129744,
+          0.46753287100000307,
+          0.4351220540011127,
+          0.4628744709989405,
+          0.4643723030021647,
+          0.4306534070019552
+        ],
+        "warm_median_seconds": 0.4351220540011127,
+        "compiler_estimated_temporary_bytes": 469848,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178339840,
+          "after_compile": 958914560,
+          "after_execution": 958914560
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.240892975649386,
+          0.7845764323442989,
+          1.559059906803269,
+          0.2242912661640302,
+          0.4474891823397392,
+          0.0028594652063113437
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 21,
+        "relative_balance_error": 1.1445676436995787e-11,
+        "same_population_spectrum_relative_error": 5.740334701675325e-16,
+        "peak_optical_depth_by_line": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "rate_blocks": {
+        "tracing_and_lowering_seconds": 2.911602739997761,
+        "compilation_seconds": 21.78014679899934,
+        "first_execution_seconds": 0.17297269200207666,
+        "warm_seconds": [
+          0.17263332500078832,
+          0.17641687599825673,
+          0.27492890899884515,
+          0.1714902469975641,
+          0.17672196100102155,
+          0.176704145000258,
+          0.17405337699892698
+        ],
+        "warm_median_seconds": 0.17641687599825673,
+        "compiler_estimated_temporary_bytes": 474736,
+        "linux_process_peak_rss_bytes_including_compilation": {
+          "before_lowering": 178847744,
+          "after_compile": 947609600,
+          "after_execution": 947609600
+        },
+        "gradient_of_1e17_mean_spectrum": [
+          1.240892975649305,
+          0.7845764323442396,
+          1.559059906803386,
+          0.2242912661640306,
+          0.4474891823397784,
+          0.0028594652063106294
+        ],
+        "checks": {
+          "converged_finite_depth": true,
+          "same_population_camera_matches_scipy": true
+        },
+        "iterations": 21,
+        "relative_balance_error": 1.1445676436995787e-11,
+        "same_population_spectrum_relative_error": 5.740334701675325e-16,
+        "peak_optical_depth_by_line": [
+          6.647722888436615,
+          16.350528155296864
+        ]
+      },
+      "warm_median_speedup": 2.466442348777406,
+      "comparison": {
+        "peak_relative_differences": {
+          "gradient": 7.505645311309865e-14,
+          "fractions": 0.0,
+          "occupations": 0.0,
+          "spectrum": 0.0
+        },
+        "pass_below_1e_minus_11": {
+          "gradient": true,
+          "fractions": true,
+          "occupations": true,
+          "spectrum": true
+        },
+        "all_pass": true,
+        "abs_gradient_difference": [
+          8.104628079763643e-14,
+          5.928590951498336e-14,
+          1.170175067954915e-13,
+          4.163336342344337e-16,
+          3.9190872769268026e-14,
+          7.142723912334503e-16
+        ],
+        "component_relative_gradient_difference": [
+          6.531286935138235e-14,
+          7.55642243010515e-14,
+          7.505645311309865e-14,
+          1.856218663146508e-15,
+          8.757948642323567e-14,
+          2.4979230020247326e-13
+        ]
+      }
+    }
+  },
+  "linear_tolerance_sensitivity": {
+    "six_base": {
+      "peak_relative_differences": {
+        "gradient": 3.8650106518528685e-10,
+        "fractions": 0.0,
+        "occupations": 0.0,
+        "spectrum": 0.0
+      },
+      "pass_below_1e_minus_11": {
+        "gradient": false,
+        "fractions": true,
+        "occupations": true,
+        "spectrum": true
+      },
+      "all_pass": false,
+      "abs_gradient_difference": [
+        4.4604830939931617e-10,
+        1.8522916533925127e-10,
+        9.754952401408445e-10,
+        1.7476575742136902e-11,
+        1.1511069875069779e-10,
+        2.9221525373046564e-11
+      ],
+      "component_relative_gradient_difference": [
+        2.417248207846086e-10,
+        1.7509273463896365e-10,
+        3.8650106518528685e-10,
+        1.0959142935845048e-10,
+        4.921021624680804e-10,
+        1.506816116965219e-08
+      ]
+    },
+    "six_final": {
+      "peak_relative_differences": {
+        "gradient": 2.8051072018013155e-11,
+        "fractions": 0.0,
+        "occupations": 0.0,
+        "spectrum": 0.0
+      },
+      "pass_below_1e_minus_11": {
+        "gradient": false,
+        "fractions": true,
+        "occupations": true,
+        "spectrum": true
+      },
+      "all_pass": false,
+      "abs_gradient_difference": [
+        7.993605777301127e-12,
+        2.2428725543477412e-12,
+        7.079847819113638e-11,
+        1.3414269695033454e-13,
+        1.7037204980141496e-12,
+        2.8813821988105115e-13
+      ],
+      "component_relative_gradient_difference": [
+        4.331936436536913e-12,
+        2.120134203857238e-12,
+        2.8051072018013155e-11,
+        8.41176790790695e-13,
+        7.283463226369916e-12,
+        1.485792777946119e-10
+      ]
+    },
+    "three_base": {
+      "peak_relative_differences": {
+        "gradient": 3.515305299190578e-11,
+        "fractions": 0.0,
+        "occupations": 0.0,
+        "spectrum": 0.0
+      },
+      "pass_below_1e_minus_11": {
+        "gradient": false,
+        "fractions": true,
+        "occupations": true,
+        "spectrum": true
+      },
+      "all_pass": false,
+      "abs_gradient_difference": [
+        3.051736641168645e-11,
+        1.3829937195453113e-11,
+        5.4805715521411e-11,
+        7.836509219316667e-13,
+        8.7762019873594e-12,
+        3.312030337487837e-12
+      ],
+      "component_relative_gradient_difference": [
+        2.4593068871000786e-11,
+        1.762726564973349e-11,
+        3.515305299190578e-11,
+        3.4938985156852337e-12,
+        1.9612098646658234e-11,
+        1.1582691512306575e-09
+      ]
+    },
+    "three_final": {
+      "peak_relative_differences": {
+        "gradient": 1.1159769443230796e-11,
+        "fractions": 0.0,
+        "occupations": 0.0,
+        "spectrum": 0.0
+      },
+      "pass_below_1e_minus_11": {
+        "gradient": false,
+        "fractions": true,
+        "occupations": true,
+        "spectrum": true
+      },
+      "all_pass": false,
+      "abs_gradient_difference": [
+        1.0613510070811571e-11,
+        4.93138863078002e-12,
+        1.7398749108110678e-11,
+        1.9634294190495893e-13,
+        3.2255309534434673e-12,
+        1.96636977534137e-13
+      ],
+      "component_relative_gradient_difference": [
+        8.55312285514227e-12,
+        6.285415196637377e-12,
+        1.1159769443230796e-11,
+        8.753927215398915e-13,
+        7.208064643212587e-12,
+        6.87670467541181e-11
+      ]
+    }
+  },
+  "independent_excitation": {
+    "3_levels": {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "dtype": "float64",
+      "device_environment": {
+        "system": "Linux",
+        "machine": "x86_64",
+        "processor": "AMD EPYC 9V74 80-Core Processor",
+        "jax_device_kind": "cpu"
+      },
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "catalog_source": {
+        "repository": "https://github.com/dullemond/radmc3d-2.0",
+        "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+        "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+      },
+      "grid_shape": [
+        2,
+        2,
+        3
+      ],
+      "cell_size_pc": [
+        0.021,
+        0.018,
+        0.025
+      ],
+      "angular_rule": "gauss_legendre_azimuth",
+      "angles": 16,
+      "channels": 81,
+      "levels": 3,
+      "ray_batch_size": 5,
+      "hydrogen_density_m3_range": [
+        1600000000.0,
+        4310000000.0
+      ],
+      "kinetic_temperature_k_range": [
+        9.6,
+        18.4
+      ],
+      "peak_optical_depth_1_0_and_2_1": [
+        6.055718845218681,
+        14.801263674681216
+      ],
+      "iterations": 17,
+      "peak_optical_depth_by_line": [
+        6.055718845218681,
+        14.801263674681216
+      ],
+      "peak_relative_spectrum_error_by_line": [
+        5.508017648367663e-11,
+        4.8171729737995004e-11
+      ],
+      "peak_relative_spectrum_jvp_error_by_line": [
+        1.947301969318208e-09,
+        2.67979201775524e-09
+      ],
+      "minimum_profile_coverage": 0.9999999999999998,
+      "maximum_profile_coverage": 1.0000000000000004,
+      "relative_balance_error": 1.0819863151260991e-11,
+      "scipy_scaled_balance_residual": 3.2391961839645277e-13,
+      "max_absolute_population_error": 8.457290423535824e-12,
+      "peak_relative_occupation_error": 2.799673825770246e-11,
+      "peak_relative_spectrum_error": 4.8171729737995004e-11,
+      "peak_relative_contrast_error": 4.937796431090426e-11,
+      "peak_relative_jvp_errors_population_occupation_spectrum": [
+        4.1409344134734103e-10,
+        2.9280711555908576e-10,
+        2.67979201775524e-09
+      ],
+      "projected_vjp_relative_error": 1.3504916025777256e-09,
+      "remote_population_partial_derivative": -0.0005735318926725075,
+      "remote_population_partial_relative_error": 3.146871817478913e-09,
+      "plane_parallel_limit": {
+        "all_converged": true,
+        "max_absolute_fraction_error": 1.1102230246251565e-16,
+        "peak_relative_occupation_error": 2.1018517340100187e-15,
+        "peak_relative_spectrum_error": 9.651007111366727e-16
+      },
+      "compile_seconds": 7.793927300997893,
+      "warm_median_seconds": 0.010941133001324488,
+      "geometry_mode": "streamed",
+      "explicit_path_table_bytes": 0,
+      "compiler_estimated_temporary_bytes": 31536,
+      "checks": {
+        "converged_finite_depth_and_resolved_profiles": true,
+        "populations_radiation_and_spectra_match_independent_solution": true,
+        "implicit_jvp_and_projected_vjp_match_independent_reference": true,
+        "abundance_perturbation_changes_a_different_voxels_population": true,
+        "wide_box_recovers_the_plane_parallel_limit": true
+      }
+    },
+    "6_levels": {
+      "jax_version": "0.12.1",
+      "backend": "cpu",
+      "dtype": "float64",
+      "device_environment": {
+        "system": "Linux",
+        "machine": "x86_64",
+        "processor": "AMD EPYC 9V74 80-Core Processor",
+        "jax_device_kind": "cpu"
+      },
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "catalog_source": {
+        "repository": "https://github.com/dullemond/radmc3d-2.0",
+        "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+        "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+      },
+      "grid_shape": [
+        2,
+        2,
+        3
+      ],
+      "cell_size_pc": [
+        0.021,
+        0.018,
+        0.025
+      ],
+      "angular_rule": "gauss_legendre_azimuth",
+      "angles": 16,
+      "channels": 81,
+      "levels": 6,
+      "ray_batch_size": 5,
+      "hydrogen_density_m3_range": [
+        1600000000.0,
+        4310000000.0
+      ],
+      "kinetic_temperature_k_range": [
+        9.6,
+        18.4
+      ],
+      "peak_optical_depth_1_0_and_2_1": [
+        5.770361960273458,
+        12.627784123777442
+      ],
+      "iterations": 19,
+      "peak_optical_depth_by_line": [
+        5.770361960273458,
+        12.627784123777442,
+        9.391429313388686,
+        2.9906531552182054,
+        0.27222189536078245
+      ],
+      "peak_relative_spectrum_error_by_line": [
+        3.978753907942516e-11,
+        5.236222429659584e-11,
+        7.556391995760537e-11,
+        7.580070110863788e-11,
+        6.526785614257134e-11
+      ],
+      "peak_relative_spectrum_jvp_error_by_line": [
+        2.142736547600999e-09,
+        2.21462405043086e-09,
+        1.629821482110534e-09,
+        2.262171304307126e-09,
+        3.436088368920506e-09
+      ],
+      "minimum_profile_coverage": 0.9999999999999998,
+      "maximum_profile_coverage": 1.0000000000000004,
+      "relative_balance_error": 2.2266113093750527e-11,
+      "scipy_scaled_balance_residual": 8.130839915980699e-14,
+      "max_absolute_population_error": 6.536771124387997e-12,
+      "peak_relative_occupation_error": 1.968575717711362e-11,
+      "peak_relative_spectrum_error": 7.556391995760537e-11,
+      "peak_relative_contrast_error": 7.609266981973171e-11,
+      "peak_relative_jvp_errors_population_occupation_spectrum": [
+        6.079665944925641e-10,
+        4.1565125403661863e-10,
+        2.2102869475622666e-09
+      ],
+      "projected_vjp_relative_error": 6.047621373469417e-10,
+      "remote_population_partial_derivative": -0.0006858655286767767,
+      "remote_population_partial_relative_error": 2.7949664459978264e-09,
+      "plane_parallel_limit": {
+        "all_converged": true,
+        "max_absolute_fraction_error": 1.1102230246251565e-16,
+        "peak_relative_occupation_error": 4.44874038853474e-16,
+        "peak_relative_spectrum_error": 3.672420638606027e-16
+      },
+      "compile_seconds": 9.511862807001307,
+      "warm_median_seconds": 0.043477248000272084,
+      "geometry_mode": "streamed",
+      "explicit_path_table_bytes": 0,
+      "compiler_estimated_temporary_bytes": 54064,
+      "checks": {
+        "converged_finite_depth_and_resolved_profiles": true,
+        "populations_radiation_and_spectra_match_independent_solution": true,
+        "implicit_jvp_and_projected_vjp_match_independent_reference": true,
+        "abundance_perturbation_changes_a_different_voxels_population": true,
+        "wide_box_recovers_the_plane_parallel_limit": true,
+        "each_transition_spectrum_and_jvp_match_scipy": true
+      }
+    }
+  },
+  "early_screen_scope": "Separate one-core screening of candidate algorithms, six levels and five lines. Timings are exploratory. Parallelizing lines, sparse updates and two-history changes were discarded. LU factors avoid forming explicit inverses. Only paired_scaling measures the final implementation.",
+  "early_screen": {
+    "Forward-only screen": {
+      "grid_shape": [
+        6,
+        6,
+        6
+      ],
+      "angles": 8,
+      "channels": 41,
+      "ray_batch_size": 32,
+      "operation": "forward",
+      "candidates": {
+        "unchanged forward solve": {
+          "iterations": 30,
+          "compiler_estimated_temporary_bytes": 561280,
+          "warm_median_seconds": 0.23128239599998324,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "two-line tiles": {
+          "iterations": 30,
+          "compiler_estimated_temporary_bytes": 643648,
+          "warm_median_seconds": 0.2765888559999894,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "five-line tiles": {
+          "iterations": 30,
+          "compiler_estimated_temporary_bytes": 633024,
+          "warm_median_seconds": 0.23578771600000437,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 6.596870438641517e-16,
+            "occupations": 1.1234762690109421e-15,
+            "spectrum": 1.0639588978570444e-15
+          }
+        },
+        "parallel lines": {
+          "iterations": 30,
+          "compiler_estimated_temporary_bytes": 649024,
+          "warm_median_seconds": 0.4893541769999956,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 6.596870438641517e-16,
+            "occupations": 1.1234762690109421e-15,
+            "spectrum": 1.0639588978570444e-15
+          }
+        },
+        "sparse radiative updates": {
+          "iterations": 30,
+          "compiler_estimated_temporary_bytes": 627512,
+          "warm_median_seconds": 0.2261774720000176,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 9.895305657962275e-16,
+            "occupations": 1.6477651945493818e-15,
+            "spectrum": 1.5959383467855665e-15
+          }
+        },
+        "two histories every step": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 588368,
+          "warm_median_seconds": 0.2621661539999991,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 4.154741986608621e-11,
+            "occupations": 4.596268743834252e-11,
+            "spectrum": 1.4407251855424533e-10
+          }
+        },
+        "two histories every other step": {
+          "iterations": 23,
+          "compiler_estimated_temporary_bytes": 588368,
+          "warm_median_seconds": 0.21071029699999144,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "fractions": 8.482805749208484e-12,
+            "occupations": 6.822197295942045e-12,
+            "spectrum": 2.7173793973641674e-11
+          }
+        }
+      }
+    },
+    "Value and gradient screen": {
+      "grid_shape": [
+        4,
+        4,
+        4
+      ],
+      "angles": 8,
+      "channels": 41,
+      "ray_batch_size": 32,
+      "operation": "value_and_gradient",
+      "candidates": {
+        "unchanged implicit solve": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 940688,
+          "warm_median_seconds": 1.0001716525000006,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 0.0,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "positive diagonal rates": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 943768,
+          "warm_median_seconds": 0.6027115440000159,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 2.052033467044988e-10,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "signed diagonal rates": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 943768,
+          "warm_median_seconds": 0.5119592570000009,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 4.38144921662291e-10,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "triangular rate approximation": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 943256,
+          "warm_median_seconds": 0.43791733899996643,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 4.630369401784184e-10,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "explicit block inverse": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 977688,
+          "warm_median_seconds": 0.2134604059999674,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 3.566834289042111e-10,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        }
+      }
+    },
+    "Reversed order pre-integration check": {
+      "grid_shape": [
+        4,
+        4,
+        4
+      ],
+      "angles": 8,
+      "channels": 41,
+      "ray_batch_size": 32,
+      "operation": "value_and_gradient",
+      "candidates": {
+        "unchanged implicit solve": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 940688,
+          "warm_median_seconds": 1.362251037000533,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 0.0,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        },
+        "prototype LU factorization with identity fallback": {
+          "iterations": 25,
+          "compiler_estimated_temporary_bytes": 982376,
+          "warm_median_seconds": 0.20753223700012313,
+          "checks": {
+            "converged_finite_depth": true,
+            "same_population_camera_matches_scipy": true
+          },
+          "peak_relative_differences": {
+            "gradient": 3.5668325295158144e-10,
+            "fractions": 0.0,
+            "occupations": 0.0,
+            "spectrum": 0.0
+          }
+        }
+      }
+    }
+  }
+}

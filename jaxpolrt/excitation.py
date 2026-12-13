@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from jax import Array, lax, vmap
 import jax.numpy as jnp
+from jax.scipy.linalg import lu_factor, lu_solve
 from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
@@ -35,35 +36,70 @@ def _checked_linear_solution(matvec, solution, rhs, tolerance):
     return solution * _convergence_multiplier(valid, solution.dtype)
 
 
-def _solve_implicit_linear(linear, rhs, solve_normalized, tolerance):
+def _solve_implicit_linear(linear, rhs, solve_normalized, tolerance, *, transpose_solve=None):
     """Solve and validate each tangent or adjoint system at unit RHS scale."""
-    def checked_solve(matvec, vector):
+    def checked_solve(matvec, vector, solver):
         scale = jnp.max(jnp.abs(vector))
 
         def nonzero(value):
             normalized = value / scale
-            solution = solve_normalized(matvec, normalized)
-            return scale * _checked_linear_solution(matvec, solution, normalized, tolerance)
+            solution = solver(matvec, normalized)
+            physical = scale * _checked_linear_solution(matvec, solution, normalized, tolerance)
+            # A finite normalized residual can still give an unrepresentable
+            # physical derivative. Reject the entire vector after rescaling.
+            return jnp.where(jnp.all(jnp.isfinite(physical)), physical, jnp.nan)
 
-        return lax.cond(scale == 0, jnp.zeros_like, nonzero, vector)
+        def zero_or_invalid(value):
+            return jnp.where(scale == 0, jnp.zeros_like(value), jnp.nan)
 
-    return lax.custom_linear_solve(linear, rhs, solve=checked_solve, transpose_solve=checked_solve)
+        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
+
+    if transpose_solve is None:
+        transpose_solve = solve_normalized
+    return lax.custom_linear_solve(
+        linear, rhs,
+        solve=lambda matvec, vector: checked_solve(matvec, vector, solve_normalized),
+        transpose_solve=lambda matvec, vector: checked_solve(matvec, vector, transpose_solve),
+    )
 
 
-def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None):
-    """Solve both implicit systems with optional diagonal right preconditioning."""
-    def solve(matvec, vector):
+def _rate_factors(blocks):
+    """Factor one normalized rate matrix per cell for use only in Krylov solves."""
+    lu, pivots = lu_factor(lax.stop_gradient(blocks))
+    # Skip a nonfinite or weak-pivot block instead of amplifying its error.
+    # Each matrix has a normalization row of ones or is the identity.
+    resolved = jnp.all(jnp.isfinite(lu), axis=(-2, -1))
+    diagonal = jnp.abs(jnp.diagonal(lu, axis1=-2, axis2=-1))
+    resolved &= jnp.min(diagonal, axis=-1) > jnp.sqrt(jnp.finfo(lu.dtype).eps)
+    size = blocks.shape[-1]
+    return (
+        jnp.where(resolved[..., None, None], lu, jnp.eye(size, dtype=lu.dtype)),
+        jnp.where(resolved[..., None], pivots, jnp.arange(size, dtype=pivots.dtype)),
+    )
+
+
+def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None, rate_blocks=None):
+    """Use diagonal or local rate-block right preconditioning in both orientations."""
+    if inverse is not None and rate_blocks is not None:
+        raise ValueError("choose one right preconditioner")
+    factors = None if rate_blocks is None else _rate_factors(rate_blocks)
+
+    def solve(matvec, vector, *, transpose=False):
         def precondition(value):
+            if factors is not None:
+                return lu_solve(factors, value[..., None], trans=int(transpose))[..., 0]
             return value if inverse is None else inverse * value
 
-        operator = matvec if inverse is None else lambda value: matvec(precondition(value))
         solution, _ = gmres(
-            operator, vector, tol=tolerance, atol=0, maxiter=max_iterations,
+            lambda value: matvec(precondition(value)), vector, tol=tolerance, atol=0, maxiter=max_iterations,
             restart=restart, solve_method="incremental",
         )
         return precondition(solution)
 
-    return _solve_implicit_linear(linear, rhs, solve, tolerance)
+    return _solve_implicit_linear(
+        linear, rhs, solve, tolerance,
+        transpose_solve=lambda matvec, vector: solve(matvec, vector, transpose=True),
+    )
 
 
 def _blackbody_occupation(line_temperature, bath):
