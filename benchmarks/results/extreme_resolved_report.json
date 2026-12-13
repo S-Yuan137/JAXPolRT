@@ -1,0 +1,934 @@
+{
+  "baseline_revision": "d35a16308ecb6c7d88c08a4df98f2483493e5e17",
+  "baseline_voigt_sha256": "756ede6fac291d464e4c365358c6e1c86573141db750c21484be640762d903b0",
+  "source_sha256": {
+    "jaxpolrt/voigt.py": "5754fc1107ff6310f6b5bfb8e01e3f53d6f3c5e690e0b6c9340db751819df450",
+    "jaxpolrt/anomalous.py": "2ce067b998a5541a1a9076a5ca1d0a1571a19381d59debcf237f6d16d8aab0c7",
+    "benchmarks/anomalous_cn.py": "d0b8c05205f39ba324dd3a46553c6bc7ad8e84a7336be9f728182c1405548d1f",
+    "benchmarks/solver_resources.py": "8cc58a9b049173c7f5ec13262f6572173f8597922b625d0c2c005a4e79527888",
+    "benchmarks/scientific_stress.py": "a13728cd798a5d4eae52ba898801f81c68e67a24a44a2f48d58d3bc28cad7736"
+  },
+  "change": "Compute the Weideman transform and both divisions from a shared squared denominator. Compare the squared component-capped norm with 6.5² and scale the wing reciprocal. Preserve coefficients, series orders and analytic derivatives.",
+  "environment": {
+    "cpu": "AMD EPYC 9V74, affinity to logical CPU 1, shared four-core quota",
+    "jax": "0.12.1",
+    "jaxlib": "0.12.1",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "python": "3.12.14",
+    "precision": "FP64",
+    "device": "CPU"
+  },
+  "timing_method": "benchmarks/solver_resources.py --fixture cn-cats --repeats 8. Each entry uses a fresh process, compilation cache disabled, with synchronized full-spectrum outputs. Process RSS includes the runtime and compilation. Temporary bytes are XLA estimates. Concurrent jobs cause timing variation. No accelerator execution.",
+  "timed_objective": "1e16 * mean(I - 0.8 Q + 0.6 U - 0.4 V). Independent validation uses the windowed quadratic in benchmarks/anomalous_cn.py.",
+  "profile_checks": {
+    "driver": "benchmarks/scientific_stress.py _voigt_stress and _voigt_moment_stress. Additional grids use the same Cauchy kernels, directions, projections and acceptance thresholds. Mirror positive real parts across the imaginary axis.",
+    "dense_grid": {
+      "real_nonnegative": "np.r_[np.linspace(0,6.5,311),np.geomspace(6.5,1e5,101)[1:]]",
+      "imaginary": [
+        0,
+        1e-13,
+        1e-08,
+        1e-06,
+        1.01e-06,
+        0.0001,
+        0.01,
+        0.25,
+        1,
+        2,
+        10,
+        10000.0
+      ]
+    },
+    "annulus_grid": "np.linspace(6.2,6.8,101)[:,None] * np.exp(1j*np.linspace(0,np.pi/2,161)). Include both signs of each nonzero real part.",
+    "extreme_wofz_inputs": [
+      "1e200+1e200j",
+      "1e180+0j",
+      "1j*1e180",
+      "-1e195+1e191j"
+    ],
+    "max_relative_tolerances": {
+      "cauchy_64_vs_128": 5e-10,
+      "orders_zero_to_four": 5e-09,
+      "jvp": 3e-08,
+      "projected_vjp": 3e-08
+    },
+    "base": {
+      "voigt": {
+        "points": 90,
+        "complex_relative_error": 1.8479637798324708e-14,
+        "analytic_jvp_relative_error": 2.9617615941359787e-12,
+        "gaussian_axis_absolute_error": 5.551115123125783e-17,
+        "faraday_phase_rad": 1000000.7,
+        "faraday_absolute_error": 5.551115123125783e-17,
+        "faraday_jvp_absolute_error": 7.850462293418876e-17,
+        "pass": true
+      },
+      "moments": {
+        "points": 171,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 7.984092026921222e-14,
+        "orders_zero_to_four_max_relative_error": [
+          2.7213199900818714e-15,
+          3.618678350878978e-14,
+          1.7168678618875583e-12,
+          4.501976000160275e-11,
+          8.575476142961012e-10
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          3.618941530445864e-14,
+          1.7169518042673716e-12,
+          4.501984051531095e-11,
+          8.575476465401618e-10,
+          1.270125403342616e-08
+        ],
+        "projected_vjp_max_relative_error": 1.2237647280101011e-09,
+        "pass": true
+      },
+      "dense": {
+        "points": 9852,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 1.0890174390193417e-13,
+        "orders_zero_to_four_max_relative_error": [
+          3.66137473405618e-15,
+          7.24555483422288e-14,
+          2.8840276668795914e-12,
+          6.971110708050217e-11,
+          1.224687808903433e-09
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          7.236192677594479e-14,
+          2.8840897599930393e-12,
+          6.97112087785559e-11,
+          1.224687793242221e-09,
+          1.6686456331847793e-08
+        ],
+        "projected_vjp_max_relative_error": 1.8848810190062746e-09,
+        "pass": true
+      },
+      "extreme_wofz_maximum_relative_error": 2.0566388454906254e-20,
+      "annulus": {
+        "points": 32522,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 1.478835390799903e-13,
+        "orders_zero_to_four_max_relative_error": [
+          3.2879368234506177e-15,
+          5.995317914055144e-14,
+          2.5080160014443916e-12,
+          6.35120039418758e-11,
+          1.2493166052152722e-09
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          5.987887399916833e-14,
+          2.508098944163886e-12,
+          6.351196625960658e-11,
+          1.2493165679255336e-09,
+          2.254783251517857e-08
+        ],
+        "projected_vjp_max_relative_error": 1.7227817578191872e-09,
+        "pass": true
+      }
+    },
+    "final": {
+      "voigt": {
+        "points": 90,
+        "complex_relative_error": 1.8479637798324708e-14,
+        "analytic_jvp_relative_error": 2.9617615941359787e-12,
+        "gaussian_axis_absolute_error": 5.551115123125783e-17,
+        "faraday_phase_rad": 1000000.7,
+        "faraday_absolute_error": 5.551115123125783e-17,
+        "faraday_jvp_absolute_error": 7.850462293418876e-17,
+        "pass": true
+      },
+      "moments": {
+        "points": 171,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 7.984092026921222e-14,
+        "orders_zero_to_four_max_relative_error": [
+          3.0472328366355322e-15,
+          3.830323690260684e-14,
+          1.8118768843558295e-12,
+          4.754835437570069e-11,
+          9.056215430123611e-10
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          3.8348806139534716e-14,
+          1.8118437939747355e-12,
+          4.7548277622584087e-11,
+          9.056215354920287e-10,
+          1.3413174002575822e-08
+        ],
+        "projected_vjp_max_relative_error": 1.2923576755755326e-09,
+        "pass": true
+      },
+      "dense": {
+        "points": 9852,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 1.0890174390193417e-13,
+        "orders_zero_to_four_max_relative_error": [
+          3.849961229416135e-15,
+          6.50671618374651e-14,
+          2.6941748100622385e-12,
+          6.89098233738704e-11,
+          1.284353404150053e-09
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          6.499154566293449e-14,
+          2.694182576424669e-12,
+          6.890982789479873e-11,
+          1.2843534770253522e-09,
+          1.8602376271655196e-08
+        ],
+        "projected_vjp_max_relative_error": 1.8706480594897755e-09,
+        "pass": true
+      },
+      "extreme_wofz_maximum_relative_error": 1.6847985422259203e-16,
+      "annulus": {
+        "points": 32522,
+        "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+        "cauchy_64_vs_128_max_relative_error": 1.478835390799903e-13,
+        "orders_zero_to_four_max_relative_error": [
+          3.2776519051223685e-15,
+          5.803936732648627e-14,
+          2.324186556846126e-12,
+          6.130549695096239e-11,
+          1.3225707175995194e-09
+        ],
+        "orders_zero_to_four_jvp_max_relative_error": [
+          5.816578262622161e-14,
+          2.324103078452269e-12,
+          6.130553805316865e-11,
+          1.3225707240112592e-09,
+          2.3428509965805227e-08
+        ],
+        "projected_vjp_max_relative_error": 1.66777455245902e-09,
+        "pass": true
+      }
+    }
+  },
+  "cn_reference": {
+    "polaris_catalog_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+    "gas_catalog_sha256": "8c12dede498e00619074a30b38b2e945ee8dcae2e071fc60760e856cb0544179",
+    "zeeman_catalog_sha256": "69a2c6a054f7243cd1ca4eb9b9d302e6093e4e96e07933956f59554e3c1cd818",
+    "reference_method": "SciPy wofz, projected dipole coherencies and layer-by-layer DOP853 integration",
+    "references": {
+      "cn_centroid_separations": "https://doi.org/10.1051/0004-6361/201935459",
+      "cn_anomalous_moments": "https://doi.org/10.1051/0004-6361/202345840",
+      "voigt_rational_approximation": "https://doi.org/10.1137/0731077",
+      "CATS": "https://doi.org/10.3847/1538-4357/abc484"
+    },
+    "rest_frequencies_hz": [
+      113488142000.0,
+      113490985000.0
+    ],
+    "natural_hwhm_hz": [
+      9.48961348185426e-07,
+      9.485634608276962e-07
+    ],
+    "cn_abundance_per_h2": 1e-08,
+    "overlap": {
+      "layer_velocities_toward_observer_m_s": [
+        -3754.967665907561,
+        3810.06173188561
+      ],
+      "layer_temperature_k": [
+        22.0,
+        12.0
+      ],
+      "layer_h2_density_per_cm3": [
+        20000.0,
+        60000.0
+      ],
+      "layer_field_xyz_microgauss": [
+        [
+          130.0,
+          85.0,
+          150.00000000000003
+        ],
+        [
+          -105.0,
+          155.0,
+          -120.0
+        ]
+      ],
+      "layer_lengths_pc": [
+        0.12,
+        0.07
+      ],
+      "peak_scalar_tau_in_overlap": 1.6108451651959503,
+      "full_iquv_peak_normalized_error": [
+        1.4649111972207173e-12,
+        2.5413265974343827e-12,
+        2.526603453586978e-12,
+        4.262261354490729e-12
+      ],
+      "no_dispersion_iquv_peak_normalized_error": [
+        1.465772150132763e-12,
+        2.5344094016198623e-12,
+        2.5346152682727126e-12,
+        4.262266471069879e-12
+      ],
+      "omit_dispersion_peak_normalized_change_in_overlap": [
+        9.953690613513271e-11,
+        0.0006227479962799151,
+        0.0008109240675419026,
+        0.00011631741836155147
+      ],
+      "omit_dispersion_absolute_brightness_change_in_overlap_k_rj": [
+        3.6011488185079427e-10,
+        0.00018482352857714405,
+        0.0002108634338513309,
+        3.823889839173469e-07
+      ],
+      "dispersion_quv_difference_matches_reference_peak_normalized_error": [
+        1.356144025813071e-11,
+        1.2694548475450485e-11,
+        1.5740912223261218e-10
+      ],
+      "sum_independent_lines_peak_normalized_error_in_overlap": [
+        0.9327391722994128,
+        0.3409057554931316,
+        0.34077956770876777,
+        1.1916631427525777
+      ]
+    },
+    "transition_ids": [
+      14,
+      15
+    ],
+    "crop": "examples/data/cats_cho_b1p.1_t900_16.npz",
+    "gradient": {
+      "parameters": [
+        "log_cn_abundance",
+        "log_temperature",
+        "log_field_strength",
+        "field_azimuth_rad",
+        "log_micro_sigma",
+        "bulk_velocity_in_100_m_s",
+        "continuum_angle_rad",
+        "field_offset_scale"
+      ],
+      "direction": [
+        0.14,
+        -0.11,
+        0.23,
+        0.19,
+        -0.17,
+        0.08,
+        0.21,
+        -0.16
+      ],
+      "step": 0.0002,
+      "zero_field_quv_derivative_peak_normalized_error": [
+        7.333876398635729e-10,
+        8.291872686367514e-10,
+        2.504668421676888e-11
+      ]
+    },
+    "stokes_tolerance_over_each_reference_contrast_peak": 2e-07,
+    "directional_tolerance": 3e-06,
+    "weak_fraction": 0.0,
+    "cats": {
+      "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "ray_grid_shape": [
+        4,
+        4,
+        16
+      ],
+      "channel_count": 258,
+      "ray_stride": 4,
+      "density_scale_relative_to_original_fixture": 100.0,
+      "magnetic_field_scale_relative_to_dense_scene": 100.0,
+      "magnetic_field_scale_relative_to_original_fixture": 1000.0,
+      "peak_scalar_tau": 6.297856195067604,
+      "full_iquv_peak_normalized_error": [
+        7.242923731643139e-11,
+        1.6495531168485856e-10,
+        1.4871385629126792e-10,
+        1.5704709232881662e-10
+      ],
+      "structured_vs_augmented_iquv_peak_normalized_error": [
+        3.563446220233205e-15,
+        3.1518768145608325e-15,
+        3.601464700337819e-15,
+        3.93209037571894e-15
+      ],
+      "structured_vs_augmented_gradient_relative_l2_error": 1.78724981302503e-16,
+      "directional_ad": 0.4470444603692966,
+      "directional_independent_fd": 0.44704437146658726,
+      "directional_relative_error": 1.9886775236482287e-07
+    },
+    "checks": {
+      "catalog_splittings_match_published_cn_centroids_and_moments": true,
+      "real_blend_is_opaque_and_nonlinear": true,
+      "signed_dispersion_effect_matches_independently_resolved_quv": true,
+      "both_overlap_variants_match_independent_iquv": true,
+      "cats_ray_grid_matches_independent_iquv": true,
+      "full_directional_ad_matches_independent_reference": true,
+      "cats_directional_ad_matches_independent_reference": true,
+      "weak_field_derivative_is_finite_and_correct_at_zero": true,
+      "structured_transfer_preserves_spectra_and_gradient": true
+    },
+    "max_baseline_spectrum_difference_over_each_component_peak": [
+      0.0,
+      3.8752375280340527e-16,
+      2.9282615572256397e-16,
+      5.972795507421176e-16
+    ]
+  },
+  "screening": {
+    "scope": "Additional pilot variants, separate processes and five warm repetitions, with the same full-spectrum timed objective and field scale 100. Load varied across runs. No pilot timings count towards the retained comparisons.",
+    "weighted_derivative": "A custom weighted derivative contraction used more memory. A rematerialized version restored temporary size and ran slower.",
+    "wing_packing": "A second prefix permutation separated wing samples. The extra scatter and conditional added complexity and the gain varied between runs.",
+    "measured": {
+      "baseline": {
+        "median_s": 0.4160398169999553,
+        "compile_s": 8.901755994999974,
+        "temporary_bytes": 57573784,
+        "peak_rss_bytes": 758067200
+      },
+      "weighted_derivative_no_remat": {
+        "median_s": 0.47697787199996355,
+        "compile_s": 10.140884373000006,
+        "temporary_bytes": 91836296,
+        "peak_rss_bytes": 759123968
+      },
+      "weighted_derivative_with_remat": {
+        "median_s": 0.5125697489999652,
+        "compile_s": 9.366053128000033,
+        "temporary_bytes": 57573784,
+        "peak_rss_bytes": 760434688
+      },
+      "wing_permutation_trial_1": {
+        "median_s": 0.2979740100000754,
+        "compile_s": 9.401231318999976,
+        "temporary_bytes": 57574168,
+        "peak_rss_bytes": 774049792
+      },
+      "wing_permutation_trial_2": {
+        "median_s": 0.365162786001747,
+        "compile_s": 13.398330383999564,
+        "temporary_bytes": 57574168,
+        "peak_rss_bytes": 772210688
+      },
+      "scaled_reciprocal_trial_1": {
+        "median_s": 0.3647949300000164,
+        "compile_s": 9.283161697999958,
+        "temporary_bytes": 57573784,
+        "peak_rss_bytes": 761028608
+      },
+      "scaled_reciprocal_trial_2": {
+        "median_s": 0.3644333509982971,
+        "compile_s": 10.750276560000202,
+        "temporary_bytes": 57573784,
+        "peak_rss_bytes": 695799808
+      }
+    }
+  },
+  "measurements": [
+    {
+      "field_scale_relative_to_dense": 100,
+      "weak_fraction": 0,
+      "operation": "gradient",
+      "repeat": 1,
+      "order": [
+        "base",
+        "final"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 2.0084229390013206,
+        "compilation_seconds": 13.619037877000665,
+        "first_execution_seconds": 0.7154225659978692,
+        "warm_execution_seconds": [
+          0.5967775030003395,
+          0.517462940999394,
+          0.5464477840032487,
+          0.598163320999447,
+          0.5142446240024583,
+          0.5192794829999912,
+          0.5738049650026369,
+          0.5520493010008067
+        ],
+        "warm_execution_median_seconds": 0.5492485425020277,
+        "observable": 0.2945229323024453,
+        "gradient": [
+          0.007116240056281488,
+          0.05839796774515606,
+          0.0002928378387455267,
+          -2.1467468790837085e-05,
+          0.0035891863937419057,
+          4.7178667452878723e-07,
+          0.033069571376281054,
+          2.2233532941604263e-06
+        ],
+        "camera_stokes_sha256": "ba84410443b087c194bd4948c4fbe4c51570f78c3c74213449ddcd87c93eea41",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 751243264,
+        "compiler_temporary_bytes": 57573784
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 1.8601353070007463,
+        "compilation_seconds": 14.83831914899929,
+        "first_execution_seconds": 0.6699242089998734,
+        "warm_execution_seconds": [
+          0.44850913700065576,
+          0.4779767969994282,
+          0.4768266329992912,
+          0.45337428499988164,
+          0.47360701999787125,
+          0.48721025499980897,
+          0.4542111119990295,
+          0.5837244920003286
+        ],
+        "warm_execution_median_seconds": 0.4752168264985812,
+        "observable": 0.2945229323024453,
+        "gradient": [
+          0.007116240056281488,
+          0.05839796774515606,
+          0.00029283783874552676,
+          -2.1467468790837085e-05,
+          0.0035891863937419057,
+          4.717866745287237e-07,
+          0.033069571376281054,
+          2.2233532941604263e-06
+        ],
+        "camera_stokes_sha256": "36edc786754324daa38176db1696b6bf11a578ba14884a22f7ef3c14e36c0300",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 763674624,
+        "compiler_temporary_bytes": 57573784
+      },
+      "warm_speedup": 1.1557851319131847,
+      "gradient_relative_l2_change": 1.235705956921389e-18,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        3.8752375280340527e-16,
+        2.9282615572256397e-16,
+        5.972795507421176e-16
+      ]
+    },
+    {
+      "field_scale_relative_to_dense": 100,
+      "weak_fraction": 0,
+      "operation": "forward",
+      "repeat": 1,
+      "order": [
+        "final",
+        "base"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 0.4568832220029435,
+        "compilation_seconds": 5.033128316001239,
+        "first_execution_seconds": 0.32162157299899263,
+        "warm_execution_seconds": [
+          0.3560318140007439,
+          0.3937585769999714,
+          0.3143757469988486,
+          0.31790661699778866,
+          0.3108588860013697,
+          0.2917391180017148,
+          0.35400491199834505,
+          0.5077569429995492
+        ],
+        "warm_execution_median_seconds": 0.33595576449806686,
+        "observable": 0.2945229323024453,
+        "gradient": null,
+        "camera_stokes_sha256": "8f3d4d8aaec360fdfc4142a2b14ef958a619ce46ee1040b643d15059228a688d",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 420966400,
+        "compiler_temporary_bytes": 17451408
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 0.6637121379972086,
+        "compilation_seconds": 4.988368633999926,
+        "first_execution_seconds": 0.22128532900023856,
+        "warm_execution_seconds": [
+          0.20403963300122996,
+          0.2023437730022124,
+          0.24403761500070686,
+          0.1941663489997154,
+          0.2072461999996449,
+          0.21414955699947313,
+          0.21711870200306294,
+          0.1955748250002216
+        ],
+        "warm_execution_median_seconds": 0.20564291650043742,
+        "observable": 0.2945229323024453,
+        "gradient": null,
+        "camera_stokes_sha256": "78442fc32ce61bf1f46cf81fb3b33315647f83850b48b836703bf12361238771",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 427999232,
+        "compiler_temporary_bytes": 17451408
+      },
+      "warm_speedup": 1.633685080017586,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        3.8752375280340527e-16,
+        2.9282615572256397e-16,
+        5.972795507421176e-16
+      ]
+    },
+    {
+      "field_scale_relative_to_dense": 100,
+      "weak_fraction": 0,
+      "operation": "gradient",
+      "repeat": 2,
+      "order": [
+        "final",
+        "base"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 2.027642826000374,
+        "compilation_seconds": 12.269178311998985,
+        "first_execution_seconds": 0.7561214259985718,
+        "warm_execution_seconds": [
+          0.5889126990005025,
+          0.5200810949972947,
+          0.5099897189975309,
+          0.5132424980001815,
+          0.5666607009989093,
+          0.5041011840003193,
+          0.5051009050002904,
+          0.4941588289984793
+        ],
+        "warm_execution_median_seconds": 0.5116161084988562,
+        "observable": 0.2945229323024453,
+        "gradient": [
+          0.007116240056281488,
+          0.05839796774515606,
+          0.0002928378387455267,
+          -2.1467468790837085e-05,
+          0.0035891863937419057,
+          4.7178667452878723e-07,
+          0.033069571376281054,
+          2.2233532941604263e-06
+        ],
+        "camera_stokes_sha256": "ba84410443b087c194bd4948c4fbe4c51570f78c3c74213449ddcd87c93eea41",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 752877568,
+        "compiler_temporary_bytes": 57573784
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 2.149859370998456,
+        "compilation_seconds": 14.080026530999021,
+        "first_execution_seconds": 0.536143469002127,
+        "warm_execution_seconds": [
+          0.46083230700241984,
+          0.4869900730009249,
+          0.49558261199854314,
+          0.4298497740019229,
+          0.5080941329979396,
+          0.4724477109994041,
+          0.44247832800101605,
+          0.4496338969984208
+        ],
+        "warm_execution_median_seconds": 0.46664000900091196,
+        "observable": 0.2945229323024453,
+        "gradient": [
+          0.007116240056281488,
+          0.05839796774515606,
+          0.00029283783874552676,
+          -2.1467468790837085e-05,
+          0.0035891863937419057,
+          4.717866745287237e-07,
+          0.033069571376281054,
+          2.2233532941604263e-06
+        ],
+        "camera_stokes_sha256": "36edc786754324daa38176db1696b6bf11a578ba14884a22f7ef3c14e36c0300",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 766816256,
+        "compiler_temporary_bytes": 57573784
+      },
+      "warm_speedup": 1.0963828618001255,
+      "gradient_relative_l2_change": 1.235705956921389e-18,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        3.8752375280340527e-16,
+        2.9282615572256397e-16,
+        5.972795507421176e-16
+      ]
+    },
+    {
+      "field_scale_relative_to_dense": 1,
+      "weak_fraction": 0.80078125,
+      "operation": "gradient",
+      "repeat": 1,
+      "order": [
+        "base",
+        "final"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 1.6926528219992178,
+        "compilation_seconds": 12.7079219010011,
+        "first_execution_seconds": 0.5489725029983674,
+        "warm_execution_seconds": [
+          0.2809909860006883,
+          0.26094585199825815,
+          0.2777642470027786,
+          0.3091902910018689,
+          0.2867400879986235,
+          0.2682040990002861,
+          0.31492983999851276,
+          0.3119190229990636
+        ],
+        "warm_execution_median_seconds": 0.2838655369996559,
+        "observable": 0.29436471290740324,
+        "gradient": [
+          0.006967223998326133,
+          0.05815010896938656,
+          1.695793528295907e-07,
+          -2.127291961259473e-09,
+          0.0036829965333084248,
+          1.8890735967931546e-08,
+          0.03311307339127569,
+          1.3599898760606791e-06
+        ],
+        "camera_stokes_sha256": "127ee2a8226ba075dfe2e9613c1c55e99325d533321985b8f78f9073c857febb",
+        "camera_stokes_peak_abs_iquv": [
+          5.0269177409262737e-17,
+          1.4669947560060031e-18,
+          1.286666780858283e-18,
+          1.0170523737330692e-20
+        ],
+        "process_peak_rss_bytes": 753131520,
+        "compiler_temporary_bytes": 57573784
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 2.0356318419981108,
+        "compilation_seconds": 12.861747750001086,
+        "first_execution_seconds": 0.33383325199974934,
+        "warm_execution_seconds": [
+          0.474741460999212,
+          0.3552976999999373,
+          0.2608626760011248,
+          0.33951305999653414,
+          0.27373608099878766,
+          0.29320797300169943,
+          0.28593100199941546,
+          0.30523689899928286
+        ],
+        "warm_execution_median_seconds": 0.29922243600049114,
+        "observable": 0.29436471290740324,
+        "gradient": [
+          0.006967223998326133,
+          0.05815010896938656,
+          1.6957935282959012e-07,
+          -2.127291961259383e-09,
+          0.0036829965333084248,
+          1.8890735967973898e-08,
+          0.03311307339127569,
+          1.3599898760606796e-06
+        ],
+        "camera_stokes_sha256": "a6c1ee7eca342d28fa3a523c71f6fbd0564290d5f3ed585553e6e8d1261f6fd1",
+        "camera_stokes_peak_abs_iquv": [
+          5.0269177409262737e-17,
+          1.4669947560060031e-18,
+          1.286666780858283e-18,
+          1.0170523737330654e-20
+        ],
+        "process_peak_rss_bytes": 756207616,
+        "compiler_temporary_bytes": 57573784
+      },
+      "warm_speedup": 0.9486773144216697,
+      "gradient_relative_l2_change": 6.286447447938639e-19,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        1.3128403741746944e-16,
+        2.9936732229964413e-16,
+        2.3152694437201354e-14
+      ]
+    },
+    {
+      "field_scale_relative_to_dense": 0.1,
+      "weak_fraction": 1,
+      "operation": "gradient",
+      "repeat": 1,
+      "order": [
+        "final",
+        "base"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 1.937077598999167,
+        "compilation_seconds": 14.595868717002304,
+        "first_execution_seconds": 0.3364639930005069,
+        "warm_execution_seconds": [
+          0.21980769199944916,
+          0.2986406290001469,
+          0.34763829599978635,
+          0.27800059400033206,
+          0.3066368159998092,
+          0.27061448200038285,
+          0.3246067559994117,
+          0.26024619300005725
+        ],
+        "warm_execution_median_seconds": 0.28832061150023947,
+        "observable": 0.2943645724723653,
+        "gradient": [
+          0.00696707180756511,
+          0.058150077539606757,
+          1.4249704399250879e-08,
+          -2.1258659429162202e-11,
+          0.00368301840185137,
+          1.4718154059892895e-08,
+          0.03311307489030886,
+          1.350969782495543e-06
+        ],
+        "camera_stokes_sha256": "b27166fe41433cbd852bcc944a55b177ed961af65cd9fc350679a7caa34f5a7b",
+        "camera_stokes_peak_abs_iquv": [
+          5.0269179156249045e-17,
+          1.4669241685920016e-18,
+          1.2865897141817405e-18,
+          1.0170118066206955e-21
+        ],
+        "process_peak_rss_bytes": 751177728,
+        "compiler_temporary_bytes": 57573784
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 1.7966013489967736,
+        "compilation_seconds": 13.105274981000548,
+        "first_execution_seconds": 0.5098109709979326,
+        "warm_execution_seconds": [
+          0.279327069001738,
+          0.25571221399877686,
+          0.19963342700066278,
+          0.23639223699865397,
+          0.20730051999998977,
+          0.21833139499722165,
+          0.20160665600269567,
+          0.2064759929999127
+        ],
+        "warm_execution_median_seconds": 0.2128159574986057,
+        "observable": 0.2943645724723653,
+        "gradient": [
+          0.00696707180756511,
+          0.058150077539606757,
+          1.4249704399250872e-08,
+          -2.1258659429162208e-11,
+          0.00368301840185137,
+          1.4718154059892895e-08,
+          0.03311307489030886,
+          1.3509697824955432e-06
+        ],
+        "camera_stokes_sha256": "cdbba24aa4fe0933935c61b3b351816a36f771bb8de3eeeb408db179f600209b",
+        "camera_stokes_peak_abs_iquv": [
+          5.0269179156249045e-17,
+          1.4669241685920016e-18,
+          1.2865897141817405e-18,
+          1.0170118066206955e-21
+        ],
+        "process_peak_rss_bytes": 766640128,
+        "compiler_temporary_bytes": 57573784
+      },
+      "warm_speedup": 1.354788498424177,
+      "gradient_relative_l2_change": 3.1442984975244256e-21,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        1.3129035471791305e-16,
+        0.0,
+        1.4447894596329644e-18
+      ]
+    },
+    {
+      "field_scale_relative_to_dense": 100,
+      "weak_fraction": 0,
+      "operation": "forward",
+      "repeat": 2,
+      "order": [
+        "base",
+        "final"
+      ],
+      "base": {
+        "tracing_and_lowering_seconds": 0.836276825000823,
+        "compilation_seconds": 5.151731943002233,
+        "first_execution_seconds": 0.30195485100193764,
+        "warm_execution_seconds": [
+          0.32395511900176643,
+          0.2858084430008603,
+          0.28478320599970175,
+          0.31115541299732286,
+          0.31276481299937586,
+          0.28567151300012483,
+          0.28692970799966133,
+          0.30813374299759744
+        ],
+        "warm_execution_median_seconds": 0.2975317254986294,
+        "observable": 0.2945229323024453,
+        "gradient": null,
+        "camera_stokes_sha256": "8f3d4d8aaec360fdfc4142a2b14ef958a619ce46ee1040b643d15059228a688d",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 421789696,
+        "compiler_temporary_bytes": 17451408
+      },
+      "final": {
+        "tracing_and_lowering_seconds": 0.6126560529992275,
+        "compilation_seconds": 4.59750869599884,
+        "first_execution_seconds": 0.2393241499994474,
+        "warm_execution_seconds": [
+          0.19142747899968526,
+          0.191839565999544,
+          0.1881855790015834,
+          0.19080608299918822,
+          0.20114623400149867,
+          0.1956936520000454,
+          0.19929266899998765,
+          0.30465090700090514
+        ],
+        "warm_execution_median_seconds": 0.1937666089997947,
+        "observable": 0.2945229323024453,
+        "gradient": null,
+        "camera_stokes_sha256": "78442fc32ce61bf1f46cf81fb3b33315647f83850b48b836703bf12361238771",
+        "camera_stokes_peak_abs_iquv": [
+          5.025154727977662e-17,
+          1.4909511459270057e-18,
+          1.3154084133194334e-18,
+          9.673510211395694e-19
+        ],
+        "process_peak_rss_bytes": 411693056,
+        "compiler_temporary_bytes": 17451408
+      },
+      "warm_speedup": 1.535515985104248,
+      "max_spectrum_difference_over_each_component_peak": [
+        0.0,
+        3.8752375280340527e-16,
+        2.9282615572256397e-16,
+        5.972795507421176e-16
+      ]
+    }
+  ],
+  "full_spectra_comparison": "For each timed pair, reconstruct baseline and candidate full Stokes arrays and verify the exact array bytes against both recorded SHA-256 digests before comparing. Normalize the maximum absolute difference of each component by the baseline peak of that component. Compare forward with forward and value-and-gradient with value-and-gradient.",
+  "tradeoffs": "At 100 times the dense-scene field, both orders had faster warm execution with unchanged estimated temporary bytes, higher gradient compilation times and higher gradient RSS. Mixed-field execution was slower in a single pair. CPU scheduling and concurrent work make the paired ratios specific to this run."
+}

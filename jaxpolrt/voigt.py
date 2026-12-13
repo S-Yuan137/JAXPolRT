@@ -78,6 +78,21 @@ def _complex_argument(value):
     return value.astype(jnp.promote_types(value.dtype, jnp.complex64))
 
 
+def _wing_argument(z):
+    """Classify by squared radius and return 1/z on the wings, 1 elsewhere."""
+    # Saturating either component at R leaves |z| >= R unchanged and
+    # keeps the squared comparison finite even at very large detuning.
+    x = jnp.minimum(jnp.abs(z.real), _WING_RADIUS)
+    y = jnp.minimum(jnp.abs(z.imag), _WING_RADIUS)
+    wings = x**2 + y**2 >= _WING_RADIUS**2
+    safe = jnp.where(wings, z, 1)
+    # Normalizing by the larger component puts the squared norm in [1, 2].
+    scale = jnp.maximum(jnp.abs(safe.real), jnp.abs(safe.imag))
+    u, v = safe.real / scale, safe.imag / scale
+    factor = (1 / scale) / (u**2 + v**2)
+    return wings, lax.complex(u * factor, -v * factor)
+
+
 def _profile_polynomial(coefficients, z):
     """Evaluate a real-coefficient polynomial in four short Goertzel chains.
 
@@ -111,15 +126,20 @@ def complex_voigt(z: ArrayLike) -> Array:
     Use FP64 for weak damping or small Zeeman differences.
     """
     z = _complex_argument(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
+    wings, inverse = _wing_argument(z)
     center = jnp.where(wings, 0, z)
-    inverse = 1 / jnp.where(wings, z, 1)
 
-    iw = 1j * center
-    denominator = _WEIDEMAN_LENGTH - iw
-    argument = (_WEIDEMAN_LENGTH + iw) / denominator
+    # Reuse the reciprocal of L - i z. In the core, |z| < 6.5 and
+    # Im(z) >= 0 bound its squared modulus between L² and (L + 6.5)².
+    length = _WEIDEMAN_LENGTH
+    x, y = center.real, center.imag
+    real = length + y
+    inv_sq = 1 / (real**2 + x**2)
+    reciprocal = lax.complex(real * inv_sq, x * inv_sq)
+    # (L + i z) / (L - i z), expanded with the same squared modulus.
+    argument = lax.complex(((length - y) * real - x**2) * inv_sq, (2 * length) * x * inv_sq)
     numerator = _profile_polynomial(_WEIDEMAN_COEFFICIENTS, argument)
-    core = (1 / _SQRT_PI + 2 * numerator / denominator) / denominator
+    core = (1 / _SQRT_PI + 2 * numerator * reciprocal) * reciprocal
     tail = _wing_series(inverse, 0)
 
     # Recover absorption from the exact real-axis Gaussian and a second
@@ -142,8 +162,7 @@ def _complex_voigt_jvp(primals, tangents):
     (z,), (dz,) = primals, tangents
     value = complex_voigt(z)
     z = _complex_argument(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
-    inverse = 1 / jnp.where(wings, z, 1)
+    wings, inverse = _wing_argument(z)
     # The differential equation is stable in the core. In the far wings
     # its terms nearly cancel, so differentiate the inverse-power series.
     core_derivative = (2j / _SQRT_PI) - 2 * jnp.where(wings, 0, z) * value
@@ -157,9 +176,8 @@ def _complex_voigt_jvp(primals, tangents):
 def _voigt_moments(z, highest):
     z = _complex_argument(z)
     value = complex_voigt(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
+    wings, inverse = _wing_argument(z)
     center = jnp.where(wings, 0, z)
-    inverse = 1 / jnp.where(wings, z, 1)
     near_axis = z.imag <= _NEAR_REAL_AXIS
     x = jnp.where(near_axis, z.real, 0)
     gaussian = jnp.exp(-(x**2))

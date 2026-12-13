@@ -299,11 +299,11 @@ def _voigt_points():
     return (np.array(x)[:, None] + 1j * np.array(y)).ravel()
 
 
-def _voigt_moment_stress():
-    """Check the weak-field profile derivatives independently of their recurrence."""
+def _voigt_moment_stress(*, first_quadrant=None):
+    """Audit profile derivatives on the default grid or an extra first-quadrant grid."""
     # Bornemann (2011), doi:10.1007/s10208-010-9075-z. The Faddeeva
     # function is entire. Use SciPy on circles even across the real axis.
-    positive = _voigt_points()
+    positive = _voigt_points() if first_quadrant is None else np.asarray(first_quadrant, dtype=complex).ravel()
     points = np.concatenate((positive, -positive[positive.real > 0].conj()))
     radius = np.maximum(1, np.abs(points) / 3)
     phase = np.exp(2j * np.pi * np.arange(128) / 128)
