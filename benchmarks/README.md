@@ -21,7 +21,9 @@ The slab driver compares against a continuous polarized transfer solution. The s
 
 [Extreme branch benchmarks and reproduction commands](extreme.md)
 
-See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for the latest comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
+Recent results cover [scattering workspace](extreme.md#scattering-workspace), [channel batching and multilevel CO excitation](extreme.md#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md). The [OH and CN branch audit](polaris_normalization.md#cn-and-oh-branch-audit) preserves raw same-column POLARIS measurements, with separate checks of component strengths and polarization at finite optical depth.
+
+See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for earlier comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
 
 ## External comparisons
 

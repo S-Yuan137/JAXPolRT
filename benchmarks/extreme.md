@@ -2,7 +2,7 @@
 
 English · [简体中文](extreme.zh-CN.md)
 
-The sections follow the order of development. For the latest measurements relative to `1461e7a`, see [grouped CN profiles](#grouped-cn-profiles) and [streamed CO](#streamed-co-transport).
+Sections follow the order of development. For measurements relative to `d35a163`, see [scattering workspace](#scattering-workspace), [channel batching and multilevel excitation](#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md).
 
 The comparison baseline is `v0.1.1`, commit `48d12ce`. Keep the physical inputs, precision, angular and spectral rules, solvers' tolerances and derivative probes fixed. Measure geometry preparation, compilation, synchronized warm execution, host peak RSS and GPU allocator memory separately. Use isolated processes for peak RSS. Count physical Python source lines in `jaxpolrt/` to measure runtime code size.
 
@@ -188,3 +188,49 @@ python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --report "$out/explic
 For a paired comparison keep the benchmark scripts fixed and swap the imported `jaxpolrt` package in a separate process. The optional NPZ contains populations, occupations, spectra and any requested gradient. The scaling camera uses the computed populations. The last three commands independently solve the excitation with SciPy on a 2×2×3 cloud. Peak-relative spectrum, tangent and projected adjoint differences were below `4.82e-11`, `2.68e-9` and `1.63e-9`. The six-axis calculation checks the axial algorithm at that quadrature. Physical applications still need angular refinement.
 
 An early axial implementation returned mean transmission in place of mean occupation. The corrected implementation passes all three independent checks above. The [whole-box thermal regression](../tests/test_nonlocal_cartesian_workflow.py) also verifies Boltzmann populations, Planck occupation and both temperature derivatives in every cell using axial and oblique directions.
+
+## Scattering workspace
+
+The baseline is `d35a163`. The solver keeps one row per GMRES basis vector, uses two orthogonalization passes and checks the physical residual at each restart. The scattering equations, sampling, restart length and FP64 tolerance of $10^{-10}$ stayed fixed within each pair. [Method and references](../docs/scattering_scalability.md#choosing-the-scattering-workspace) · [Measurements and independent checks](results/extreme_krylov_report.json)
+
+| Streamed volume and oblique camera | Median warm time | XLA temporary estimate | Peak process RSS |
+| --- | --- | --- | --- |
+| Mueller $14^3$, 32 oblique directions, forward | 1.986 → 1.488 s | 169.02 → 95.97 MB | 724 → 602 MB |
+| Same case, value and gradient | 4.548 → 3.537 s | 175.31 → 102.25 MB | 835 → 725 MB |
+| Mueller $16^3$, six signed axes, value and gradient | 319 → 135 ms | 50.14 → 29.69 MB | 738 → 694 MB |
+| Rayleigh $10^3$, eight oblique directions, restart 4, value and gradient | 371 → 335 ms | 1.97 → 1.62 MB | 595 → 575 MB |
+
+Each pair ran in separate processes with JAX 0.12.1 on one shared AMD EPYC 9V74 CPU core. Timings include host contention. The archive separates compilation, execution and memory. These CPU measurements give no device allocator peak. Maximum changes were $1.48\times10^{-11}$ of peak I for the camera and $1.04\times10^{-11}$ of the peak gradient. V vanishes for the timing fixture. The independent [Mueller calculation](mueller_cartesian.py) generates nonzero V and checks all four components and derivatives. The [aligned dipole calculation](aligned_cartesian.py) and [76-digit scattering audit](scattering_decimal_audit.py) also passed. At optical depth $10^5$ and albedo $1-10^{-10}$ the relative tangent error was $2.94\times10^{-6}$.
+
+```sh
+out=benchmarks/results/local
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 14 --polar 4 --azimuth 8 --operation both --repeats 5 --report "$out/mueller-32.json"
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 16 --cartesian-axes --operation both --repeats 8 --report "$out/mueller-6.json"
+python benchmarks/solver_resources.py --fixture rayleigh-cartesian --geometry streamed \
+  --size 10 --polar 2 --azimuth 4 --krylov-restart 4 --operation gradient --repeats 6 \
+  --report "$out/rayleigh-8.json"
+```
+
+## Channel batching and multilevel excitation
+
+The [camera measurements](results/extreme_channel_report.json) compare two 181-channel CO windows in an $8^3$ cloud against `d35a163`. Sharing compiled code across windows and balancing the last channel block reduced gradient compilation time from 3.82 to 1.71 s for an axial camera and 3.52 to 2.40 s for an oblique camera. Warm times rose from 12.71 to 13.41 ms and 61.52 to 62.49 ms respectively. The oblique temporary estimate rose from 11.57 to 11.90 MB. In the coupled CATS case, gradient compilation varied and the paired median increased from 6.46 to 7.59 s. [Channel batching](../docs/numerical_design.md#channel-batching-in-a-line-camera)
+
+The [CO excitation runs](results/extreme_multiline_report.json) use the same baseline. With the [local rate preconditioner](../docs/nonlocal_cartesian.md#local-rate-blocks-in-the-implicit-solve), the $4^3$ value and gradient took 0.543 → 0.203 s for three levels and 1.368 → 0.263 s for six. Six-level compiler temporaries rose from 0.941 to 0.947 MB. Fractions, occupations and spectra matched bit for bit. At the default linear tolerance of $2\times10^{-10}$, both gradient differences exceeded the previous transport-only limit of $10^{-11}$ of the baseline peak. The three- and six-level errors were $2.41\times10^{-11}$ and $3.57\times10^{-10}$. Tightening both solvers to $10^{-12}$ reduced them to $7.51\times10^{-14}$ and $1.77\times10^{-12}$. The six-level weakest component differed by $1.50\times10^{-8}$ of its own magnitude at default tolerance and $7.37\times10^{-11}$ after refinement.
+
+The timing driver checks the camera at shared populations. A separate $2\times2\times3$ cloud uses independent SciPy excitation and transport. Its five line depths range from 0.27 to 12.63. All three- and six-level checks passed, with maximum individual six-level spectrum and JVP errors of $7.58\times10^{-11}$ and $3.44\times10^{-9}$. The comparisons fix spatial and angular sampling.
+
+```sh
+co=/path/to/molecule_co.inp
+out=benchmarks/results/local
+python benchmarks/solver_resources.py --fixture scalar-camera --size 8 --channel-batch-size 8 \
+  --operation both --co-catalog "$co" --scalar-polarized-oblique --report "$out/camera.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --levels 6 \
+  --report "$out/co-six-independent.json"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gradient \
+  --levels 6 --channels 41 --ray-batch-size 32 --repeats 7 \
+  --report "$out/co-six.json" --arrays "$out/co-six.npz"
+```
+
+Use the [pinned CO data](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp). Run the current drivers against each package revision in a fresh process, keeping output paths separate. For refinement append `--linear-tolerance 1e-12` to the scaling command. For the three-level scaling run use `--levels 3 --channels 81 --ray-batch-size 17`.

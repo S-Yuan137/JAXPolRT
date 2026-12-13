@@ -21,6 +21,8 @@ python benchmarks/scientific_stress.py --strict \
 
 [Extreme 分支基准与复现命令](extreme.zh-CN.md)
 
+最新结果包括[散射求解工作内存](extreme.zh-CN.md#散射求解工作内存)、[谱道分块和多能级 CO 激发](extreme.zh-CN.md#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。[OH 和 CN 分量核验](polaris_normalization.zh-CN.md#cn-和-oh-分支强度审计)保留了对同一气体柱的原始 POLARIS 测量，分别检验谱线分量权重和有限光深下的偏振。
+
 分模块查看 [CN 线型分组](extreme.zh-CN.md#cn-线型分组)和[三维 CO 流式传输](extreme.zh-CN.md#三维-co-流式传输)。后者含独立的激发核验，以及可直接生成布居、光谱和梯度 NPZ 的[规模测试脚本](nonlocal_cartesian_scaling.py)。
 
 ## 外部软件对照

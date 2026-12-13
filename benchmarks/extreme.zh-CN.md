@@ -2,7 +2,7 @@
 
 [English](extreme.md) · 简体中文
 
-本页按开发先后记录各次测量。相对 `1461e7a` 的最新结果见 [CN 线型分组](#cn-线型分组)和[三维 CO 流式传输](#三维-co-流式传输)。
+本页按开发先后记录各次测量。相对 `d35a163` 的结果见[散射求解工作内存](#散射求解工作内存)、[谱道分块和多能级激发](#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。
 
 对照基线为 `v0.1.1`，提交 `48d12ce`。比较时固定物理输入、精度、角度与谱道规则、求解容差和导数扰动。分别计量几何准备、编译、同步预热后运行时间、主机峰值 RSS 和 GPU 分配器峰值。用独立进程测量峰值 RSS，以 `jaxpolrt/` 的 Python 源码物理行数衡量运行时代码量。
 
@@ -188,3 +188,49 @@ python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --report "$out/explic
 成对比较时固定基准脚本，在独立进程中切换导入的 `jaxpolrt` 版本。可选 NPZ 保存布居、光子占据数、光谱及请求的梯度。规模测试的参考相机复用求解得到的布居。最后三条命令则在 2×2×3 云模型上用 SciPy 独立求解激发。光谱峰值归一化误差、切线误差和投影伴随误差分别低于 `4.82e-11`、`2.68e-9` 和 `1.63e-9`。六轴算例只在对应角度求积下核对轴向算法。科学应用仍需检验角度加密收敛。
 
 开发时曾在轴向扫描中误将平均透射率作为平均占据数返回。修正后通过上述三组独立核验。[全盒热平衡回归](../tests/test_nonlocal_cartesian_workflow.py)还用轴向和斜向两组射线，逐格核对 Boltzmann 布居、Planck 光子占据数及两者的温度导数。
+
+## 散射求解工作内存
+
+以 `d35a163` 为基线。每个 GMRES 基向量存为一行，做两遍正交化，每轮重启时检查原方程残差。每组对照保持散射方程、采样、重启长度及 FP64 容差 $10^{-10}$ 一致。[算法与参考文献](../docs/scattering_scalability.zh-CN.md#如何设定散射求解的工作内存) · [测量与独立对照](results/extreme_krylov_report.json)
+
+| 流式体积传输和斜视相机 | 预热后耗时中位数 | XLA 临时内存估计 | 进程峰值 RSS |
+| --- | --- | --- | --- |
+| Mueller $14^3$，32 个斜方向，仅正向 | 1.986 → 1.488 s | 169.02 → 95.97 MB | 724 → 602 MB |
+| 同一算例，值和梯度 | 4.548 → 3.537 s | 175.31 → 102.25 MB | 835 → 725 MB |
+| Mueller $16^3$，六个正负轴向，值和梯度 | 319 → 135 ms | 50.14 → 29.69 MB | 738 → 694 MB |
+| 瑞利 $10^3$，八个斜方向，重启长度 4，值和梯度 | 371 → 335 ms | 1.97 → 1.62 MB | 595 → 575 MB |
+
+每组使用 JAX 0.12.1，在共享的 AMD EPYC 9V74 主机上分别启动独立进程，绑定单个 CPU 核心。其他任务会影响计时。归档分别给出编译、执行和内存，尚无设备分配器峰值。相机的最大变化小于 I 峰值的 $1.48\times10^{-11}$，梯度最大变化小于梯度峰值的 $1.04\times10^{-11}$。计时算例的 V 为零。[独立 Mueller 算例](mueller_cartesian.py)产生非零 V，检验四个分量及其导数。[取向偶极对照](aligned_cartesian.py)和[76 位十进制散射审计](scattering_decimal_audit.py)也通过了检查。在光深 $10^5$、反照率 $1-10^{-10}$ 下，切线导数相对误差为 $2.94\times10^{-6}$。
+
+```sh
+out=benchmarks/results/local
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 14 --polar 4 --azimuth 8 --operation both --repeats 5 --report "$out/mueller-32.json"
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 16 --cartesian-axes --operation both --repeats 8 --report "$out/mueller-6.json"
+python benchmarks/solver_resources.py --fixture rayleigh-cartesian --geometry streamed \
+  --size 10 --polar 2 --azimuth 4 --krylov-restart 4 --operation gradient --repeats 6 \
+  --report "$out/rayleigh-8.json"
+```
+
+## 谱道分块和多能级激发
+
+[相机实测](results/extreme_channel_report.json)以 `d35a163` 为基线，在 $8^3$ 云上求两个各含 181 道的 CO 谱窗。谱窗复用编译代码，尾块和其他块共用同一宽度。轴向和斜视的梯度编译时间分别从 3.82 降至 1.71 秒、从 3.52 降至 2.40 秒。预热后用时分别从 12.71 增至 13.41 毫秒、从 61.52 增至 62.49 毫秒。斜视临时内存估计从 11.57 增至 11.90 MB。CATS 耦合算例梯度编译耗时波动较大，配对中位数从 6.46 增至 7.59 秒。[谱道分块](../docs/numerical_design.zh-CN.md#谱线相机如何分块)
+
+[CO 激发测试](results/extreme_multiline_report.json)也使用同一基线。采用[局部速率矩阵预条件器](../docs/nonlocal_cartesian.zh-CN.md#隐式求解中的局部速率矩阵)后，$4^3$ 云上求值和梯度的用时在三能级算例中从 0.543 降至 0.203 秒，六能级从 1.368 降至 0.263 秒。六能级的编译器临时内存估计从 0.941 增至 0.947 MB。布居、光子占据数和光谱逐位一致。默认线性容差为 $2\times10^{-10}$ 时，两组梯度差都超过了此前只改传输顺序时使用的基线峰值 $10^{-11}$ 判据。三、六能级误差分别为 $2.41\times10^{-11}$ 和 $3.57\times10^{-10}$。双方都收紧到 $10^{-12}$ 后分别降至 $7.51\times10^{-14}$ 和 $1.77\times10^{-12}$。六能级最弱梯度分量相对自身的误差从 $1.50\times10^{-8}$ 降至 $7.37\times10^{-11}$。
+
+计时脚本在相同布居下核对相机结果。另用 $2\times2\times3$ 云体做独立 SciPy 激发和传输求解，五条线的峰值光深覆盖 0.27 至 12.63。三、六能级检查全部通过，六能级逐条谱线的最大光谱误差为 $7.58\times10^{-11}$，最大 JVP 误差为 $3.44\times10^{-9}$。这些对照固定了空间和角度采样。
+
+```sh
+co=/path/to/molecule_co.inp
+out=benchmarks/results/local
+python benchmarks/solver_resources.py --fixture scalar-camera --size 8 --channel-batch-size 8 \
+  --operation both --co-catalog "$co" --scalar-polarized-oblique --report "$out/camera.json"
+python -m benchmarks.nonlocal_cartesian --co-catalog "$co" --streamed --levels 6 \
+  --report "$out/co-six-independent.json"
+python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gradient \
+  --levels 6 --channels 41 --ray-batch-size 32 --repeats 7 \
+  --report "$out/co-six.json" --arrays "$out/co-six.npz"
+```
+
+使用[固定版本的 CO 数据](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp)。使用当前驱动脚本，在新进程中分别加载两个版本的库并分开保存输出。收紧容差时，给规模测试命令加上 `--linear-tolerance 1e-12`。三能级规模测试使用 `--levels 3 --channels 81 --ray-batch-size 17`。
