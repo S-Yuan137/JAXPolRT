@@ -53,6 +53,49 @@ python benchmarks/polaris_normalization_audit.py \
   --workdir /tmp/jaxpolrt-normalization
 ```
 
+## CN 和 OH 分支强度审计
+
+[分支强度审计](polaris_branch_audit.py)覆盖 OH 两条主线和固定版本 [CN 塞曼谱表](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/cn_zeeman.dat)中的全部七条跃迁。用角动量耦合独立计算强度，在直积基 $|F_l m_l\rangle |1q\rangle$ 中构造 $\mathbf F=\mathbf F_l+\mathbf S$，其中 $\mathbf S$ 为自旋 1 的角动量。投影到 $F_u$ 的算符为
+
+$$
+P_{F_u}=\prod_{F\ne F_u}
+\frac{\mathbf F^2-F(F+1)\mathbb I}{F_u(F_u+1)-F(F+1)} .
+$$
+
+允许的 $F$ 从 $|F_l-1|$ 到 $F_l+1$。投影算符的每个对角元除以 $2F_u+1$ 给出相应分量的绝对强度份额。再乘以三可得与 JAXPolRT 核对的组内权重。计算仅使用谱表给出的简并度和磁子能级统计布居假设，无需输入谱表强度。[DLMF §34.1](https://dlmf.nist.gov/34.1) · [Lankhaar 与 Teague 2023，附录 A](https://doi.org/10.1051/0004-6361/202345840)
+
+令 $p$ 为原始 $\pi$ 组强度之和，$s$ 为两个原始 $\sigma$ 组强度的总和。磁场在相机 $xz$ 平面内时，根据固定版本的分裂相机源码可以推得频率积分相对于 Einstein 标量值的比值
+
+$$
+R_{K_I}=R_{j_I}=p(1-\mu^2)+s(1+\mu^2),\qquad
+R_{j_Q}=(p-s)(1-\mu^2).
+$$
+
+$R_{j_Q}$ 的分母取标量 $j_I$。当磁场严格为零时，[计算夹角的函数](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/Vector3D.cpp#L410-L429)返回零倾角，故 $\mu^2=1$。
+
+| 谱线 | 原始 $(p,s)$ | 纵场 $R_{K_I}$ | $\mu=0.8$ 斜场 $R_{K_I}$ | 横场 $R_{K_I}$ | 横场 $R_{j_Q}/R_{j_I}$ |
+| --- | --- | --- | --- | --- | --- |
+| OH 2、3 和 CN 11、12、14、15 | $(1,1)$ | 2 | 2 | 2 | 0 |
+| CN 13、16、17 | $(2,1)$ | 2 | 2.36 | 3 | $1/3$ |
+
+CN 13、16、17 号跃迁在 $B_x=10^{-13}$ T 时仍显示上表的横场偏振发射比值，到严格零场才降为零。对所有谱线统一缩放光深会保留这一偏振和角度依赖。同柱密度原始比较未通过。JAXPolRT 分别归一化各组，九条谱线的组内权重与独立投影算符之差均在 $6.67\times10^{-16}$ 内。此次审计保留了原始谱表和物理柱密度。
+
+### 输入与有限光深检查
+
+均匀 10 K 平板采用零入射背景、70 m/s 的湍流速度标准差和覆盖 $\pm1600$ m/s 的 65 个谱道。H₂ 数密度（m⁻³）与分子丰度这对参数，OH 取 $(10^8,3\times10^{-7})$，CN 取 $(10^9,10^{-8})$。在磁子能级统计布居假设下逐条独立计算谱线，未验证磁子能级对齐和谱线重叠。两套求解均按谱表能级差计算布居，使用各自的物理常数和八叉树实际存储的丰度。斜场预测用八叉树以 FP32 存储的磁场分量，因而相对理想比值 2.36 有约 $1.4\times10^{-8}$ 的绝对偏差。这里验证给定布居的接口。上文采用静止频率的 LTE 对照保留了原有的能级差偏差。
+
+* **积分系数。** 在 POLARIS 中取 $L=10^{12}$ m 和 $2L$ 两种柱长，用出射 Stokes 向量 $S$ 构造 $2S(L)/L-S(2L)/(2L)$，消去一阶衰减修正以估算发射系数。消光系数用 $2L$ 时输出的光深计算。在零场、横场、纵场及斜场下，与源码预测的最大偏差为 $2.53\times10^{-9}$，按相应标量值归一化。在同样的频率网格上，JAXPolRT 对 $K$ 首行及发射向量作积分后，与各自的 Einstein 标量值乘以 $(1,0,0,0)$ 的归一化偏差至多为 $1.01\times10^{-12}$。沿 $(6,0,8)$ nT 的方向导数至多为 $2.05\times10^{-17}$。
+* **POLARIS 有限光深传输。** 柱长 $10^{18}$ m 时，各线标量峰值光深从 2.98 到 40.41。横场趋于零时，线偏振本征模 $I+Q$ 和 $I-Q$ 的光深分别为 $2p\tau$ 与 $2s\tau$，$\tau$ 为标量实测光深。出射强度分别正比于 $1-e^{-2p\tau}$ 与 $1-e^{-2s\tau}$。在 $10^{-13}$ T 下，$\tau\ge0.01$ 的谱道内 $Q/I$ 最大绝对误差为 $2.62\times10^{-8}$。此阈值仅用于避免在线翼极低强度下求比值，积分检查使用全部谱道。由于饱和效应，CN 13、16、17 号跃迁线心的 $Q/I$ 也降到 $3.3\times10^{-11}$ 以下，仅检查线心可能掩盖此偏差。
+* **JAXPolRT 有限光深传输。** 柱长相同，两种圆偏振本征模的解析出射解为 $(j_0/K_0)(1-e^{-\tau_\pm})$。线型用独立推导的权重、谱表朗德因子及 SciPy [wofz](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.wofz.html) 计算。解析导数使用 $w'(z)=-2zw(z)+2i/\sqrt{\pi}$ 和 $\partial_B(1-e^{-\tau})=e^{-\tau}\partial_B\tau$。相机磁场 $B_z=-B_{\rm los}$ 取零值以及正负两个方向，OH 为 30 nT，CN 为 3 µT。Stokes、$\partial V/\partial B_z$ 和对解析响应投影的伴随梯度最大误差依次为 $9.69\times10^{-12}$、$3.56\times10^{-11}$ 和 $9.97\times10^{-13}$。光谱误差按各线对应分量的峰值归一化，恒为零的 Q 和 U 用峰值 I。导数误差按各线在各场强下的导数峰值归一化。伴随投影逐个场强汇总全部谱线和谱道。[DLMF §7.10](https://dlmf.nist.gov/7.10)
+
+请使用固定版本的源码目录和由该版本构建的可执行文件。脚本逐一核对四个输入谱表与对应提交，记录谱表和可执行文件的哈希值，在指定目录写入[报告](results/polaris_branch_report.json)，并保留 28 次 POLARIS 运行的输入和输出。选项 `--strict` 核对 JAXPolRT 与物理解的符合程度及 POLARIS 与源码预测的符合程度。报告另行记录 `raw_split_matches_scalar_area` 为假。
+
+```sh
+python benchmarks/polaris_branch_audit.py --strict \
+  --source /path/to/POLARIS --polaris /path/to/polaris \
+  --workdir benchmarks/results/local/polaris-branches
+```
+
 ## 纵向比较的适用范围
 
 历史 OH 报告保留了同柱密度的绝对值比较及其失败结果。约定匹配图将光深系数加倍，并对齐目录能级差、源项及符号约定，以重现固定版本相机。历史 H I 报告在两次强度比较中都向 JAXPolRT 提供了目录未分裂不透明度的两倍，其中一次标为 “raw”。该比较衡量给定该系数时的分裂线型和传输。[历史 OH 原始与约定匹配计算](polaris_oh_reference.py) · [历史 H I 外部给定不透明度](polaris_zeeman.py)

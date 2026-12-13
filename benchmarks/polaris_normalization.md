@@ -53,6 +53,49 @@ python benchmarks/polaris_normalization_audit.py \
   --workdir /tmp/jaxpolrt-normalization
 ```
 
+## CN and OH branch audit
+
+The [branch audit](polaris_branch_audit.py) checks both OH main lines and all seven entries in the pinned [CN Zeeman catalog](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/cn_zeeman.dat). It reconstructs each strength from angular momentum addition. In the product basis $|F_l m_l\rangle |1q\rangle$ we form $\mathbf F=\mathbf F_l+\mathbf S$ with the second term denoting the spin-1 angular momentum. The projector onto $F_u$ is
+
+$$
+P_{F_u}=\prod_{F\ne F_u}
+\frac{\mathbf F^2-F(F+1)\mathbb I}{F_u(F_u+1)-F(F+1)} .
+$$
+
+The allowed $F$ range from $|F_l-1|$ to $F_l+1$. Each diagonal element divided by $2F_u+1$ gives the absolute dipole fraction. Multiplying it by three gives a within-branch weight for comparison to JAXPolRT. The calculation uses the tabulated multiplicities and statistical sublevel populations. It requires no tabulated strengths. [DLMF §34.1](https://dlmf.nist.gov/34.1) · [Lankhaar & Teague 2023, Appendix A](https://doi.org/10.1051/0004-6361/202345840)
+
+Write $p$ for the sum of the raw $\pi$ entries and $s$ for both raw $\sigma$ sums combined. With the field in the camera $xz$ plane, the pinned split camera predicts the following frequency-integrated ratios to the scalar Einstein values
+
+$$
+R_{K_I}=R_{j_I}=p(1-\mu^2)+s(1+\mu^2),\qquad
+R_{j_Q}=(p-s)(1-\mu^2).
+$$
+
+Here $R_{j_Q}$ uses scalar $j_I$ in the denominator. At exactly zero field the [angle routine](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/src/Vector3D.cpp#L410-L429) returns zero inclination, giving $\mu^2=1$.
+
+| Lines | Raw $(p,s)$ | Longitudinal $R_{K_I}$ | Oblique $R_{K_I}$ at $\mu=0.8$ | Transverse $R_{K_I}$ | Transverse $R_{j_Q}/R_{j_I}$ |
+| --- | --- | --- | --- | --- | --- |
+| OH 2, 3 and CN 11, 12, 14, 15 | $(1,1)$ | 2 | 2 | 2 | 0 |
+| CN 13, 16, 17 | $(2,1)$ | 2 | 2.36 | 3 | $1/3$ |
+
+For CN 13, 16 and 17 the transverse emission ratio persists at $B_x=10^{-13}$ T, then drops to zero at exactly zero field. A common opacity rescaling would leave that polarization and the angle dependence intact. The raw same-column comparison fails. JAXPolRT normalizes each branch separately. Its weights agree with the independent projector to within $6.67\times10^{-16}$ for all nine lines. The audit leaves the original catalogs and physical column densities unchanged.
+
+### Inputs and finite-depth checks
+
+Each uniform 10 K slab uses a dark boundary, 70 m/s turbulent standard deviation and 65 channels over $\pm1600$ m/s. The pairs of H₂ density in m⁻³ and molecular abundance are $(10^8,3\times10^{-7})$ for OH and $(10^9,10^{-8})$ for CN. The audit treats every line in isolation under statistical magnetic populations. It leaves sublevel alignment and line overlap outside this comparison. The populations use the catalog energy gaps for both solvers, with each solver’s physical constants and the octree’s stored abundance. The oblique prediction uses the field components stored as FP32 by the octree, which shift the ratio 2.36 by about $1.4\times10^{-8}$. This exercises the prescribed-population interface. The separate rest-frequency LTE comparison above retains its original energy-gap discrepancy.
+
+* **Integrated coefficients.** Two POLARIS columns with lengths $L=10^{12}$ m and $2L$ give the emission estimate $2S(L)/L-S(2L)/(2L)$ for emergent Stokes $S$, canceling the first attenuation correction. The opacity uses the reported optical depth at $2L$. The zero, transverse, longitudinal and inclined cases agree with the source predictions to $2.53\times10^{-9}$ in scalar units. On the same frequency grids JAXPolRT’s integrated first row of $K$ and emission vector differ from their scalar Einstein values times $(1,0,0,0)$ by at most $1.01\times10^{-12}$ in scalar units. Their directional derivatives along $(6,0,8)$ nT are bounded by $2.05\times10^{-17}$.
+* **Finite-depth POLARIS transfer.** At $10^{18}$ m the scalar peak optical depths range from 2.98 to 40.41. For a transverse field approaching zero, the linear modes $I+Q$ and $I-Q$ have depths $2p\tau$ and $2s\tau$ for measured scalar depth $\tau$. They emerge in proportion to $1-e^{-2p\tau}$ and $1-e^{-2s\tau}$. The maximum absolute error in $Q/I$ at $10^{-13}$ T is $2.62\times10^{-8}$ for $\tau\ge0.01$. The cutoff avoids dividing by very faint wing intensities in this check. All channels enter the integrated test. Saturation reduces line-center $Q/I$ below $3.3\times10^{-11}$ even for CN 13, 16 and 17, so the core alone could conceal the discrepancy.
+* **Finite-depth JAXPolRT transfer.** At the same length the two circular modes emerge as $(j_0/K_0)(1-e^{-\tau_\pm})$. Their profiles use the independently reconstructed weights, the catalog Landé factors and SciPy [wofz](https://docs.scipy.org/doc/scipy/reference/generated/scipy.special.wofz.html). The analytic derivative uses $w'(z)=-2zw(z)+2i/\sqrt{\pi}$ and $\partial_B(1-e^{-\tau})=e^{-\tau}\partial_B\tau$. The camera field $B_z=-B_{\rm los}$ is zero and both signs of 30 nT for OH or 3 µT for CN. Maximum errors are bounded by $9.69\times10^{-12}$ for Stokes, $3.56\times10^{-11}$ for $\partial V/\partial B_z$ and $9.97\times10^{-13}$ for the adjoint projected onto that analytic response. Spectral errors use each line’s corresponding component peak, with peak I for identically zero Q and U. Derivatives use each line and field’s derivative peak. The adjoint contracts lines and channels at each field. [DLMF §7.10](https://dlmf.nist.gov/7.10)
+
+Run with the pinned checkout and a binary built from it. The driver verifies the four input catalogs against the commit, records their hashes and the binary hash, and writes the [report](results/polaris_branch_report.json) under the requested directory. The 28 POLARIS invocations leave their inputs and outputs there. `--strict` checks JAXPolRT against the physical calculations and POLARIS against the predictions of its source. The report records `raw_split_matches_scalar_area` separately as false.
+
+```sh
+python benchmarks/polaris_branch_audit.py --strict \
+  --source /path/to/POLARIS --polaris /path/to/polaris \
+  --workdir benchmarks/results/local/polaris-branches
+```
+
 ## Scope of the longitudinal comparisons
 
 The historical OH report's same-column run preserves this failed absolute comparison. Its convention-matched overlay doubles the optical-depth coefficient and aligns the catalog gap, source and sign conventions to reproduce the pinned camera. The historical H I report labels an intensity comparison “raw” after supplying twice the catalog's unsplit opacity to JAXPolRT in both of its intensity comparisons. It checks the split shape and transfer given that coefficient. [Historical OH raw and matched calculations](polaris_oh_reference.py) · [Historical H I prescribed opacity](polaris_zeeman.py)
