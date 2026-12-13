@@ -21,7 +21,7 @@ from .dust import _LIGHT_SPEED, _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
 from .line_model import prepare_cloud_line, render_cloud_line
-from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
+from .molecular import _map_channels, gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .oblique import ObliqueCamera, prepare_oblique_camera
 from .parameters import _bind_parameters
 from .projection import ConservativeProjection, prepare_conservative_projection, project_column
@@ -330,28 +330,21 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
         )
 
     channels = frequency, channel_velocity, boundary
-    batch = min(run.channel_batch_size, observation.line_channels)
-    if continuum is None:
-        cube, contrast = lax.map(checkpoint(spectrum_channel), channels, batch_size=batch)
-    else:
-        padding = (-frequency.size) % batch
 
-        def tile(values):
-            pad_width = ((0, padding),) + ((0, 0),) * (values.ndim - 1)
-            return jnp.pad(values, pad_width, mode="edge").reshape(-1, batch, *values.shape[1:])
+    def spectrum_block(data):
+        # Explicit channel and ray axes keep the matrix response's early
+        # skip scalar across the whole coupled line and dust block.
+        nu, channel_v, incident = data
+        volume_shape = (nu.size,) + (1,) * density.ndim
+        boundary_shape = (nu.size,) + (1,) * (density.ndim - 1) + (4,)
+        return spectrum_channel((
+            nu.reshape(volume_shape), channel_v.reshape(volume_shape), incident.reshape(boundary_shape),
+        ))
 
-        def spectrum_block(data):
-            nu, channel_v, incident = data
-            volume_shape = (batch,) + (1,) * density.ndim
-            boundary_shape = (batch,) + (1,) * (density.ndim - 1) + (4,)
-            return spectrum_channel((
-                nu.reshape(volume_shape), channel_v.reshape(volume_shape), incident.reshape(boundary_shape),
-            ))
-
-        # Explicit channel and ray axes keep the matrix response's
-        # early skip scalar across the whole block.
-        cube, contrast = lax.map(checkpoint(spectrum_block), tuple(map(tile, channels)))
-        cube, contrast = (values.reshape(-1, *values.shape[2:])[:frequency.size] for values in (cube, contrast))
+    coupled = continuum is not None
+    cube, contrast = _map_channels(
+        spectrum_block if coupled else spectrum_channel, channels, run.channel_batch_size, batched=coupled,
+    )
     outputs = {
         "zeeman_iquv": cube,
         "zeeman_boundary_iquv": boundary,

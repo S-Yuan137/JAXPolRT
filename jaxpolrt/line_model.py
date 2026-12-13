@@ -19,6 +19,7 @@ from .coupled import _planck_boundary, _render_triplet_channel, render_line_pair
 from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
 from .excitation import _blackbody_occupation, _convergence_multiplier, downward_collision_rates, solve_escape_probability
 from .molecular import (
+    _map_channels,
     lte_line_integrated_extinction,
     population_line_coefficients,
     radio_frequency_offset,
@@ -527,36 +528,35 @@ def _render_line_windows(
     background = line.background_temperature_k if boundary is None else None
     if background is not None:
         boundary = _planck_boundary(channels, line.background_temperature_k)
-    images, contrasts = [], []
-    for i in range(rest.size):
-        sigma = radio_frequency_offset(rest[i], sigma_v)
-        opacity = orient(prepared.extinction[i])
-        emission = None if prepared.emission is None else orient(prepared.emission[i])
-        if line.mode == "triplet":
-            coefficient = jnp.asarray(catalog.triplet_coefficient_hz_t[i], dtype=dtype)
+    triplet = line.mode == "triplet"
+    coefficients = jnp.asarray(catalog.triplet_coefficient_hz_t, dtype=dtype) if triplet else None
+    opacity = jnp.stack(prepared.extinction)
+    emission = None if prepared.emission is None else jnp.stack(prepared.emission)
 
-            def image(inputs):
-                nu, channel_v, incident = inputs
-                detuning = radio_frequency_offset(rest[i], velocity - channel_v)
+    def window(data):
+        frequency, grid, boundary_i, strength, source, coefficient = data
+        sigma = radio_frequency_offset(frequency, sigma_v)
+        strength = orient(strength)
+        source = None if source is None else orient(source)
+
+        def image(inputs):
+            nu, channel_v, incident = inputs
+            detuning = radio_frequency_offset(frequency, velocity - channel_v)
+            if triplet:
                 return _render_triplet_channel(
-                    nu, detuning, sigma, opacity, field, coefficient, temperature, ds, incident,
+                    nu, detuning, sigma, strength, field, coefficient, temperature, ds, incident,
                     direct=direct, continuum=continuum, background=background,
                 )
-        else:
-            def image(inputs):
-                nu, channel_v, incident = inputs
-                detuning = radio_frequency_offset(rest[i], velocity - channel_v)
-                if direct:
-                    return _scalar_pair(
-                        nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum,
-                    )
-                return _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background), None
+            args = (nu, detuning, sigma, strength, source, temperature, ds, incident, background)
+            if direct:
+                return _scalar_pair(*args, continuum)
+            return _scalar_absolute(*args), None
 
-        absolute, contrast = lax.map(checkpoint(image), (channels[i], channel_velocity, boundary[i]), batch_size=batch)
-        images.append(absolute)
-        if direct:
-            contrasts.append(contrast)
-    return jnp.stack(images), jnp.stack(contrasts) if direct else None, boundary, channels, offsets
+        return _map_channels(image, (grid, channel_velocity, boundary_i), batch)
+
+    windows = rest, channels, boundary, opacity, emission, coefficients
+    absolute, contrast = lax.map(checkpoint(window), windows)
+    return absolute, contrast, boundary, channels, offsets
 
 
 def _render_overlapping(
@@ -615,7 +615,7 @@ def _render_overlapping(
         )
         return absolute, None
 
-    absolute, contrast = lax.map(checkpoint(image), (channels, channel_velocity, boundary), batch_size=batch)
+    absolute, contrast = _map_channels(image, (channels, channel_velocity, boundary), batch)
     return absolute, contrast, boundary, channels, offsets
 
 
@@ -635,11 +635,10 @@ def render_cloud_line(
     variance = 0.0 if velocity_variance is None else velocity_variance
     mass = prepared.catalog.catalog.mass_kg
     sigma_v = jnp.sqrt((_BOLTZMANN_CONSTANT / mass) * temperature + micro**2 + variance)
-    batch = min(channel_batch_size, channel_velocity.size)
     direct = output_contrast or continuum is not None
     render = _render_overlapping if line.mode in _ANOMALOUS_LINE_MODES else _render_line_windows
     cube, contrast, boundary, frequency, offsets = render(
-        line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+        line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, channel_batch_size, direct, continuum,
     )
     products = {
         "iquv": cube,

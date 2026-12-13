@@ -7,7 +7,7 @@ the conversion to frequency-integrated coefficients and one-sigma widths.
 
 from operator import index
 
-from jax import Array, checkpoint, lax
+from jax import Array, checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -199,6 +199,29 @@ def render_gaussian_line(
     return outgoing
 
 
+def _map_channels(function, inputs, batch_size, *, batched=False):
+    """Trace one block shape, including when the last block is incomplete.
+
+    JAX lax.map with batch_size traces a separate vmap for a short tail.
+    Balance the block widths under the same cap and repeat the final valid
+    sample for padding. Trim before any reduction or observation operator
+    so padded channels carry neither physical signal nor cotangent.
+    """
+    count = inputs[0].shape[0]
+    blocks = (count + batch_size - 1) // batch_size
+    width = (count + blocks - 1) // blocks
+    padding = blocks * width - count
+
+    def tile(value):
+        if padding:
+            value = jnp.pad(value, ((0, padding),) + ((0, 0),) * (value.ndim - 1), mode="edge")
+        return value.reshape(blocks, width, *value.shape[1:])
+
+    block = function if batched else vmap(function)
+    output = lax.map(checkpoint(block), tuple(map(tile, inputs)))
+    return tree.map(lambda value: value.reshape(-1, *value.shape[2:])[:count], output)
+
+
 def render_gaussian_spectrum(
     frequencies_hz: ArrayLike,
     center_hz: ArrayLike,
@@ -238,4 +261,4 @@ def render_gaussian_spectrum(
             ds, intensity_in=boundary,
         )
 
-    return lax.map(checkpoint(render_channel), (frequency, incident), batch_size=min(batch_size, frequency.size))
+    return _map_channels(render_channel, (frequency, incident), batch_size)

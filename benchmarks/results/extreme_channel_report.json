@@ -1,0 +1,1415 @@
+{
+  "baseline_revision": "d35a16308ecb6c7d88c08a4df98f2483493e5e17",
+  "changed_source_sha256": {
+    "jaxpolrt/molecular.py": "12d7c9a1873ec7737c6101d8ef04cf16dc1b4da7120e9a77f11044a9a59eebc9",
+    "jaxpolrt/forward.py": "9960fe8379f28ed03e3bbe0480119dbe968f360ac065ae9ad96e144bfb008dcd",
+    "jaxpolrt/line_model.py": "808ca36d69dbe2f3d6013689385437e1f33b85aaa2564a1b5dbf92a3d0b805c5",
+    "benchmarks/solver_resources.py": "8cc58a9b049173c7f5ec13262f6572173f8597922b625d0c2c005a4e79527888"
+  },
+  "algorithm": "Balance fixed-width channel blocks by repeating the final valid sample, then slice to physical channels. Map independent scalar and triplet windows in a single traced outer loop.",
+  "jax": "0.12.1",
+  "precision": "float64",
+  "platform": "AMD EPYC 9V74, taskset -c 4, OPENBLAS_NUM_THREADS=1, JAX_ENABLE_COMPILATION_CACHE=0. No accelerator measurements.",
+  "timing": "Separate fresh processes per operation and version. Seconds are synchronized. The first two rounds reverse version order. Jobs on other cores share the CPU quota. The third scalar-camera round overlapped regression on the same core and is shown separately, excluded from paired medians. Peak RSS includes runtime and compilation. Temporary bytes are compiler estimates.",
+  "measurement_protocol": "Each CO camera round launches the axial and oblique runs in order. Round 1 also evaluated the same channel tiling with the historical Python loop over transitions. Its timings appear in single_round_fixed_width_without_window_map. The coupled CATS rounds bracket a restart of the CPU environment with the same CPU model. For full CO parity, return the images from _scalar_camera_objective with zero log-density perturbations and verify each array checksum against solver_resources.py.",
+  "references": {
+    "jax_batch_tail": "https://docs.jax.dev/en/latest/_autosummary/jax.lax.map.html",
+    "co_catalog": "https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp",
+    "cats_simulation": "https://doi.org/10.3847/1538-4357/abc484",
+    "cats_inputs": "examples/data/README.md",
+    "transfer": "docs/references/README.md#cell-transport"
+  },
+  "validation": {
+    "gaussian": {
+      "setup": "13 offsets from -3 to 3, sigma 1, extinction 2, emission 1. Six one-cell lengths geomspace(1e-7,1e3,6) in a 2 by 3 grid. Boundary linspace(0.2,0.8,26).reshape(13,2,1).",
+      "reference": "I = 0.5 + (boundary - 0.5) exp(-tau), tau = 2 length exp(-offset^2/2)/sqrt(2 pi). Direction adds one to all offsets and all boundaries. Reverse weights linspace(-1,1,78).reshape(13,2,3).",
+      "max_abs_error_order": [
+        "intensity",
+        "JVP",
+        "offset_VJP",
+        "boundary_VJP"
+      ],
+      "max_abs_error_by_cap": {
+        "1": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "3": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "4": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "5": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "8": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "13": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ],
+        "16": [
+          1.1102230246251565e-16,
+          3.003437001693785e-16,
+          8.326672684688674e-17,
+          4.440892098500626e-16
+        ]
+      },
+      "atol": 2e-15,
+      "rtol": 2e-14,
+      "passed": true
+    },
+    "two_window_prescribed_populations": {
+      "setup": "13 channels per window, cap 5. Integrated regression tests/test_molecular.py::test_two_windows_padded_channels_preserve_polarized_incidence_and_adjoint",
+      "reference": "Constant-source slab, signed polarized incident Stokes, attenuation T = exp(-tau). Boundary response T for absolute and T - 1 for direct contrast.",
+      "peak_optical_depth_by_window": [
+        4.39576107,
+        1.00736191
+      ],
+      "max_abs_error_order": [
+        "Stokes_in_units_of_1e-18_SI",
+        "scaled_boundary_VJP"
+      ],
+      "max_abs_error_by_output": {
+        "absolute": [
+          3.552713678800501e-15,
+          2.220446049250313e-16
+        ],
+        "contrast": [
+          3.552713678800501e-15,
+          1.1102230246251565e-16
+        ]
+      },
+      "atol": 2e-15,
+      "rtol": 2e-14,
+      "passed": true
+    },
+    "resource_parity_scope": "Compare all absolute and direct contrast Stokes elements, including weak components, and every derivative of the fixture objective. Stokes errors normalized by the corresponding baseline product, transition and component peak. A zero baseline peak requires exact equality. Solver parity is separate from the analytic checks."
+  },
+  "cases": {
+    "axis": {
+      "fixture": "Scalar LTE CO(1–0) and CO(2–1) in a nonuniform cloud",
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "line_transition_ids": [
+        1,
+        2
+      ],
+      "channels_per_transition": 181,
+      "channel_batch_size": 8,
+      "ray_batch_size": null,
+      "camera": "+z with blackbody incidence",
+      "camera_products": [
+        "absolute",
+        "contrast"
+      ],
+      "gradient_control_order": [
+        "C-order log density in every cell"
+      ],
+      "reproduce": "python benchmarks/solver_resources.py --operation both --channel-batch-size 8 --fixture scalar-camera --repeats 7 --size 8 --co-catalog /path/to/molecule_co.inp",
+      "optimized_blocks_and_width": [
+        23,
+        8
+      ],
+      "parity": {
+        "shape": [
+          2,
+          2,
+          181,
+          8,
+          8,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            [
+              3.697785493223493e-32,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.232595164407831e-31,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          [
+            [
+              3.543711097672514e-32,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.1709654061874394e-31,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            [
+              1.0846651372926584e-15,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.2030065036891286e-15,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          [
+            [
+              1.847781085470688e-15,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.7091397915262597e-15,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ]
+        ],
+        "gradient_controls": 512,
+        "gradient_max_absolute_error": 4.163336342344337e-17,
+        "gradient_peak_relative_error": 5.638178318828574e-16
+      },
+      "forward_only_parity": {
+        "shape": [
+          2,
+          2,
+          181,
+          8,
+          8,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            [
+              3.697785493223493e-32,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.232595164407831e-31,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          [
+            [
+              3.543711097672514e-32,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.1709654061874394e-31,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            [
+              1.0846651372926584e-15,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.2030065036891286e-15,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ],
+          [
+            [
+              1.847781085470688e-15,
+              0.0,
+              0.0,
+              0.0
+            ],
+            [
+              1.7091397915262597e-15,
+              0.0,
+              0.0,
+              0.0
+            ]
+          ]
+        ]
+      },
+      "forward_vs_gradient_camera_max_abs_difference_si": {
+        "baseline": 0.0,
+        "optimized": 0.0
+      },
+      "medians_of_two_rounds": {
+        "forward": {
+          "compilation_seconds": {
+            "baseline": 2.116536170499984,
+            "optimized": 1.1960467284999936
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.007169107500004657,
+            "optimized": 0.006155219999982364
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 2214512.0,
+            "optimized": 2090552.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 335187968.0,
+            "optimized": 313358336.0
+          }
+        },
+        "gradient": {
+          "compilation_seconds": {
+            "baseline": 3.8221612259999915,
+            "optimized": 1.7132817480000142
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.012711606999999958,
+            "optimized": 0.013411651500007338
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 3436840.0,
+            "optimized": 3216936.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 417789952.0,
+            "optimized": 346030080.0
+          }
+        }
+      },
+      "paired_rounds": [
+        {
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 4.005999983291986e-06,
+              "tracing_and_lowering_seconds": 0.2693609389999665,
+              "compilation_seconds": 2.5374182429999905,
+              "first_execution_seconds": 0.010466340999983004,
+              "warm_execution_seconds": [
+                0.006138653999983035,
+                0.006264408999982152,
+                0.005978094999989025,
+                0.007967314999973496,
+                0.007653328999992937,
+                0.008370633000026828,
+                0.00768035900000541
+              ],
+              "warm_execution_median_seconds": 0.007653328999992937,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 2214512,
+              "peak_rss_bytes": 337465344
+            },
+            "gradient": {
+              "host_geometry_seconds": 2.093000034619763e-06,
+              "tracing_and_lowering_seconds": 0.6976545850000093,
+              "compilation_seconds": 4.09096802199997,
+              "first_execution_seconds": 0.02744752200004541,
+              "warm_execution_seconds": [
+                0.018310461999988092,
+                0.013154225999983282,
+                0.012122725999972772,
+                0.012717147999978806,
+                0.012356984000007287,
+                0.012110038000002987,
+                0.012354189999996379
+              ],
+              "warm_execution_median_seconds": 0.012356984000007287,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 3436840,
+              "peak_rss_bytes": 417193984
+            }
+          },
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 2.384000026722788e-06,
+              "tracing_and_lowering_seconds": 0.14652368700001261,
+              "compilation_seconds": 1.1478300739999554,
+              "first_execution_seconds": 0.011271455999974478,
+              "warm_execution_seconds": [
+                0.006542177999961041,
+                0.0060660670000061145,
+                0.006187716999988879,
+                0.0060049370000001545,
+                0.00638659999998481,
+                0.006491724999989401,
+                0.007008756000004723
+              ],
+              "warm_execution_median_seconds": 0.00638659999998481,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 2090552,
+              "peak_rss_bytes": 311922688
+            },
+            "gradient": {
+              "host_geometry_seconds": 2.8040000188411796e-06,
+              "tracing_and_lowering_seconds": 0.2620090979999645,
+              "compilation_seconds": 1.6232301000000007,
+              "first_execution_seconds": 0.022030338999968535,
+              "warm_execution_seconds": [
+                0.016212336000023697,
+                0.02061042399998314,
+                0.02047433299998147,
+                0.013581057000010333,
+                0.012586522999981753,
+                0.012502838999978394,
+                0.012415208999982497
+              ],
+              "warm_execution_median_seconds": 0.013581057000010333,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 3216936,
+              "peak_rss_bytes": 345124864
+            }
+          }
+        },
+        {
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 1.6120000054797856e-06,
+              "tracing_and_lowering_seconds": 0.20539628300002732,
+              "compilation_seconds": 1.2442633830000318,
+              "first_execution_seconds": 0.019434744000022874,
+              "warm_execution_seconds": [
+                0.006621332999998231,
+                0.009983426000019335,
+                0.00602645100002519,
+                0.0059238399999799185,
+                0.005875607999996646,
+                0.005842998999980864,
+                0.005769271000019671
+              ],
+              "warm_execution_median_seconds": 0.0059238399999799185,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 2090552,
+              "peak_rss_bytes": 314793984
+            },
+            "gradient": {
+              "host_geometry_seconds": 2.1039999751337746e-06,
+              "tracing_and_lowering_seconds": 0.2645643849999715,
+              "compilation_seconds": 1.8033333960000277,
+              "first_execution_seconds": 0.023935134000055314,
+              "warm_execution_seconds": [
+                0.014195168000014746,
+                0.01257968400000209,
+                0.013242246000004343,
+                0.013500558999965051,
+                0.012974369000005481,
+                0.012468578999971669,
+                0.013875014000007013
+              ],
+              "warm_execution_median_seconds": 0.013242246000004343,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 3216936,
+              "peak_rss_bytes": 346935296
+            }
+          },
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 2.5539999910506594e-06,
+              "tracing_and_lowering_seconds": 0.23801743400002806,
+              "compilation_seconds": 1.6956540979999772,
+              "first_execution_seconds": 0.011165365000010752,
+              "warm_execution_seconds": [
+                0.0068804559999762205,
+                0.006081591999986813,
+                0.0060384779999935745,
+                0.006684886000016377,
+                0.008442461000015555,
+                0.007034263999969426,
+                0.0060269520000133525
+              ],
+              "warm_execution_median_seconds": 0.006684886000016377,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 2214512,
+              "peak_rss_bytes": 332910592
+            },
+            "gradient": {
+              "host_geometry_seconds": 2.5639999989834905e-06,
+              "tracing_and_lowering_seconds": 0.5535761520000051,
+              "compilation_seconds": 3.553354430000013,
+              "first_execution_seconds": 0.02438992699995879,
+              "warm_execution_seconds": [
+                0.015041639000003215,
+                0.013066229999992629,
+                0.012725926000030086,
+                0.013489597999978287,
+                0.013622875000010026,
+                0.012576113000022815,
+                0.013041673999964587
+              ],
+              "warm_execution_median_seconds": 0.013066229999992629,
+              "observable": 71.10910860989726,
+              "compiler_temporary_bytes": 3436840,
+              "peak_rss_bytes": 418385920
+            }
+          }
+        }
+      ],
+      "additional_contended_round": {
+        "baseline": {
+          "forward": {
+            "host_geometry_seconds": 2.9240000003483146e-06,
+            "tracing_and_lowering_seconds": 0.27487948199996026,
+            "compilation_seconds": 3.052473607000138,
+            "first_execution_seconds": 0.011443257000792073,
+            "warm_execution_seconds": [
+              0.007034718000795692,
+              0.005944043001363752,
+              0.02297822499895119,
+              0.006778719001886202,
+              0.006100083999626804,
+              0.007531743998697493,
+              0.0067938020001747645
+            ],
+            "warm_execution_median_seconds": 0.0067938020001747645,
+            "observable": 71.10910860989726,
+            "compiler_temporary_bytes": 2214512,
+            "peak_rss_bytes": 335892480
+          },
+          "gradient": {
+            "host_geometry_seconds": 3.6849996831733733e-06,
+            "tracing_and_lowering_seconds": 0.8828746899998805,
+            "compilation_seconds": 10.147924425000383,
+            "first_execution_seconds": 0.04052522700294503,
+            "warm_execution_seconds": [
+              0.023114332001568982,
+              0.04493594700034009,
+              0.02488648600046872,
+              0.02496809900185326,
+              0.044827830999565776,
+              0.02888007900037337,
+              0.020845015002123546
+            ],
+            "warm_execution_median_seconds": 0.02496809900185326,
+            "observable": 71.10910860989726,
+            "compiler_temporary_bytes": 3436840,
+            "peak_rss_bytes": 417415168
+          }
+        },
+        "optimized": {
+          "forward": {
+            "host_geometry_seconds": 2.8240028768777847e-06,
+            "tracing_and_lowering_seconds": 0.5383527940030035,
+            "compilation_seconds": 3.301724306998949,
+            "first_execution_seconds": 0.05142823400092311,
+            "warm_execution_seconds": [
+              0.021142915000382345,
+              0.01606271900163847,
+              0.016071681999164866,
+              0.042985189000319224,
+              0.01623706700047478,
+              0.016031161998398602,
+              0.01590444500106969
+            ],
+            "warm_execution_median_seconds": 0.016071681999164866,
+            "observable": 71.10910860989726,
+            "compiler_temporary_bytes": 2090552,
+            "peak_rss_bytes": 314912768
+          },
+          "gradient": {
+            "host_geometry_seconds": 3.0139999580569565e-06,
+            "tracing_and_lowering_seconds": 0.9980852480002795,
+            "compilation_seconds": 5.10212327499903,
+            "first_execution_seconds": 0.052289015002315864,
+            "warm_execution_seconds": [
+              0.05685083999924245,
+              0.03293253499941784,
+              0.05382770900178002,
+              0.033152049996715505,
+              0.027943256998696597,
+              0.04675233400121215,
+              0.021100030997331487
+            ],
+            "warm_execution_median_seconds": 0.033152049996715505,
+            "observable": 71.10910860989726,
+            "compiler_temporary_bytes": 3216936,
+            "peak_rss_bytes": 352546816
+          }
+        }
+      },
+      "single_round_fixed_width_without_window_map": {
+        "forward": {
+          "host_geometry_seconds": 2.6740000294012134e-06,
+          "tracing_and_lowering_seconds": 0.16438255300005267,
+          "compilation_seconds": 1.3374904599999695,
+          "first_execution_seconds": 0.01463066799999524,
+          "warm_execution_seconds": [
+            0.008793305000040164,
+            0.007807012999990093,
+            0.0075978719999625355,
+            0.009165046000020993,
+            0.007968613000002733,
+            0.007708095999987563,
+            0.007848513999988427
+          ],
+          "warm_execution_median_seconds": 0.007848513999988427,
+          "observable": 71.10910860989726,
+          "compiler_temporary_bytes": 2613744,
+          "peak_rss_bytes": 319438848
+        },
+        "gradient": {
+          "host_geometry_seconds": 1.9330000213813037e-06,
+          "tracing_and_lowering_seconds": 0.3164490710000223,
+          "compilation_seconds": 2.49994562400002,
+          "first_execution_seconds": 0.03268236700000671,
+          "warm_execution_seconds": [
+            0.014936139999974785,
+            0.01329609800001208,
+            0.013865586999997959,
+            0.014191551999999774,
+            0.013488319999964915,
+            0.013078441999994084,
+            0.014009070999975393
+          ],
+          "warm_execution_median_seconds": 0.013865586999997959,
+          "observable": 71.10910860989726,
+          "compiler_temporary_bytes": 3250728,
+          "peak_rss_bytes": 370962432
+        }
+      }
+    },
+    "oblique": {
+      "fixture": "Scalar LTE CO(1–0) and CO(2–1) in a nonuniform cloud",
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "line_transition_ids": [
+        1,
+        2
+      ],
+      "channels_per_transition": 181,
+      "channel_batch_size": 8,
+      "ray_batch_size": 64,
+      "camera": "oblique with explicit polarized incidence",
+      "camera_products": [
+        "absolute",
+        "contrast"
+      ],
+      "gradient_control_order": [
+        "C-order log density in every cell"
+      ],
+      "reproduce": "python benchmarks/solver_resources.py --operation both --channel-batch-size 8 --fixture scalar-camera --repeats 7 --size 8 --co-catalog /path/to/molecule_co.inp --scalar-polarized-oblique",
+      "optimized_blocks_and_width": [
+        23,
+        8
+      ],
+      "parity": {
+        "shape": [
+          2,
+          2,
+          181,
+          8,
+          8,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            [
+              5.546678239835239e-32,
+              2.0703746902162785e-33,
+              2.527783052008247e-34,
+              8.726870060504662e-35
+            ],
+            [
+              2.157041537713704e-31,
+              2.5037089277034066e-33,
+              3.1296361596292583e-34,
+              1.0833355937178202e-34
+            ]
+          ],
+          [
+            [
+              4.930380657631324e-32,
+              2.0222264416065976e-33,
+              2.527783052008247e-34,
+              8.425943506694157e-35
+            ],
+            [
+              2.157041537713704e-31,
+              2.6000054249227684e-33,
+              3.1296361596292583e-34,
+              1.0833355937178202e-34
+            ]
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            [
+              1.6275683124103778e-15,
+              1.725312241846899e-15,
+              1.8055593228630336e-15,
+              1.7453740121009325e-15
+            ],
+            [
+              2.1052795556826777e-15,
+              2.0864241064195056e-15,
+              2.2354543997351846e-15,
+              2.1666711874356403e-15
+            ]
+          ],
+          [
+            [
+              1.5863749482531153e-15,
+              1.6851887014154741e-15,
+              1.805559322945151e-15,
+              1.6851887014154741e-15
+            ],
+            [
+              2.1687816953130656e-15,
+              2.1666711874356403e-15,
+              2.2354543997351846e-15,
+              2.1666711874356403e-15
+            ]
+          ]
+        ],
+        "gradient_controls": 512,
+        "gradient_max_absolute_error": 9.71445146547012e-17,
+        "gradient_peak_relative_error": 7.738434272421174e-16
+      },
+      "forward_only_parity": {
+        "shape": [
+          2,
+          2,
+          181,
+          8,
+          8,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            [
+              5.546678239835239e-32,
+              2.0703746902162785e-33,
+              2.527783052008247e-34,
+              8.726870060504662e-35
+            ],
+            [
+              2.157041537713704e-31,
+              2.5037089277034066e-33,
+              3.1296361596292583e-34,
+              1.0833355937178202e-34
+            ]
+          ],
+          [
+            [
+              4.930380657631324e-32,
+              2.0222264416065976e-33,
+              2.527783052008247e-34,
+              8.425943506694157e-35
+            ],
+            [
+              2.157041537713704e-31,
+              2.6000054249227684e-33,
+              3.1296361596292583e-34,
+              1.0833355937178202e-34
+            ]
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            [
+              1.6275683124103778e-15,
+              1.725312241846899e-15,
+              1.8055593228630336e-15,
+              1.7453740121009325e-15
+            ],
+            [
+              2.1052795556826777e-15,
+              2.0864241064195056e-15,
+              2.2354543997351846e-15,
+              2.1666711874356403e-15
+            ]
+          ],
+          [
+            [
+              1.5863749482531153e-15,
+              1.6851887014154741e-15,
+              1.805559322945151e-15,
+              1.6851887014154741e-15
+            ],
+            [
+              2.1687816953130656e-15,
+              2.1666711874356403e-15,
+              2.2354543997351846e-15,
+              2.1666711874356403e-15
+            ]
+          ]
+        ]
+      },
+      "forward_vs_gradient_camera_max_abs_difference_si": {
+        "baseline": 3.587324068671532e-43,
+        "optimized": 0.0
+      },
+      "medians_of_two_rounds": {
+        "forward": {
+          "compilation_seconds": {
+            "baseline": 1.6966389764999974,
+            "optimized": 1.1774193695000008
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.025279956999980868,
+            "optimized": 0.02632085700000175
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 9638376.0,
+            "optimized": 10238384.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 341796864.0,
+            "optimized": 320397312.0
+          }
+        },
+        "gradient": {
+          "compilation_seconds": {
+            "baseline": 3.517197103000001,
+            "optimized": 2.3966108640000243
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.06152468050001403,
+            "optimized": 0.06248965150001595
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 11567600.0,
+            "optimized": 11896560.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 446959616.0,
+            "optimized": 382494720.0
+          }
+        }
+      },
+      "paired_rounds": [
+        {
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 0.0029352900000390036,
+              "tracing_and_lowering_seconds": 0.1874601499999926,
+              "compilation_seconds": 1.733125212999994,
+              "first_execution_seconds": 0.05568422599998257,
+              "warm_execution_seconds": [
+                0.029950530000007802,
+                0.02615878099999236,
+                0.025720350999961283,
+                0.025010589000032724,
+                0.025999744999978702,
+                0.025445923999996012,
+                0.025977471999965474
+              ],
+              "warm_execution_median_seconds": 0.025977471999965474,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 9638376,
+              "peak_rss_bytes": 341692416
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.003020145999983015,
+              "tracing_and_lowering_seconds": 0.47388370800001667,
+              "compilation_seconds": 3.514064082999994,
+              "first_execution_seconds": 0.07290125000002945,
+              "warm_execution_seconds": [
+                0.08301474799998232,
+                0.07776698100002477,
+                0.06295123699999294,
+                0.05954844799998682,
+                0.06586798000000726,
+                0.0656134459999862,
+                0.06884263899996768
+              ],
+              "warm_execution_median_seconds": 0.06586798000000726,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 11567600,
+              "peak_rss_bytes": 448991232
+            }
+          },
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 0.0026973290000000816,
+              "tracing_and_lowering_seconds": 0.2998822779999841,
+              "compilation_seconds": 1.1286930960000063,
+              "first_execution_seconds": 0.04104275200000984,
+              "warm_execution_seconds": [
+                0.03512718199999654,
+                0.03532251100000394,
+                0.029934642000000622,
+                0.02638319999999794,
+                0.02568493699999408,
+                0.024925224000014623,
+                0.026991961000021547
+              ],
+              "warm_execution_median_seconds": 0.026991961000021547,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 10238384,
+              "peak_rss_bytes": 320667648
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.0028454079999846726,
+              "tracing_and_lowering_seconds": 0.2539419729999963,
+              "compilation_seconds": 2.036469003000036,
+              "first_execution_seconds": 0.07383552099997814,
+              "warm_execution_seconds": [
+                0.06563421100003097,
+                0.0617096370000354,
+                0.06085490300000629,
+                0.06053054400001656,
+                0.0614546799999971,
+                0.06186902199999622,
+                0.07291967600002636
+              ],
+              "warm_execution_median_seconds": 0.0617096370000354,
+              "observable": 74.984247667397,
+              "compiler_temporary_bytes": 11896560,
+              "peak_rss_bytes": 381865984
+            }
+          }
+        },
+        {
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 0.0028565270000058263,
+              "tracing_and_lowering_seconds": 0.15686207400000285,
+              "compilation_seconds": 1.2261456429999953,
+              "first_execution_seconds": 0.048888868000005914,
+              "warm_execution_seconds": [
+                0.028000032000022657,
+                0.024606978999997864,
+                0.025281968999991022,
+                0.042411820999973315,
+                0.02489859100001013,
+                0.025649752999981956,
+                0.041383010000004106
+              ],
+              "warm_execution_median_seconds": 0.025649752999981956,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 10238384,
+              "peak_rss_bytes": 320126976
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.0041024719999995796,
+              "tracing_and_lowering_seconds": 0.3863975780000146,
+              "compilation_seconds": 2.7567527250000126,
+              "first_execution_seconds": 0.06866195000003472,
+              "warm_execution_seconds": [
+                0.0632696659999965,
+                0.0736334910000096,
+                0.06662495500000887,
+                0.06759281600000122,
+                0.05698340599997209,
+                0.05758677100004661,
+                0.05874136299996735
+              ],
+              "warm_execution_median_seconds": 0.0632696659999965,
+              "observable": 74.984247667397,
+              "compiler_temporary_bytes": 11896560,
+              "peak_rss_bytes": 383123456
+            }
+          },
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 0.0027074030000449056,
+              "tracing_and_lowering_seconds": 0.2759096160000354,
+              "compilation_seconds": 1.660152740000001,
+              "first_execution_seconds": 0.04603201899999476,
+              "warm_execution_seconds": [
+                0.032549501999994845,
+                0.024225573000023815,
+                0.024439429999972617,
+                0.02545342299998765,
+                0.026140280999982224,
+                0.024225713000021187,
+                0.024582441999996263
+              ],
+              "warm_execution_median_seconds": 0.024582441999996263,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 9638376,
+              "peak_rss_bytes": 341901312
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.0036505509999642527,
+              "tracing_and_lowering_seconds": 0.4700822689999882,
+              "compilation_seconds": 3.520330123000008,
+              "first_execution_seconds": 0.06868347199997515,
+              "warm_execution_seconds": [
+                0.05882511799995882,
+                0.05914902800003574,
+                0.05489453100000219,
+                0.05806541200001902,
+                0.0565363849999585,
+                0.0545241310000506,
+                0.05718138100002079
+              ],
+              "warm_execution_median_seconds": 0.05718138100002079,
+              "observable": 74.98424766739701,
+              "compiler_temporary_bytes": 11567600,
+              "peak_rss_bytes": 444928000
+            }
+          }
+        }
+      ],
+      "additional_contended_round": {
+        "baseline": {
+          "forward": {
+            "host_geometry_seconds": 0.027229890001763124,
+            "tracing_and_lowering_seconds": 0.5981559889987693,
+            "compilation_seconds": 5.618523074001132,
+            "first_execution_seconds": 0.1092281399978674,
+            "warm_execution_seconds": [
+              0.07967437700062874,
+              0.05040236100103357,
+              0.08769099700293737,
+              0.06466436099799466,
+              0.05310512500000186,
+              0.08445966100043734,
+              0.07650083599946811
+            ],
+            "warm_execution_median_seconds": 0.07650083599946811,
+            "observable": 74.98424766739701,
+            "compiler_temporary_bytes": 9638376,
+            "peak_rss_bytes": 338841600
+          },
+          "gradient": {
+            "host_geometry_seconds": 0.007246094999572961,
+            "tracing_and_lowering_seconds": 2.0110996879993763,
+            "compilation_seconds": 13.203056090002065,
+            "first_execution_seconds": 0.21674914400136913,
+            "warm_execution_seconds": [
+              0.13882358300179476,
+              0.16944082799818716,
+              0.14037071599886985,
+              0.18810151800062158,
+              0.19842917300047702,
+              0.19243291600287193,
+              0.15943562200118322
+            ],
+            "warm_execution_median_seconds": 0.16944082799818716,
+            "observable": 74.98424766739701,
+            "compiler_temporary_bytes": 11567600,
+            "peak_rss_bytes": 439439360
+          }
+        },
+        "optimized": {
+          "forward": {
+            "host_geometry_seconds": 0.007072939002682688,
+            "tracing_and_lowering_seconds": 0.47920430100202793,
+            "compilation_seconds": 3.479130425999756,
+            "first_execution_seconds": 0.19794574200204806,
+            "warm_execution_seconds": [
+              0.09806331700019655,
+              0.11164808100147638,
+              0.11519287700139103,
+              0.0919437630000175,
+              0.10984333400119795,
+              0.07576033700024709,
+              0.0766109019969008
+            ],
+            "warm_execution_median_seconds": 0.09806331700019655,
+            "observable": 74.98424766739701,
+            "compiler_temporary_bytes": 10238384,
+            "peak_rss_bytes": 315666432
+          },
+          "gradient": {
+            "host_geometry_seconds": 0.007379140999546507,
+            "tracing_and_lowering_seconds": 0.8483152660010091,
+            "compilation_seconds": 6.459401734999119,
+            "first_execution_seconds": 0.18076338500031852,
+            "warm_execution_seconds": [
+              0.1704243989988754,
+              0.18211021600291133,
+              0.3058151320001343,
+              0.16328277099819388,
+              0.16643191899856902,
+              0.16602984299970558,
+              0.14285104000009596
+            ],
+            "warm_execution_median_seconds": 0.16643191899856902,
+            "observable": 74.984247667397,
+            "compiler_temporary_bytes": 11896560,
+            "peak_rss_bytes": 404418560
+          }
+        }
+      },
+      "single_round_fixed_width_without_window_map": {
+        "forward": {
+          "host_geometry_seconds": 0.0028398160000051575,
+          "tracing_and_lowering_seconds": 0.16963217100004613,
+          "compilation_seconds": 1.1056427299999996,
+          "first_execution_seconds": 0.03382051699998101,
+          "warm_execution_seconds": [
+            0.02812188600000809,
+            0.024404109000045082,
+            0.027329933000032725,
+            0.025489726999978757,
+            0.02500386700000945,
+            0.025172978000000512,
+            0.024651035000033517
+          ],
+          "warm_execution_median_seconds": 0.025172978000000512,
+          "observable": 74.98424766739701,
+          "compiler_temporary_bytes": 10453352,
+          "peak_rss_bytes": 318320640
+        },
+        "gradient": {
+          "host_geometry_seconds": 0.003181202000007488,
+          "tracing_and_lowering_seconds": 0.3134621020000168,
+          "compilation_seconds": 2.2645043100000066,
+          "first_execution_seconds": 0.06745489899998347,
+          "warm_execution_seconds": [
+            0.057108913999968536,
+            0.059403712999994696,
+            0.055898611000031906,
+            0.05641988299998957,
+            0.057585540000047786,
+            0.05597337099999322,
+            0.05813742700001967
+          ],
+          "warm_execution_median_seconds": 0.057108913999968536,
+          "observable": 74.984247667397,
+          "compiler_temporary_bytes": 10599856,
+          "peak_rss_bytes": 394891264
+        }
+      }
+    },
+    "coupled": {
+      "fixture": "Coupled Zeeman line and polarized dust in the CATS oblique camera",
+      "cats_crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "grid_shape": [
+        6,
+        5,
+        7
+      ],
+      "image_shape": [
+        6,
+        7
+      ],
+      "ray_batch_size": 6,
+      "channels": 33,
+      "channel_batch_size": 8,
+      "camera_products": [
+        "absolute",
+        "contrast"
+      ],
+      "gradient_control_order": [
+        "density",
+        "magnetic_field",
+        "gas_temperature_k",
+        "dust_temperature_k",
+        "C-order log density in every cell"
+      ],
+      "reproduce": "python benchmarks/solver_resources.py --operation both --channel-batch-size 8 --fixture coupled-cats --repeats 5",
+      "optimized_blocks_and_width": [
+        5,
+        7
+      ],
+      "parity": {
+        "shape": [
+          2,
+          33,
+          6,
+          7,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "gradient_controls": 214,
+        "gradient_max_absolute_error": 2.6020852139652106e-18,
+        "gradient_peak_relative_error": 2.3793874183687785e-18
+      },
+      "forward_only_parity": {
+        "shape": [
+          2,
+          33,
+          6,
+          7,
+          4
+        ],
+        "absolute_max_error_iquv_si": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ],
+        "peak_relative_error_iquv": [
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        ]
+      },
+      "forward_vs_gradient_camera_max_abs_difference_si": {
+        "baseline": 6.018531076210112e-36,
+        "optimized": 6.018531076210112e-36
+      },
+      "medians_of_two_rounds": {
+        "forward": {
+          "compilation_seconds": {
+            "baseline": 2.8089731280011847,
+            "optimized": 2.1264568800002053
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.25675992049946217,
+            "optimized": 0.1892807795003364
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 1702184.0,
+            "optimized": 1525608.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 368533504.0,
+            "optimized": 365727744.0
+          }
+        },
+        "gradient": {
+          "compilation_seconds": {
+            "baseline": 6.4586586749998105,
+            "optimized": 7.594867791999491
+          },
+          "warm_execution_median_seconds": {
+            "baseline": 0.9800589660014225,
+            "optimized": 0.9489429114986478
+          },
+          "compiler_temporary_bytes": {
+            "baseline": 5287168.0,
+            "optimized": 4668096.0
+          },
+          "peak_rss_bytes": {
+            "baseline": 574771200.0,
+            "optimized": 587339776.0
+          }
+        }
+      },
+      "paired_rounds": [
+        {
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 0.0027194350000172562,
+              "tracing_and_lowering_seconds": 0.28479589999994914,
+              "compilation_seconds": 1.8947353089999979,
+              "first_execution_seconds": 0.21457323599997835,
+              "warm_execution_seconds": [
+                0.19797813900004257,
+                0.19769003000010343,
+                0.1971619969999665,
+                0.2041453110000475,
+                0.2018433839999716
+              ],
+              "warm_execution_median_seconds": 0.19797813900004257,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 1702184,
+              "peak_rss_bytes": 378056704
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.0025273389999256324,
+              "tracing_and_lowering_seconds": 1.0423646089999465,
+              "compilation_seconds": 6.498054162000017,
+              "first_execution_seconds": 0.9817578189999949,
+              "warm_execution_seconds": [
+                0.9511361800000486,
+                1.002300149000007,
+                0.9214437849999513,
+                0.9589133359999096,
+                1.047305370999993
+              ],
+              "warm_execution_median_seconds": 0.9589133359999096,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 5287168,
+              "peak_rss_bytes": 569311232
+            }
+          },
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 0.00255561000005855,
+              "tracing_and_lowering_seconds": 0.3227936419999651,
+              "compilation_seconds": 2.173754293999991,
+              "first_execution_seconds": 0.1892774160000954,
+              "warm_execution_seconds": [
+                0.18239616699997896,
+                0.1815854459999855,
+                0.18163246500000696,
+                0.1838654680000218,
+                0.18393203599998742
+              ],
+              "warm_execution_median_seconds": 0.18239616699997896,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 1525608,
+              "peak_rss_bytes": 370286592
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.0023178479999614865,
+              "tracing_and_lowering_seconds": 0.8779898459999913,
+              "compilation_seconds": 5.790344920000052,
+              "first_execution_seconds": 0.8124737309999546,
+              "warm_execution_seconds": [
+                0.7831289829999832,
+                0.8014024240000026,
+                0.8233758419999049,
+                0.8236161429999811,
+                0.8659848379999175
+              ],
+              "warm_execution_median_seconds": 0.8233758419999049,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 4668096,
+              "peak_rss_bytes": 590635008
+            }
+          }
+        },
+        {
+          "optimized": {
+            "forward": {
+              "host_geometry_seconds": 0.0037190529983490705,
+              "tracing_and_lowering_seconds": 0.3541794020020461,
+              "compilation_seconds": 2.0791594660004193,
+              "first_execution_seconds": 0.18060327300190693,
+              "warm_execution_seconds": [
+                0.2439375550020486,
+                0.17986640899835038,
+                0.17777961200044956,
+                0.19616539200069383,
+                0.21840945800067857
+              ],
+              "warm_execution_median_seconds": 0.19616539200069383,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 1525608,
+              "peak_rss_bytes": 361168896
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.002723350997257512,
+              "tracing_and_lowering_seconds": 1.2524360030001844,
+              "compilation_seconds": 9.399390663998929,
+              "first_execution_seconds": 1.0562462560010317,
+              "warm_execution_seconds": [
+                1.0745099809973908,
+                1.0550953069978277,
+                1.0139234210000723,
+                1.1597123879982973,
+                1.1562812519987347
+              ],
+              "warm_execution_median_seconds": 1.0745099809973908,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 4668096,
+              "peak_rss_bytes": 584044544
+            }
+          },
+          "baseline": {
+            "forward": {
+              "host_geometry_seconds": 0.002736571001150878,
+              "tracing_and_lowering_seconds": 0.5696060730006138,
+              "compilation_seconds": 3.7232109470023715,
+              "first_execution_seconds": 0.3209994010030641,
+              "warm_execution_seconds": [
+                0.28445317699879524,
+                0.32614334499885445,
+                0.31554170199888176,
+                0.32531238699812093,
+                0.2542605870003172
+              ],
+              "warm_execution_median_seconds": 0.31554170199888176,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 1702184,
+              "peak_rss_bytes": 359010304
+            },
+            "gradient": {
+              "host_geometry_seconds": 0.004058023998368299,
+              "tracing_and_lowering_seconds": 1.1777323269998305,
+              "compilation_seconds": 6.419263187999604,
+              "first_execution_seconds": 1.0506681890001346,
+              "warm_execution_seconds": [
+                1.0012045960029354,
+                1.0014722790001542,
+                0.946824637001555,
+                0.9408232190035051,
+                1.038821721002023
+              ],
+              "warm_execution_median_seconds": 1.0012045960029354,
+              "observable": 1.1066413361687646,
+              "compiler_temporary_bytes": 5287168,
+              "peak_rss_bytes": 580231168
+            }
+          }
+        }
+      ]
+    }
+  },
+  "tradeoffs": "Across the paired scalar camera runs, compilation took less time in both geometries and the process peak declined. Warm execution did not consistently improve. The oblique compiler temporary estimate increased in both phases. The coupled CATS gradient used less estimated temporary storage. Its compilation time varied across rounds and the paired medians for compilation and peak RSS both rose."
+}
