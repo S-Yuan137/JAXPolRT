@@ -4,7 +4,6 @@ import argparse
 from dataclasses import replace
 import hashlib
 import json
-import os
 from pathlib import Path
 import resource
 from statistics import median
@@ -33,6 +32,7 @@ from jaxpolrt import (
     solve_rayleigh_slab,
 )
 from aligned_cloud_scaling import product_quadrature
+from cuda_regression import allocator_environment
 from mueller_cartesian import _table_from_jones
 from nonlocal_co import BACKGROUND_K, LEVELS, _angles, _cloud, _jax_collisions, _observable, _perturb
 from scattering_decimal_audit import extreme_slab_inputs
@@ -335,6 +335,23 @@ def _allocator_memory(device):
     } or None
 
 
+def _allocator_summary(snapshots):
+    """Distinguish a new execution high-water mark from a retained compile peak."""
+    peaks = {name: (values or {}).get("peak_bytes_in_use") for name, values in snapshots.items()}
+    peak, compiled = peaks["after_warm_executions"], peaks["after_compilation"]
+    return {
+        "allocator_peak_in_use_bytes": peak,
+        "allocator_peak_first_observed_at": next(
+            (name for name, value in peaks.items() if peak is not None and value == peak), None,
+        ),
+        "allocator_peak_grew_during_execution": None if peak is None or compiled is None else peak > compiled,
+        "allocator_scope": (
+            "Cumulative JAX allocator high-water mark through warm execution. An unchanged peak "
+            "does not isolate runtime workspace. Null means unavailable."
+        ),
+    }
+
+
 def _measure(args):
     jax.config.update("jax_enable_x64", True)
     jax.config.update("jax_enable_compilation_cache", False)
@@ -432,12 +449,9 @@ def _measure(args):
         "warm_execution_median_seconds": median(warm),
         "process_peak_rss_bytes": process_peak,
         "process_peak_rss_scope": "Linux process-wide cumulative high-water resident set, including imports and JAX runtime",
-        "allocator_peak_in_use_bytes": (allocator["after_warm_executions"] or {}).get("peak_bytes_in_use"),
+        **_allocator_summary(allocator),
         "allocator_bytes_by_phase": allocator,
-        "allocator_scope": "JAX backend statistics and cumulative process peak. Null means unavailable.",
-        "allocator_environment": {key: os.environ.get(key) for key in (
-            "XLA_PYTHON_CLIENT_PREALLOCATE", "XLA_PYTHON_CLIENT_MEM_FRACTION", "XLA_PYTHON_CLIENT_ALLOCATOR",
-        )},
+        "allocator_environment": allocator_environment(),
         "compiler_executable_buffer_estimates": _compiler_memory(executable),
         "observable": signal,
         "gradient": None if gradient is None else gradient.tolist(),
@@ -466,10 +480,23 @@ def _measure(args):
         values is not None and not np.isfinite(values).all() for values in (gradient, camera)
     ):
         raise SystemExit(f"{args.operation} did not produce a valid, finite result")
+    if args.arrays is not None:
+        # Reuse the host arrays only after all timings and memory snapshots.
+        arrays = {"observable": signal, "camera_stokes_iquv": camera, "gradient": gradient}
+        args.arrays.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(args.arrays, **{name: value for name, value in arrays.items() if value is not None})
+        report["arrays_file"] = args.arrays.name
     return report
 
 
 def _worker(args, geometry, operation):
+    arrays = []
+    if args.arrays is not None:
+        label = f"{geometry}-{operation}" if args.geometry == "compare" else operation
+        path = args.arrays.with_stem(f"{args.arrays.stem}-{label}")
+        if args.report is not None and args.report.resolve() == path.resolve():
+            raise SystemExit(f"report would overwrite worker arrays at {path}")
+        arrays = ["--arrays", str(path)]
     worker = run(
         [
             sys.executable, str(Path(__file__).resolve()), "--fixture", args.fixture,
@@ -479,6 +506,7 @@ def _worker(args, geometry, operation):
             "--krylov-restart", str(args.krylov_restart),
             "--linear-solver", args.linear_solver,
             "--channel-batch-size", str(args.channel_batch_size),
+            *arrays,
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
             *(["--cn-gas", str(args.cn_gas), "--cn-zeeman", str(args.cn_zeeman),
                "--cats-field-scale", str(args.cats_field_scale)] if args.fixture == "cn-cats" else []),
@@ -533,7 +561,7 @@ def main():
     parser.add_argument("--ray-batch-size", type=int, default=64)
     parser.add_argument("--channel-batch-size", type=int, default=8)
     parser.add_argument("--krylov-restart", type=int, default=24)
-    parser.add_argument("--linear-solver", choices=("gmres", "bicgstab"), default="gmres")
+    parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre polar nodes")
     parser.add_argument("--azimuth", type=int, default=4, help="Uniform azimuthal nodes")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
@@ -541,7 +569,17 @@ def main():
         "--scalar-polarized-oblique", action="store_true", help="Use polarized incidence and an oblique scalar CO camera",
     )
     parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--arrays", type=Path, metavar="PATH.npz",
+        help="save observable and available full camera and gradient arrays after measurement. "
+             "Both operations append -OPERATION before .npz, geometry compare appends -GEOMETRY-OPERATION.",
+    )
     args = parser.parse_args()
+    if args.arrays is not None:
+        if args.arrays.suffix != ".npz":
+            parser.error("--arrays requires a .npz path")
+        if args.report is not None and args.report.resolve() == args.arrays.resolve():
+            parser.error("--report and --arrays must be distinct")
     if args.fixture in ("co", "scalar-camera") and args.co_catalog is None:
         parser.error(f"--co-catalog is required for the {args.fixture} fixture")
     if args.fixture == "cn-cats":
@@ -560,7 +598,7 @@ def main():
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
         parser.error("--geometry streamed or compare requires a Cartesian fixture")
     if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:
-        parser.error("--linear-solver bicgstab requires a Cartesian fixture")
+        parser.error("--linear-solver requires a Cartesian fixture")
     if min(args.size, args.ray_batch_size, args.krylov_restart) <= 0 or args.polar < 2 or args.azimuth < 3:
         parser.error("use positive Cartesian size, ray batch and Krylov restart, with at least two polar and three azimuth nodes")
     if not sys.platform.startswith("linux"):

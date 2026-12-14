@@ -1,10 +1,28 @@
 # JAXPolRT CUDA 本地验证交接
 
-在可访问 NVIDIA GPU 的 Linux 或 WSL2 环境运行下面的 Bash 命令。目标是验证 `extreme` 的 CUDA 正向、梯度和科学基准，并测量相同物理配置下的运行时间与显存。默认检出克隆时的 `origin/extreme`，在报告中记录解析后的完整 SHA。可用 `JAXPOLRT_REVISION` 指定复测提交。相机优化的对照基线为 `8e1971470e17e2965973b102db5db2724089f121`。 [CUDA 使用说明](../docs/cuda.md) · [CPU 测量与原始对照参数](extreme.md)
+在 Linux 或 WSL2 上验证 `extreme` 的 CUDA 正向、梯度和科学基准，并测量相同物理配置下的运行时间与显存。 [CUDA 使用说明](../docs/cuda.md) · [CPU 测量与原始对照参数](extreme.md)
+
+## 推荐复测方式
+
+在 Linux 或 WSL2 上进入当前检出的仓库根目录，激活带 JAX 0.12.1 CUDA 的环境。下面以 CUDA 13 为例，已安装所需依赖时可以跳过安装。CUDA 12 环境把 `cuda13` 改成 `cuda12`。选择合适的档位运行一次即可。
+
+```bash
+python -m pip install -e '.[cuda13,test,prototype]'
+bash benchmarks/cuda_followup.sh large
+```
+
+- `laptop` 适合小显存设备，包含探针、完整回归、严格压力测试、独立 Mueller 源迭代、六能级 CO、强场 CN 和 12³ 六方向的 CPU/CUDA 梯度配对。随后以 16³、32³、12³ 的顺序重测轴向 Rayleigh 流式梯度，检查小网格计时是否稳定。
+- `large` 适合 4090 等大显存设备，包含上述项目，另加 24³ 斜视 CO 相机全图、强场 CN 的资源测量，以及 14³、24³、32³ 三档 32 方向 Mueller 的源迭代、GMRES 与 BiCGSTAB 对照。每组执行五次预热后的计时。建议空闲的单卡 Linux 主机，多卡时可先设 `CUDA_VISIBLE_DEVICES` 选定一张卡。
+
+[脚本](cuda_followup.sh)直接运行当前工作树，记录提交和工作树状态，下载并核验三个固定版本谱表，统一禁用显存预分配。[配对检查](cuda_parity.py)用既有阈值逐像素比较 Stokes、梯度和分谱窗 CO 结果。显存不足或命令失败时停止后续测试。正常退出或命令报错退出时都会打印本地压缩包路径。脚本不会自动上传文件。回传前可检查依赖列表、Git 状态、硬件信息和日志。建议只发压缩包，无需另写总结。
+
+若出现 `pinned host staging buffer` 错误，先核对探针阶段的锁页主机内存错误和可用主机内存，再看设备显存。可查看 `allocator_environment.json`、`allocator_peak_first_observed_at` 和 `allocator_peak_grew_during_execution`。如果编译阶段已经达到累计峰值，执行期间的独立峰值仍未知。`device-samples.csv` 每秒记录一次整卡数据，配合 `timing.tsv` 查看设备负载和频率变化，可能遗漏短时峰值，也包含其他进程。部分 WSL 驱动不支持所有采样字段。
+
+下文为手动复现旧版相机基线和独立测量的可选流程。仅在明确需要比较预分配策略时设置 `JAXPOLRT_TEST_PREALLOC=1`。
 
 ## 准备独立环境
 
-准备 Python 3.12、Git、`curl` 和 `nvidia-smi`。使用可读取仓库的现有 Git 身份，或将 `JAXPOLRT_SOURCE` 设为已有仓库的本地路径。先根据 GPU 和驱动选定 `JAXPOLRT_CUDA_EXTRA=cuda12` 或 `cuda13`。如有多张卡，可将 `JAXPOLRT_GPU_INDEX` 设为 `nvidia-smi` 显示的目标 GPU 索引，默认物理索引为 0。下面各代码块在同一个 Bash 会话依次执行。 [JAX 的 NVIDIA 硬件与驱动要求](https://docs.jax.dev/en/latest/installation.html#nvidia-gpu)
+手动流程默认检出克隆时的 `origin/extreme`，可用 `JAXPOLRT_REVISION` 指定复测提交。相机优化的对照基线为 `8e1971470e17e2965973b102db5db2724089f121`。准备 Python 3.12、Git、`curl` 和 `nvidia-smi`。使用可读取仓库的现有 Git 身份，或将 `JAXPOLRT_SOURCE` 设为已有仓库的本地路径。先根据 GPU 和驱动选定 `JAXPOLRT_CUDA_EXTRA=cuda12` 或 `cuda13`。如有多张卡，可将 `JAXPOLRT_GPU_INDEX` 设为 `nvidia-smi` 显示的目标 GPU 索引，默认物理索引为 0。下面各代码块在同一个 Bash 会话依次执行。 [JAX 的 NVIDIA 硬件与驱动要求](https://docs.jax.dev/en/latest/installation.html#nvidia-gpu)
 
 ```bash
 set -euo pipefail
@@ -56,7 +74,9 @@ run_log install "$py" -m pip install -e ".[test,prototype,$cuda_extra]"
 "$py" -c 'from importlib.metadata import version; assert version("jax") == "0.12.1"'
 
 default_allocator=(env -u PYTHONPATH -u XLA_PYTHON_CLIENT_PREALLOCATE \
-  -u XLA_PYTHON_CLIENT_MEM_FRACTION -u XLA_PYTHON_CLIENT_ALLOCATOR)
+  -u XLA_PYTHON_CLIENT_MEM_FRACTION -u XLA_PYTHON_CLIENT_ALLOCATOR \
+  -u XLA_CLIENT_MEM_FRACTION -u XLA_PYTHON_CLIENT_COLLECTIVE_MEM_SIZE_MB)
+safe_allocator=("${default_allocator[@]}" XLA_PYTHON_CLIENT_PREALLOCATE=false)
 ```
 
 ## 验证 GPU 与科学结果
@@ -64,11 +84,11 @@ default_allocator=(env -u PYTHONPATH -u XLA_PYTHON_CLIENT_PREALLOCATE \
 先运行 FP64 CUDA 探针，再运行完整套件。探针记录 `device.json` 并检查编译结果的 CUDA 设备归属。完整套件运行 pytest、严格科学压力基准和独立散射、相机及可见度对照，各项沿用仓库内的数值门槛。命令失败时先回传当前日志与退出码，定位首个失败环节。 [验证驱动](cuda_regression.py)
 
 ```bash
-run_log cuda-probe "${default_allocator[@]}" "$py" benchmarks/cuda_regression.py \
+run_log cuda-probe "${safe_allocator[@]}" "$py" benchmarks/cuda_regression.py \
   --probe-only --report-dir "$report/probe"
-run_log cuda-regression "${default_allocator[@]}" "$py" benchmarks/cuda_regression.py \
+run_log cuda-regression "${safe_allocator[@]}" "$py" benchmarks/cuda_regression.py \
   --report-dir "$report/regression"
-run_log coupled-cats-reference "${default_allocator[@]}" JAX_PLATFORMS=cuda "$py" \
+run_log coupled-cats-reference "${safe_allocator[@]}" JAX_PLATFORMS=cuda "$py" \
   benchmarks/coupled_forward.py --report "$report/regression/coupled-cats.json"
 ```
 
@@ -94,7 +114,9 @@ for fixture in rayleigh-cartesian mueller-cartesian; do
   opts=(--fixture "$fixture" --geometry compare --operation both --size 12 \
     --cartesian-axes --ray-batch-size 64 --linear-solver gmres --krylov-restart 24)
   profile cpu default "$fixture-12-axes-cpu" "${opts[@]}"
-  profile cuda default "$fixture-12-axes-cuda-default" "${opts[@]}"
+  if [[ "${JAXPOLRT_TEST_PREALLOC:-0}" == 1 ]]; then
+    profile cuda default "$fixture-12-axes-cuda-default" "${opts[@]}"
+  fi
   profile cuda no-prealloc "$fixture-12-axes-cuda-no-prealloc" "${opts[@]}"
 done
 ```
@@ -141,7 +163,7 @@ done
 
 ```bash
 for platform in cpu cuda; do
-  profile "$platform" default "mueller-8-oblique-$platform" --fixture mueller-cartesian \
+  profile "$platform" no-prealloc "mueller-8-oblique-$platform" --fixture mueller-cartesian \
     --geometry compare --operation both --size 8 --polar 2 --azimuth 4 \
     --ray-batch-size 64 --linear-solver gmres --krylov-restart 24
 done
@@ -163,9 +185,11 @@ done
 
 ```bash
 profile cpu default co-slab-cpu --fixture co --co-catalog "$catalog" --operation both
-profile cuda default co-slab-cuda-default --fixture co --co-catalog "$catalog" --operation both
+if [[ "${JAXPOLRT_TEST_PREALLOC:-0}" == 1 ]]; then
+  profile cuda default co-slab-cuda-default --fixture co --co-catalog "$catalog" --operation both
+fi
 profile cuda no-prealloc co-slab-cuda-no-prealloc --fixture co --co-catalog "$catalog" --operation both
-run_log co-3d-cuda "${default_allocator[@]}" JAX_PLATFORMS=cuda "$py" \
+run_log co-3d-cuda "${safe_allocator[@]}" JAX_PLATFORMS=cuda "$py" \
   -m benchmarks.nonlocal_cartesian --streamed --co-catalog "$catalog" \
   --report "$report/resources/co-3d-cuda.json"
 ```

@@ -24,3 +24,9 @@ python benchmarks/cuda_regression.py
 ```
 
 GitHub Actions 的 **CUDA numerical regression** 采用手动触发。运行时填写已经配置好的 NVIDIA Linux runner 标签，并选择 CUDA 运行时。GitHub 要求该工作流先出现在默认分支，才能从 Actions 页面触发。实验分支可以直接在显卡机器上检出后运行同一验证脚本。用报告记录各工作负载和导数在指定硬件上的验证情况。[CUDA 工作流](../.github/workflows/cuda-regression.yml)
+
+## 收集 CPU 和 GPU 配对结果
+
+在上述 CUDA 测试环境和当前仓库中执行 `bash benchmarks/cuda_followup.sh laptop`。[脚本](../benchmarks/cuda_followup.sh)运行完整回归、Mueller 源迭代独立稠密对照、六能级 CO、强场 CN 和 12³ 散射梯度配对。它通过 HTTPS 下载三个固定版本谱表并校验哈希。将参数换成 `large` 可以追加 24³ CO 相机全图和梯度对照、CN 资源测量，以及 14³、24³、32³ 网格上三种求解器的 32 方向对照。两个档位都关闭 JAX 显存预分配。脚本打印本地压缩包路径，包含 Git 提交和工作树状态、依赖列表、整卡采样、日志与数值报告。分享前可自行检查，脚本不会上传文件。[详细复测说明](../benchmarks/cuda_handoff.md)
+
+若探针申请锁页主机暂存区失败，应分别检查传输所需的主机内存和设备显存。查看资源报告里的 `allocator_peak_first_observed_at` 和 `allocator_peak_grew_during_execution`。若编译阶段已经达到累计峰值，执行阶段独立峰值仍未知。每秒一次的整卡采样包含其他进程，也可能漏掉短时峰值。单独使用 [solver_resources.py](../benchmarks/solver_resources.py) 时可加 `--arrays /tmp/run.npz`，在计时后保存相应的完整数组，用于核对弱偏振谱分量。

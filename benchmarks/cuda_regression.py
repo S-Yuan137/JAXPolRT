@@ -8,6 +8,15 @@ import subprocess
 import sys
 
 
+def allocator_environment():
+    """Record JAX allocator controls without initializing the CUDA backend."""
+    return {key: os.environ.get(key) for key in (
+        "XLA_PYTHON_CLIENT_PREALLOCATE", "XLA_PYTHON_CLIENT_ALLOCATOR",
+        "XLA_CLIENT_MEM_FRACTION", "XLA_PYTHON_CLIENT_MEM_FRACTION",
+        "XLA_PYTHON_CLIENT_COLLECTIVE_MEM_SIZE_MB",
+    )}
+
+
 def _cuda_metadata():
     import jax
     import jax.numpy as jnp
@@ -28,6 +37,7 @@ def _cuda_metadata():
         "device_kind": device.device_kind,
         "device_id": device.id,
         "dtype": str(probe.dtype),
+        "allocator_environment": allocator_environment(),
     }
 
 
@@ -39,8 +49,10 @@ def main():
     os.environ.update(JAX_PLATFORMS="cuda", JAX_ENABLE_X64="1", JAX_DEFAULT_MATMUL_PRECISION="highest")
     report = args.report_dir.resolve()
     if args.probe_only:
-        metadata = json.dumps(_cuda_metadata(), indent=2) + "\n"
         report.mkdir(parents=True, exist_ok=True)
+        # A failed CUDA initialization can terminate before a device exists.
+        (report / "allocator_environment.json").write_text(json.dumps(allocator_environment(), indent=2) + "\n")
+        metadata = json.dumps(_cuda_metadata(), indent=2) + "\n"
         (report / "device.json").write_text(metadata, encoding="utf-8")
         print(metadata, end="", flush=True)
         return
