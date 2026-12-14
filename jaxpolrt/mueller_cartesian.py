@@ -9,8 +9,11 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .mueller_phase import mueller_phase_matrix, mueller_unpolarized_phase
-from .rayleigh_cartesian import _compact_volume_transport, _integrate, _material_fields, _path_integrals
-from .rayleigh_slab import _exponential_integrals, _solve_scattering_linear
+from .rayleigh_cartesian import (
+    _compact_volume_transport, _integrate, _material_fields, _path_integrals, _prepare_volume_paths,
+)
+from ._krylov import _solve_scattering_linear
+from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import is_cartesian_axis_rule
 
 
@@ -131,7 +134,10 @@ def solve_mueller_cartesian(
     solutions and Stokes fields outside the physical polarization cone
     are invalidated. Both implicit JVPs and VJPs check their own
     unpreconditioned residual. krylov_restart bounds the GMRES basis per
-    restart cycle and maxiter limits the number of cycles.
+    restart cycle and maxiter limits the number of cycles. The optional
+    linear_solver="source_iteration" keeps no basis. It allows at most
+    maxiter * krylov_restart sweeps and can converge slowly at high
+    albedo or optical depth. All four Stokes components are retained.
     """
     if scattering_cosine is None or mueller_matrix is None:
         raise ValueError("supply both scattering_cosine and mueller_matrix")
@@ -174,9 +180,9 @@ def solve_mueller_cartesian(
             raise ValueError("paths must contain one ray per voxel and angle, with a nonempty segment axis")
         lengths = lengths.astype(dtype)
         cell_index = jnp.asarray(paths.cell_index)
-        geometry = _path_integrals(cell_index, lengths, extinction, include_boundary=incident is not None)
-        indices, integrals, _ = geometry
-        local = jnp.sum(jnp.where(indices == jnp.arange(n_cells)[None, :, None], integrals, 0), axis=-1)
+        geometry, local, _ = _prepare_volume_paths(
+            cell_index, lengths, extinction, include_boundary=incident is not None,
+        )
         geometry_valid = nonnegative(lengths) & jnp.all((lengths == 0) | ((cell_index >= 0) & (cell_index < n_cells)))
 
         def integrate_angle(angle_geometry, source, boundary=None):
@@ -227,7 +233,7 @@ def solve_mueller_cartesian(
     diagonal = jnp.diagonal(phase[jnp.arange(n_angles), jnp.arange(n_angles)], axis1=-2, axis2=-1)
     denominator = 1 - (scattering[:, 0] * local)[..., None] * diagonal[:, None, :]
     inverse = 1 / jnp.where(denominator != 0, denominator, 1)
-    inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1, 1))
+    inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1))
 
     valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & geometry_valid
     valid &= _direction_valid(directions, dtype) & incident_valid & jnp.all(jnp.isfinite(phase))

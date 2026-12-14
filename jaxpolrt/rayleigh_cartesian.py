@@ -7,7 +7,8 @@ from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .rayleigh_slab import _exponential_integrals, _solve_scattering_linear
+from ._krylov import _solve_scattering_linear
+from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
     is_cartesian_axis_rule,
     scalar_sweep_axis,
@@ -76,6 +77,22 @@ def _path_integrals(indices, lengths, extinction, *, include_boundary=False):
 
 def _integrate(indices, integrals, source):
     return jnp.sum(integrals[..., None] * source[indices], axis=-2)
+
+
+def _prepare_volume_paths(cell_index, lengths, extinction, *, include_boundary=False):
+    """Cache path weights one angle at a time and recompute their derivatives."""
+    cells = jnp.arange(extinction.size)
+
+    def prepare(path):
+        indices, distance = path
+        geometry = _path_integrals(indices, distance, extinction, include_boundary=include_boundary)
+        indices, integrals, _ = geometry
+        local = indices == cells[:, None]
+        integral = jnp.sum(jnp.where(local, integrals, 0), axis=-1)
+        length = jnp.sum(jnp.where(local, distance, 0), axis=-1)
+        return geometry, integral, length
+
+    return lax.map(checkpoint(prepare), (jnp.asarray(cell_index), lengths))
 
 
 def _compact_volume_transport(shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False):
@@ -255,8 +272,8 @@ def solve_rayleigh_cartesian(
         )
     else:
         lengths = lengths.astype(dtype)
-        geometry = _path_integrals(
-            jnp.asarray(paths.cell_index), lengths, extinction, include_boundary=incident is not None,
+        geometry, local_paths, local_length = _prepare_volume_paths(
+            paths.cell_index, lengths, extinction, include_boundary=incident is not None,
         )
 
         def transport(path, source, incoming=None):
@@ -272,12 +289,11 @@ def solve_rayleigh_cartesian(
             result = transport(path, source, incoming)
             return total + (result * factor if thermal or axis_rule else result @ factor), None
 
-        step = checkpoint(direction) if paths is None else direction
-        return lax.scan(step, zeros, (geometry, projections, boundary))[0]
+        # Rematerialize the gathered source for one ordinate. Keeping all
+        # source vectors on all segments would dominate the reverse pass.
+        return lax.scan(checkpoint(direction), zeros, (geometry, projections, boundary))[0]
 
-    rhs = gather(local_thermal, thermal_projection, incident if paths is None else None, thermal=True)
-    if paths is not None and incident is not None:
-        rhs += (jnp.exp(-geometry[2]) * incident[..., 0]).T @ thermal_projection
+    rhs = gather(local_thermal, thermal_projection, incident, thermal=True)
     if direct is not None:
         if direct.shape[-1:] != (6,):
             raise ValueError("direct_moments must have six packed coherency components")
@@ -314,10 +330,6 @@ def solve_rayleigh_cartesian(
             local_step, initial, (geometry.length[:, 0].astype(dtype), weighted_projectors, projection),
         )
     else:
-        indices, integrals, _ = geometry
-        is_local = indices == jnp.arange(cells)[None, :, None]
-        local_paths = jnp.sum(jnp.where(is_local, integrals, 0), axis=-1)
-        local_length = jnp.sum(jnp.where(is_local, lengths, 0), axis=-1)
         loss = _escape_or_absorption(extinction * local_length, absorption_fraction)
         projected_loss = jnp.einsum("ac,aij->cij", loss, weighted_projectors, precision=lax.Precision.HIGHEST)
         local_response = jnp.einsum("dn,dij->nij", local_paths, projection)

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import tomllib
 
+from ._krylov import CARTESIAN_SOLVERS
 from .oblique import _sky_basis, _unit_vector
 
 
@@ -489,7 +490,7 @@ def _illumination_config(values, base):
         ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
         volume_geometry=volume_geometry,
         krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
-        linear_solver=_choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", ("gmres", "bicgstab")),
+        linear_solver=_choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", CARTESIAN_SOLVERS),
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -502,7 +503,8 @@ def _illumination_config(values, base):
     )
 
 
-def _line_dust_opacities(values, section, dust):
+def _line_radiation(values, section, dust):
+    """Shared gas temperature, incident bath and optional continuum in a line window."""
     intensity = _optional_number(values, section, "dust_kappa_i_m2_kg", minimum=0)
     polarized = _number(values.get("dust_kappa_p_m2_kg", 0), f"{section}.dust_kappa_p_m2_kg")
     if intensity is None:
@@ -512,7 +514,14 @@ def _line_dust_opacities(values, section, dust):
         raise ValueError(f"{section}.dust_kappa_i_m2_kg requires a dust section")
     elif intensity < abs(polarized) * dust.alignment:
         raise ValueError(f"{section}.dust_kappa_i_m2_kg must cover the aligned polarized opacity")
-    return intensity, polarized
+    return {
+        "temperature_k": _optional_number(values, section, "temperature_k", positive=True),
+        "background_temperature_k": _number(
+            values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
+        ),
+        "dust_kappa_i_m2_kg": intensity,
+        "dust_kappa_p_m2_kg": polarized,
+    }
 
 
 def _zeeman_config(values, dust):
@@ -545,35 +554,29 @@ def _zeeman_config(values, dust):
         lte.update(level_energies_k=energies, level_weights=weights, upper_level=upper, lower_level=lower)
     elif any(values.get(key) is not None for key in lte_keys):
         raise ValueError("choose one Zeeman opacity: integrated_extinction_hz_m2_kg or LTE spectroscopy")
-    dust_intensity, dust_polarized = _line_dust_opacities(values, "zeeman", dust)
     return ZeemanConfig(
         rest_frequency_hz=rest,
         coefficient_hz_per_t=coefficient,
-        temperature_k=_optional_number(values, "zeeman", "temperature_k", positive=True),
         sigma_velocity_m_s=sigma,
         micro_sigma_m_s=micro,
         molecular_mass_kg=mass,
         integrated_extinction_hz_m2_kg=extinction,
-        background_temperature_k=_number(
-            values.get("background_temperature_k", 2.725), "zeeman.background_temperature_k", minimum=0,
-        ),
-        dust_kappa_i_m2_kg=dust_intensity,
-        dust_kappa_p_m2_kg=dust_polarized,
+        **_line_radiation(values, "zeeman", dust),
         **lte,
     )
 
 
 def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False, keys=_SAMPLING_KEYS):
-    lower, upper, count = (
-        values.get(key) if values.get(key) is not None else default
+    sampling = {
+        key: default if values.get(key) is None else values[key]
         for key, default in zip(keys, defaults, strict=True)
-    )
-    sampling = dict(zip(keys, (lower, upper, count), strict=True))
+    }
     if required:
         for key in keys:
             _required(sampling, section, key)
     lower = _optional_number(sampling, section, keys[0])
     upper = _optional_number(sampling, section, keys[1])
+    count = sampling[keys[2]]
     if count is not None:
         count = _integer(count, f"{section}.{keys[2]}", minimum=2)
     if (any(value is not None and abs(value) >= 299_792_458 for value in (lower, upper))
@@ -786,20 +789,14 @@ def _line_config(name, settings, observation, base, dust):
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
                                    observation.line_channels), required=True,
     )
-    dust_intensity, dust_polarized = _line_dust_opacities(values, section, dust)
     return LineConfig(
         name=name, mode=mode, catalog=catalog, transitions=transitions,
         line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,
         zeeman_catalog=zeeman_catalog, levels=levels,
-        temperature_k=_optional_number(values, section, "temperature_k", positive=True),
         abundance_per_h2=abundance,
+        **_line_radiation(values, section, dust),
         micro_sigma_m_s=_number(values.get("micro_sigma_m_s", 0), f"{section}.micro_sigma_m_s", minimum=0),
         escape_length_m=length, collider_fractions=colliders, dispersion=dispersion, damping=damping,
-        background_temperature_k=_number(
-            values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
-        ),
-        dust_kappa_i_m2_kg=dust_intensity,
-        dust_kappa_p_m2_kg=dust_polarized,
         excitation_radiation=radiation, nonlocal_excitation=nonlocal_excitation,
     )
 
@@ -825,11 +822,15 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     line_tables = {name: settings for name, settings in named_settings.items() if settings is not False}
     if not (has_dust or has_zeeman or line_tables or has_illumination):
         raise ValueError("a dust, zeeman, lines or illumination section is required")
-    for name in line_tables:
-        for suffix in ("beam", "boundary", "contrast", "receiver", "rest"):
+
+    def check_names(name, suffixes):
+        for suffix in suffixes:
             conflict = f"{name}_{suffix}"
             if conflict in line_tables:
                 raise ValueError(f"line names {name!r} and {conflict!r} produce the same output key")
+
+    for name in line_tables:
+        check_names(name, ("beam", "boundary", "contrast", "receiver", "rest"))
     observation_values = _section(mapping, "observation", ObservationConfig, extra_keys=("los_axis",))
     if dust_setting is False:
         observation_values.pop("dust_frequencies_hz", None)
@@ -840,14 +841,10 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
     dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
     lines = tuple(_line_config(name, settings, observation, base, dust) for name, settings in line_tables.items())
-    if len(observation.los_axes or ()) <= 1:
-        for line in lines:
-            if _has_excitation_transition_axis(line):
-                for ending in ("excitation", "excitation_rest"):
-                    conflict = f"{line.name}_{ending}"
-                    if conflict in line_tables:
-                        raise ValueError(f"line names {line.name!r} and {conflict!r} produce the same output key")
     for line in lines:
+        # Only a single view shares its output namespace with the volume diagnostics.
+        if len(observation.los_axes or ()) <= 1 and _has_excitation_transition_axis(line):
+            check_names(line.name, ("excitation", "excitation_rest"))
         if line.excitation_radiation == "illumination" and not has_illumination:
             raise ValueError(f"lines.{line.name}.excitation_radiation requires an illumination section")
     zeeman = _zeeman_config(_section(mapping, "zeeman", ZeemanConfig), dust) if has_zeeman else None

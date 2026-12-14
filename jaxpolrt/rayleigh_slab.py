@@ -1,14 +1,12 @@
 """Self-consistent polarized Rayleigh scattering in a plane-parallel slab."""
 
-from operator import index
 from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import bicgstab
 from jax.typing import ArrayLike
 
-from ._krylov import scattering_gmres
+from ._krylov import _solve_scattering_linear
 
 
 class RayleighSlabResult(NamedTuple):
@@ -19,77 +17,6 @@ class RayleighSlabResult(NamedTuple):
     def converged(self):
         """Whether the measured moment solve produced usable Stokes values."""
         return jnp.all(jnp.isfinite(self.emergent))
-
-
-def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres"):
-    """Check the actual linear equations in primal, JVP and VJP solves.
-
-    GMRES follows Saad & Schultz (1986), doi:10.1137/0907058, and BiCGSTAB
-    follows van der Vorst (1992), doi:10.1137/0913035. The residual checks
-    and work budget are specific to this solver.
-    """
-    krylov_restart = index(krylov_restart)
-    if krylov_restart < 1:
-        raise ValueError("krylov_restart must be positive")
-    if linear_solver not in ("gmres", "bicgstab"):
-        raise ValueError("linear_solver must be gmres or bicgstab")
-    diagonal = inverse.ndim == rhs.ndim
-
-    def krylov(matvec, vector, preconditioner):
-        scale = jnp.max(jnp.abs(vector))
-
-        def apply_inverse(value):
-            if diagonal:
-                return preconditioner * value
-            return jnp.einsum("dij,dj->di", preconditioner, value)
-
-        def nonzero(value):
-            normalized = value / scale
-
-            if linear_solver == "gmres":
-                physical, residual = scattering_gmres(
-                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
-                )
-            else:
-                def preconditioned(vector):
-                    return matvec(apply_inverse(vector))
-
-                # A BiCGSTAB iteration applies the operator twice. Keep
-                # a comparable budget without storing a restart basis.
-                steps = (index(maxiter) * krylov_restart + 1) // 2
-                solution, _ = bicgstab(preconditioned, normalized, tol=tol, atol=0, maxiter=steps)
-                physical = apply_inverse(solution)
-                residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
-            # An accurate unit-scale solution can overflow in physical
-            # units. Invalidate the primal and its derivatives together.
-            physical = scale * physical
-            residual = jnp.where(jnp.all(jnp.isfinite(physical)), residual, jnp.inf)
-            valid = jnp.isfinite(residual) & (residual <= tol)
-            return jnp.where(valid, physical, jnp.nan), residual
-
-        def zero_or_invalid(value):
-            zero = jnp.all(value == 0)
-            return jnp.where(zero, jnp.zeros_like(value), jnp.nan), jnp.where(
-                zero, jnp.asarray(0, dtype=value.dtype), jnp.inf,
-            )
-
-        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
-
-    # The implicit JVP invokes solve with db - dA x. The VJP invokes
-    # transpose_solve. Neither derivative includes the preconditioner or
-    # residual gate, which are numerical controls, not model coefficients.
-    solution, residual = lax.custom_linear_solve(
-        operator,
-        rhs,
-        solve=lambda matvec, vector: krylov(matvec, vector, inverse),
-        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse if diagonal else inverse.swapaxes(-1, -2)),
-        has_aux=True,
-    )
-    residual = lax.stop_gradient(residual)
-    # A tangent with an easier right-hand side could otherwise converge
-    # even though the primal state being differentiated was invalid.
-    usable = jnp.isfinite(residual) & (residual <= tol)
-    return solution * jnp.where(usable, 1, jnp.nan), residual
 
 
 def _exponential_integrals(tau):

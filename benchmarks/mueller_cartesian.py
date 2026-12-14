@@ -228,7 +228,7 @@ def _reference(fixture, parameters):
     return diffuse.reshape((len(directions), *fixture.shape, 4)), image, image - camera_boundary, angular_error, maximum_depth
 
 
-def _model(fixture):
+def _model(fixture, linear_solver):
     paths = cell_center_ray_paths(fixture.shape, fixture.spacing, fixture.directions)
     camera_paths = trace_cartesian_rays(fixture.shape, fixture.spacing, fixture.camera_origins, fixture.camera_direction)
     star_paths = prepare_point_source_paths(fixture.shape, fixture.spacing, fixture.stars)
@@ -241,6 +241,7 @@ def _model(fixture):
         solution = solve_mueller_cartesian(
             alpha, sigma, thermal, fixture.directions, fixture.weights, paths, fixture.cosine, table,
             incident_stokes=incident, direct_flux=direct_flux, direct_directions=star_paths.directions,
+            linear_solver=linear_solver,
         )
         image, contrast = render_mueller_cartesian(
             alpha, sigma, thermal, solution.intensity, fixture.directions, fixture.weights, fixture.camera_direction,
@@ -262,7 +263,7 @@ def _relative(actual, reference):
     return float(np.max(abs(actual - reference)) / np.max(abs(reference)))
 
 
-def _rayleigh_and_conservative(fixture):
+def _rayleigh_and_conservative(fixture, linear_solver):
     # Include every sampled cosine so interpolation does not approximate
     # the analytic Rayleigh matrix in this matched-ordinate comparison.
     axes = np.concatenate((np.eye(3), -np.eye(3)), axis=0)
@@ -288,7 +289,7 @@ def _rayleigh_and_conservative(fixture):
         alpha, sigma, thermal, axes, weights, paths, incident_intensity=incident, direct_moments=moments,
     )
     tabulated = solve_mueller_cartesian(
-        alpha, sigma, thermal, axes, weights, paths, cosine, table,
+        alpha, sigma, thermal, axes, weights, paths, cosine, table, linear_solver=linear_solver,
         incident_stokes=incident[..., None] * np.array([1., 0., 0., 0.]),
         direct_flux=direct_flux, direct_directions=star_paths.directions,
     )
@@ -305,7 +306,7 @@ def _rayleigh_and_conservative(fixture):
     # transport at this angular rule, even with heterogeneous scattering.
     unit = np.array([1., 0., 0., 0.])
     equilibrium = solve_mueller_cartesian(
-        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, incident_stokes=unit,
+        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, linear_solver=linear_solver, incident_stokes=unit,
     )
     return {
         "legacy_and_tabulated_converged": bool(legacy.converged & tabulated.converged),
@@ -319,10 +320,10 @@ def _rayleigh_and_conservative(fixture):
     }
 
 
-def benchmark():
+def benchmark(*, linear_solver="gmres"):
     fixture = _fixture()
     validate_mueller_table(fixture.cosine, fixture.table)
-    model, geometry_bytes = _model(fixture)
+    model, geometry_bytes = _model(fixture, linear_solver)
     parameters = np.zeros(len(_PARAMETER_NAMES))
     expected = _reference(fixture, parameters)
     start = perf_counter()
@@ -380,7 +381,7 @@ def benchmark():
             name: _relative(a, b) for name, a, b in zip(_PARAMETER_NAMES, reverse, reference_reverse, strict=True)
         },
     }
-    rayleigh = _rayleigh_and_conservative(fixture)
+    rayleigh = _rayleigh_and_conservative(fixture, linear_solver)
     checks = {
         "finite_depth_converges_and_generates_circular_polarization": (
             forward["converged"] and forward["relative_residual"] < 1e-10
@@ -431,9 +432,11 @@ def benchmark():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, help="write the numerical report as JSON")
+    parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark()
+    report = benchmark(linear_solver=args.linear_solver)
+    report["linear_solver"] = args.linear_solver
     encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     if args.report is not None:

@@ -22,7 +22,8 @@ from jaxpolrt import (
 from jaxpolrt.workflow import load_forward_fields, main
 
 
-def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys):
+@pytest.mark.parametrize("solver", ("bicgstab", "source_iteration"))
+def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, solver):
     examples = Path(__file__).resolve().parents[1] / "examples"
     runpy.run_path(str(examples / "mueller_scattering_scene.py"))["make_scene"](tmp_path)
     path = examples / "mueller_scattering.toml"
@@ -33,7 +34,7 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         f"illumination.sources.compact.spectrum={json.dumps(str(tmp_path / 'compact_source.npz'))}",
     )
     model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
-    solver_overrides = ('illumination.linear_solver="bicgstab"', "illumination.krylov_restart=8")
+    solver_overrides = (f'illumination.linear_solver="{solver}"', "illumination.krylov_restart=8")
     main([
         "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
         "--set", model_override, "--set", 'illumination.volume_geometry="streamed"',
@@ -55,7 +56,7 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         metadata = json.loads(archive["metadata_json"].item())
         assert metadata["config"]["illumination"]["phase_function"] == "mueller"
         assert metadata["config"]["illumination"]["volume_geometry"] == "streamed"
-        assert metadata["config"]["illumination"]["linear_solver"] == "bicgstab"
+        assert metadata["config"]["illumination"]["linear_solver"] == solver
         assert metadata["config"]["illumination"]["krylov_restart"] == 8
         assert str(optical_model) in metadata["illumination_files"]
 
@@ -142,3 +143,34 @@ def test_mueller_camera_vacuum_response_and_invalid_transport():
     assert solution.relative_residual == 0
     assert not solution.converged
     assert np.isnan(dark)
+
+
+def test_source_iteration_residual_rejects_trapping_and_accepts_resolved_bath():
+    """One isotropically scattering cell with unit incident radiation.
+
+    After m updates the normalized residual is (1 - exp(-tau_half))**m.
+    The exact converged solution is the incident bath for every depth.
+    """
+    directions = np.concatenate((np.eye(3), -np.eye(3)))
+    weights = np.full(6, 4 * np.pi / 6)
+    phase = np.zeros((2, 4, 4))
+    phase[:, 0, 0] = 1
+    paths = cell_center_ray_paths((1, 1, 1), 1., directions)
+
+    @jax.jit
+    def solve(depth, bath):
+        return solve_mueller_cartesian(
+            np.zeros((1, 1, 1)), 2 * depth, 0., directions, weights, paths, [-1., 1.], phase,
+            incident_stokes=bath * jnp.array([1., 0., 0., 0.]), linear_solver="source_iteration",
+            maxiter=4, krylov_restart=8,
+        )
+
+    def signal(depth, bath):
+        return solve(depth, bath).intensity[..., 0].mean()
+
+    trapped = solve(4., 1.)
+    np.testing.assert_allclose(trapped.relative_residual, (-np.expm1(-4.))**32, rtol=1e-12)
+    assert not trapped.converged
+    assert np.isnan(jax.grad(signal, argnums=1)(4., 1.))
+    value, grad = jax.value_and_grad(signal, argnums=1)(0.25, 1.)
+    np.testing.assert_allclose([value, grad], 1., rtol=1e-10)

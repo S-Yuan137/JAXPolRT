@@ -63,7 +63,7 @@ def test_restarted_scattering_with_nonsymmetric_blocks_and_small_rhs():
     assert relative_residual(matrix.T, adjoint, weight) <= tol
 
 
-@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab"))
+@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab", "source_iteration"))
 def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(linear_solver):
     eigenvalues = jnp.geomspace(1.0, 1e4, 48).reshape(24, 2)
     inverse = jnp.broadcast_to(jnp.eye(2), (24, 2, 2))
@@ -90,7 +90,7 @@ def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(l
     assert np.isnan(tangent_to_invalid_state).all()
 
 
-@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab"))
+@pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab", "source_iteration"))
 def test_scattering_rejects_overflow_after_rescaling(linear_solver):
     # The unit-scale equation is exact but 2 * 1e308 is outside FP64.
     def solve(b):

@@ -36,17 +36,6 @@ _LINE_INPUT_SUFFIXES = (
     "populations_m3", "boundary_iquv", "excitation_mean_intensity",
 )
 _INTENSITY_UNIT = "W m^-2 Hz^-1 sr^-1"
-_PRODUCTS = {
-    "dust_iquv": (("frequency", "x", "y", "stokes"), _INTENSITY_UNIT),
-    "dust_frequency_hz": (("frequency",), "Hz"),
-    "dust_boundary_iquv": (("frequency", "stokes"), _INTENSITY_UNIT),
-    "zeeman_iquv": (("channel", "x", "y", "stokes"), _INTENSITY_UNIT),
-    "line_frequency_hz": (("channel",), "Hz"),
-    "line_frequency_offset_hz": (("channel",), "Hz"),
-    "line_velocity_receding_m_s": (("channel",), "m s^-1"),
-    "zeeman_boundary_iquv": (("channel", "stokes"), _INTENSITY_UNIT),
-    "pixel_size_m": (("camera_xy",), "m"),
-}
 _RECEIVER_VELOCITY_EDGES = "receiver_velocity_edges_receding_m_s"
 
 
@@ -151,81 +140,72 @@ def _run_scene(config, fields=None, *, parameters=None):
 
 
 def _product_metadata(config, axes):
-    standalone_dust = config.dust is not None and config.observation.dust_frequencies_hz is not None
-    camera_products = {
-        key: product for key, product in _PRODUCTS.items() if standalone_dust or not key.startswith("dust_")
-    }
-    oblique = config.observation.oblique
-    if oblique is not None:
-        camera_products.update({
-            "pixel_x_edges_m": (("x_edge",), "m"),
-            "pixel_y_edges_m": (("y_edge",), "m"),
-        })
-        if oblique.column_density:
-            camera_products["column_density_kg_m2"] = (("x", "y"), "kg m^-2")
+    """Describe shared volume diagnostics once and expand camera products per view."""
+    observation = config.observation
+    band = ("frequency",)
+    xyz = ("world_x", "world_y", "world_z")
     scene_products = {}
+    camera_products = {"pixel_size_m": (("camera_xy",), "m")}
     observed = {}
     coupled_products = set()
-    observation = config.observation
+
+    def add_images(prefix, spectral, *, coupled=False):
+        image = ((*spectral, "x", "y", "stokes"), _INTENSITY_UNIT)
+        camera_products[prefix + "iquv"] = image
+        if observation.output_contrast or coupled:
+            observed[prefix + "contrast_iquv"] = image
+        if observation.beam_fwhm_arcsec is not None:
+            observed[prefix + "beam_iquv"] = image
+        if coupled:
+            coupled_products.update(prefix + kind for kind in ("iquv", "contrast_iquv", "beam_iquv", "receiver_iquv"))
+        return image
+
+    def add_line(prefix, model, transition=(), *, grid_prefix=None):
+        spectral = (*transition, "channel")
+        add_images(prefix, spectral, coupled=model is not None and model.dust_kappa_i_m2_kg is not None)
+        camera_products[prefix + "boundary_iquv"] = ((*spectral, "stokes"), _INTENSITY_UNIT)
+        if observation.receiver_velocity_edges_m_s is not None:
+            observed[prefix + "receiver_iquv"] = (
+                (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
+            )
+        grid = grid_prefix or prefix
+        camera_products[grid + "frequency_hz"] = (spectral, "Hz")
+        camera_products[grid + "frequency_offset_hz"] = (spectral, "Hz")
+        camera_products[grid + "velocity_receding_m_s"] = (("channel",), "m s^-1")
+
+    oblique = observation.oblique
+    if oblique is not None:
+        camera_products["pixel_x_edges_m"] = (("x_edge",), "m")
+        camera_products["pixel_y_edges_m"] = (("y_edge",), "m")
+        if oblique.column_density:
+            camera_products["column_density_kg_m2"] = (("x", "y"), "kg m^-2")
+    if config.dust is not None and observation.dust_frequencies_hz is not None:
+        add_images("dust_", band)
+        camera_products["dust_frequency_hz"] = (band, "Hz")
+        camera_products["dust_boundary_iquv"] = ((*band, "stokes"), _INTENSITY_UNIT)
     if config.illumination is not None:
-        band = ("frequency",)
-        image = ((*band, "x", "y", "stokes"), _INTENSITY_UNIT)
-        for component in ("iquv", "direct_iquv", "diffuse_iquv", "boundary_iquv"):
+        image = add_images("illumination_", band)
+        for component in ("direct_iquv", "diffuse_iquv", "boundary_iquv"):
             camera_products[f"illumination_{component}"] = image
         camera_products["illumination_camera_valid"] = (band, "1")
-        if observation.output_contrast:
-            observed["illumination_contrast_iquv"] = image
-        if observation.beam_fwhm_arcsec is not None:
-            observed["illumination_beam_iquv"] = image
         scene_products.update({
             "illumination_frequency_hz": (band, "Hz"),
-            "illumination_direct_mean_intensity": ((*band, "world_x", "world_y", "world_z"), _INTENSITY_UNIT),
-            "illumination_mean_intensity": ((*band, "world_x", "world_y", "world_z"), _INTENSITY_UNIT),
+            "illumination_direct_mean_intensity": ((*band, *xyz), _INTENSITY_UNIT),
+            "illumination_mean_intensity": ((*band, *xyz), _INTENSITY_UNIT),
             "illumination_relative_residual": (band, "1"),
             "illumination_converged": (band, "1"),
         })
         if config.illumination.phase_function in ("mueller", "aligned_dipole"):
             scene_products["illumination_angular_conservation_error"] = (band, "1")
-    if observation.output_contrast and standalone_dust:
-        observed["dust_contrast_iquv"] = camera_products["dust_iquv"]
-    coupled_zeeman = config.zeeman is not None and config.zeeman.dust_kappa_i_m2_kg is not None
-    if observation.output_contrast or coupled_zeeman:
-        observed["zeeman_contrast_iquv"] = camera_products["zeeman_iquv"]
-    if coupled_zeeman:
-        coupled_products.update(("zeeman_iquv", "zeeman_contrast_iquv", "zeeman_beam_iquv", "zeeman_receiver_iquv"))
-    if observation.beam_fwhm_arcsec is not None:
-        if standalone_dust:
-            observed["dust_beam_iquv"] = camera_products["dust_iquv"]
-        observed["zeeman_beam_iquv"] = camera_products["zeeman_iquv"]
     if observation.receiver_velocity_edges_m_s is not None:
         camera_products[_RECEIVER_VELOCITY_EDGES] = (("receiver_edge",), "m s^-1")
-        observed["zeeman_receiver_iquv"] = (("receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT)
+    add_line("zeeman_", config.zeeman, grid_prefix="line_")
     for line in config.lines:
         prefix = f"line_{line.name}_"
         transition = () if line.mode in _ANOMALOUS_LINE_MODES else ("transition",)
-        frequency = (*transition, "channel")
-        iquv = ((*frequency, "x", "y", "stokes"), _INTENSITY_UNIT)
-        camera_products.update({
-            prefix + "iquv": iquv,
-            prefix + "boundary_iquv": ((*frequency, "stokes"), _INTENSITY_UNIT),
-            prefix + "frequency_hz": (frequency, "Hz"),
-            prefix + "frequency_offset_hz": (frequency, "Hz"),
-            prefix + "velocity_receding_m_s": (("channel",), "m s^-1"),
-            prefix + "rest_frequency_hz": (("transition",), "Hz"),
-        })
-        coupled_line = line.dust_kappa_i_m2_kg is not None
-        if observation.output_contrast or coupled_line:
-            observed[prefix + "contrast_iquv"] = iquv
-        if coupled_line:
-            coupled_products.update(prefix + key for key in ("iquv", "contrast_iquv", "beam_iquv", "receiver_iquv"))
-        if observation.beam_fwhm_arcsec is not None:
-            observed[prefix + "beam_iquv"] = iquv
-        if observation.receiver_velocity_edges_m_s is not None:
-            observed[prefix + "receiver_iquv"] = (
-                (*transition, "receiver_channel", "x", "y", "stokes"), _INTENSITY_UNIT,
-            )
+        add_line(prefix, line, transition)
+        camera_products[prefix + "rest_frequency_hz"] = (("transition",), "Hz")
         if line.mode in _EXCITATION_LINE_MODES:
-            xyz = ("world_x", "world_y", "world_z")
             nonlocal_mode = line.mode in _NONLOCAL_LINE_MODES
             iteration_axes = () if nonlocal_mode else xyz
             scene_products.update({

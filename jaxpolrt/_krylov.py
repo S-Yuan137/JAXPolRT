@@ -1,8 +1,14 @@
-"""Real, restarted GMRES for the implicit scattering equations."""
+"""Checked implicit linear solvers for the scattering equations."""
+
+from operator import index
 
 from jax import lax
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
+from jax.scipy.sparse.linalg import bicgstab
+
+
+CARTESIAN_SOLVERS = ("gmres", "bicgstab", "source_iteration")
 
 
 def _dot(x, y):
@@ -84,3 +90,100 @@ def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
     initial = (0, jnp.zeros_like(rhs), rhs, rhs_norm)
     _, solution, _, magnitude = lax.while_loop(needs_cycle, cycle, initial)
     return solution, magnitude / rhs_norm
+
+
+def _source_iteration(matvec, rhs, tol, steps):
+    """Stationary iteration on A = I - T, retaining no angular basis.
+
+    The correction is the original equation residual. For the adjoint,
+    custom_linear_solve supplies the transpose of A. The iteration count
+    and all earlier radiation fields remain outside the AD tape.
+    """
+    norm = jnp.linalg.norm(rhs)
+
+    def advance(state):
+        k, x, residual, _ = state
+        x = x + residual
+        residual = rhs - matvec(x)
+        return k + 1, x, residual, jnp.linalg.norm(residual) / norm
+
+    initial = 0, jnp.zeros_like(rhs), rhs, jnp.ones((), rhs.dtype)
+    _, x, _, error = lax.while_loop(
+        lambda state: (state[0] < steps) & (state[-1] > tol), advance, initial,
+    )
+    return x, error
+
+
+def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres"):
+    """Check the actual linear equations in primal, JVP and VJP solves.
+
+    GMRES follows Saad & Schultz (1986), doi:10.1137/0907058, and BiCGSTAB
+    follows van der Vorst (1992), doi:10.1137/0913035. The residual checks
+    and work budget are specific to this solver.
+    """
+    krylov_restart = index(krylov_restart)
+    if krylov_restart < 1:
+        raise ValueError("krylov_restart must be positive")
+    if linear_solver not in CARTESIAN_SOLVERS:
+        raise ValueError(f"linear_solver must be one of {CARTESIAN_SOLVERS}")
+    diagonal = inverse.ndim == rhs.ndim
+
+    def solve(matvec, vector, preconditioner):
+        scale = jnp.max(jnp.abs(vector))
+
+        def apply_inverse(value):
+            if diagonal:
+                return preconditioner * value
+            return jnp.einsum("dij,dj->di", preconditioner, value)
+
+        def nonzero(value):
+            normalized = value / scale
+
+            if linear_solver == "gmres":
+                physical, residual = scattering_gmres(
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
+                )
+            elif linear_solver == "source_iteration":
+                physical, residual = _source_iteration(
+                    matvec, normalized, tol, index(maxiter) * krylov_restart,
+                )
+            else:
+                def preconditioned(vector):
+                    return matvec(apply_inverse(vector))
+
+                # A BiCGSTAB iteration applies the operator twice. Keep
+                # a comparable budget without storing a restart basis.
+                steps = (index(maxiter) * krylov_restart + 1) // 2
+                solution, _ = bicgstab(preconditioned, normalized, tol=tol, atol=0, maxiter=steps)
+                physical = apply_inverse(solution)
+                residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
+            # An accurate unit-scale solution can overflow in physical
+            # units. Invalidate the primal and its derivatives together.
+            physical = scale * physical
+            residual = jnp.where(jnp.all(jnp.isfinite(physical)), residual, jnp.inf)
+            valid = jnp.isfinite(residual) & (residual <= tol)
+            return jnp.where(valid, physical, jnp.nan), residual
+
+        def zero_or_invalid(value):
+            zero = jnp.all(value == 0)
+            return jnp.where(zero, jnp.zeros_like(value), jnp.nan), jnp.where(
+                zero, jnp.asarray(0, dtype=value.dtype), jnp.inf,
+            )
+
+        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
+
+    # The implicit JVP invokes solve with db - dA x. The VJP invokes
+    # transpose_solve. Neither derivative includes the preconditioner or
+    # residual gate, which are numerical controls, not model coefficients.
+    solution, residual = lax.custom_linear_solve(
+        operator,
+        rhs,
+        solve=lambda matvec, vector: solve(matvec, vector, inverse),
+        transpose_solve=lambda matvec, vector: solve(matvec, vector, inverse if diagonal else inverse.swapaxes(-1, -2)),
+        has_aux=True,
+    )
+    residual = lax.stop_gradient(residual)
+    # A tangent with an easier right-hand side could otherwise converge
+    # even though the primal state being differentiated was invalid.
+    usable = jnp.isfinite(residual) & (residual <= tol)
+    return solution * jnp.where(usable, 1, jnp.nan), residual

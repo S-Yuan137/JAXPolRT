@@ -23,7 +23,7 @@ from .aligned_optics import (
 from .dispersive import _dispersive_step
 from .mueller_cartesian import _angular_rule, _direction_valid, _positive_stokes
 from .rayleigh_cartesian import _escape_or_absorption, _resolved_local_loss
-from .rayleigh_slab import _solve_scattering_linear
+from ._krylov import _solve_scattering_linear
 from .stokes import (
     _SEGMENT_MAX_DOUBLINGS,
     _multiply,
