@@ -2,6 +2,8 @@
 
 English · [简体中文](extreme.zh-CN.md)
 
+New comparisons against `4d04013` cover [source iteration](#source-iteration) and [explicit path differentiation](extreme_paths.md).
+
 Sections follow the order of development. For measurements relative to `d35a163`, see [scattering workspace](#scattering-workspace), [channel batching and multilevel excitation](#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md).
 
 The comparison baseline is `v0.1.1`, commit `48d12ce`. Keep the physical inputs, precision, angular and spectral rules, solvers' tolerances and derivative probes fixed. Measure geometry preparation, compilation, synchronized warm execution, host peak RSS and GPU allocator memory separately. Use isolated processes for peak RSS. Count physical Python source lines in `jaxpolrt/` to measure runtime code size.
@@ -234,3 +236,29 @@ python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gr
 ```
 
 Use the [pinned CO data](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp). Run the current drivers against each package revision in a fresh process, keeping output paths separate. For refinement append `--linear-tolerance 1e-12` to the scaling command. For the three-level scaling run use `--levels 3 --channels 81 --ray-batch-size 17`.
+
+## Source iteration
+
+[Paired FP64 measurements and independent checks](results/extreme_source_iteration_report.json) · [Solver and residuals](../docs/scattering_scalability.md#source-iteration)
+
+Each pair uses the same nonuniform cloud, streamed geometry, 10×10 camera, JAX 0.12.1 and $10^{-10}$ residual tolerance. The baseline is GMRES at `4d04013`. The second run opts into source iteration. Each process used one pinned core on a shared AMD EPYC 9V74. The table gives warm medians. The archive separates compilation and individual synchronized executions. RSS includes compilation. XLA temporary estimates describe the CPU executable.
+
+| Mueller grid and angular rule | Operation | Warm time (ms) | XLA temporaries (MB) | Peak RSS (MB) |
+| --- | --- | --- | --- | --- |
+| 16³, 6 axes | Forward | 47.5 → 25.6 | 26.98 → 4.19 | 486 → 462 |
+| 16³, 6 axes | Value and gradient | 114.3 → 57.0 | 29.69 → 7.55 | 664 → 596 |
+| 14³, 32 oblique | Forward | 2128 → 3710 | 95.97 → 14.56 | 595 → 482 |
+| 14³, 32 oblique | Value and gradient | 4867 → 9629 | 102.25 → 23.36 | 685 → 550 |
+
+The default GMRES and BiCGSTAB on the revised six-axis case took 100.1 and 57.7 ms with gradients, using 29.58 and 13.81 MB of estimated temporaries. Source iteration saved workspace on both grids and took nearly twice as long on the oblique case. It remains opt-in. A single $4AN$ FP64 vector on the 32-angle grid occupies 2.81 MB. A restart basis of length 24 alone costs 67.44 MB.
+
+All eight camera comparisons, including four with gradients, passed the existing thresholds. The largest component discrepancy relative to its own nonzero peak was $1.42\times10^{-9}$. The largest gradient difference relative to its peak was $5.58\times10^{-11}$ or less. The timing table generates zero V. A separate dense reference with nonzero V passed all five checks for both solvers, including the implicit tangent and projected adjoint.
+
+For six axes substitute `--cartesian-axes --size 16 --repeats 5` for the angular, size and repeat options. For the baseline use `--linear-solver gmres` at `4d04013` with a different output path.
+
+```sh
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 14 --polar 4 --azimuth 8 --repeats 3 --operation both --ray-batch-size 64 \
+  --linear-solver source_iteration --report /tmp/mueller-source.json
+python -m benchmarks.mueller_cartesian --linear-solver source_iteration --report /tmp/mueller-dense.json
+```

@@ -22,6 +22,20 @@ krylov_restart = 8
 
 [Saad 与 Schultz 1986](https://doi.org/10.1137/0907058) · [Giraud 等 2005](https://doi.org/10.1007/s00211-005-0615-4) · [CPU 实测与复现命令](../benchmarks/extreme.zh-CN.md#散射求解工作内存)
 
+### 源迭代
+
+如果方向场占用的工作内存成为瓶颈，可在 `[illumination]` 中设置 `linear_solver = "source_iteration"`。三种笛卡尔散射模型均可使用。按 [Mueller 教程](mueller_cartesian.zh-CN.md)准备好输入后，也可以直接运行
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml --set 'illumination.linear_solver="source_iteration"'
+```
+
+令 $\mathcal{A}=I-T$，其中 $T$ 传播漫散射贡献。从 $x_0=0$ 开始，依次计算 $x_{k+1}=x_k+(b-\mathcal{A}x_k)=b+Tx_k$。[求解器](../jaxpolrt/_krylov.py)每轮重算原方程残差，保存固定数量的场。切线和伴随分别隐式求解含 $\mathcal{A}$ 和 $\mathcal{A}^T$ 的方程，无需记录迭代历史。对于任意 Mueller 表，每个场仍需保存 $A$ 个方向、$N$ 个体素的 $4AN$ 个 Stokes 分量。流式几何可进一步限制路径数组的大小。
+
+扫描次数上限为 `maxiter * krylov_restart`，默认为 $32\times24=768$。光学厚且接近保守散射的云体可能困住辐射，使收敛很慢。残差超限将使相应结果失效。解读图像前请检查 `illumination_converged` 和 `illumination_relative_residual`，必要时保持物理输入不变，改用 GMRES 或 BiCGSTAB。[单体素回归](../tests/test_mueller_workflow.py)使用均匀辐射浴中的纯各向同性散射，验证第 $k$ 次扫描的解析残差 $(1-e^{-\tau_{1/2}})^k$。
+
+[经典与加速 Lambda 迭代，Rybicki 与 Hummer 1991](https://ui.adsabs.harvard.edu/abs/1991A%26A...245..171R/abstract) · [CPU 速度与内存对照](../benchmarks/extreme.zh-CN.md#源迭代) · [显式路径求导](../benchmarks/extreme_paths.zh-CN.md)
+
 ## 方程收敛之外的精度
 
 残差达到验收要求表明所构建线性问题的求解精度。微弱物理导数的精度还取决于构建 $\delta b-\delta A\,x$ 时的数值抵消和算子的条件数。

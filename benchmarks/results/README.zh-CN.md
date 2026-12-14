@@ -6,6 +6,7 @@
 
 | 算例 | 报告及图 |
 | --- | --- |
+| 三维散射内存 | [源迭代](extreme_source_iteration_report.json) · [显式路径求导](extreme_paths_report.json) · [实验设计](../extreme_paths.zh-CN.md) |
 | 有限光深 CATS 原型及多视角 | [原型报告](prototype_report.json) · [原型图](prototype_diagnostics.png) · [多视角报告](cats_multiview_report.json) · [多视角图](cats_multiview_diagnostics.png) |
 | 统一正向工作流、斜视投影与线尘耦合传输 | [工作流](forward_workflow_report.json) · [斜视投影](oblique_forward_report.json) · [耦合传输](coupled_forward_report.json) |
 | CoreFinder 连续谱和 OH 图 | [算例与验证范围](corefinder-validation.zh-CN.md) · [指标](corefinder_maps_report.json) · [尘埃图](corefinder_dust_polarization.png) · [Zeeman 图](corefinder_zeeman.png) |

@@ -22,6 +22,20 @@ The [real GMRES kernel](../jaxpolrt/_krylov.py) stores each Arnoldi vector in a 
 
 [Saad & Schultz 1986](https://doi.org/10.1137/0907058) · [Giraud et al. 2005](https://doi.org/10.1007/s00211-005-0615-4) · [CPU measurements and commands](../benchmarks/extreme.md#scattering-workspace)
 
+### Source iteration
+
+When angular workspace limits a run, set `linear_solver = "source_iteration"` in `[illumination]`. This option applies to the three Cartesian scattering models. For example, after preparing the inputs in the [Mueller tutorial](mueller_cartesian.md), run
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml --set 'illumination.linear_solver="source_iteration"'
+```
+
+For $\mathcal{A}=I-T$, let $T$ propagate the diffuse scattering contribution. Start with $x_0=0$ and apply $x_{k+1}=x_k+(b-\mathcal{A}x_k)=b+Tx_k$. The [implementation](../jaxpolrt/_krylov.py) evaluates the original residual on each sweep and stores a fixed number of fields. The implicit tangent and adjoint solves use $\mathcal{A}$ and $\mathcal{A}^T$ respectively. Neither needs the full history of iterates. An arbitrary Mueller table still needs $4AN$ Stokes entries in each field for $A$ directions and $N$ cells. Using streamed geometry also limits the path arrays.
+
+The sweep limit is `maxiter * krylov_restart` (default $32\times24=768$). A nearly conservative, optically thick cloud can trap radiation and make this method very slow. A failed residual check invalidates the corresponding result. Check `illumination_converged` and `illumination_relative_residual` before interpreting the camera. If needed, return to GMRES or try BiCGSTAB with the same physical inputs. A [one-cell regression](../tests/test_mueller_workflow.py) checks the analytic residual $(1-e^{-\tau_{1/2}})^k$ after $k$ sweeps for pure isotropic scattering in a uniform bath.
+
+[Classical and accelerated Lambda iteration, Rybicki & Hummer 1991](https://ui.adsabs.harvard.edu/abs/1991A%26A...245..171R/abstract) · [Measured CPU tradeoffs](../benchmarks/extreme.md#source-iteration) · [Explicit path differentiation](../benchmarks/extreme_paths.md)
+
 ## Accuracy beyond equation convergence
 
 An accepted equation residual measures the accuracy of the assembled linear problem. The accuracy of a small physical derivative also depends on cancellation when assembling $\delta b-\delta A\,x$ and on the conditioning of the operator.

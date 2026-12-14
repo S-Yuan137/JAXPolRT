@@ -6,6 +6,7 @@ These records preserve the inputs and comparison metrics reported for specific v
 
 | Case | Reports and figures |
 | --- | --- |
+| 3D scattering memory | [Source iteration](extreme_source_iteration_report.json) · [Explicit path differentiation](extreme_paths_report.json) · [Methods](../extreme_paths.md) |
 | Finite-depth CATS prototype and multiview | [Prototype report](prototype_report.json) · [Prototype figure](prototype_diagnostics.png) · [Multiview report](cats_multiview_report.json) · [Multiview figure](cats_multiview_diagnostics.png) |
 | Unified forward workflow, oblique projection and coupled line–dust transfer | [Workflow](forward_workflow_report.json) · [Oblique](oblique_forward_report.json) · [Coupled](coupled_forward_report.json) |
 | CoreFinder continuum and OH maps | [Case and comparison scope](corefinder-validation.md) · [Metrics](corefinder_maps_report.json) · [Dust map](corefinder_dust_polarization.png) · [Zeeman map](corefinder_zeeman.png) |

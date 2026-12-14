@@ -19,7 +19,7 @@ python benchmarks/scientific_stress.py --strict \
 
 The slab driver compares against a continuous polarized transfer solution. The stress driver checks forward solutions, tangent derivatives and projected adjoints against independent references. Keep local reruns under the ignored `benchmarks/results/local/` directory or in a temporary directory. Use a fresh working directory for each external run so its inputs and provenance stay together. Select reports and figures for version control after reviewing the comparison. [Stress coverage and retained failures](scientific_review.md#stress-coverage-and-retained-discrepancies)
 
-[Extreme branch benchmarks and reproduction commands](extreme.md)
+[Extreme branch benchmarks and reproduction commands](extreme.md) · [Source iteration](extreme.md#source-iteration) · [Explicit path differentiation](extreme_paths.md)
 
 Recent results cover [scattering workspace](extreme.md#scattering-workspace), [channel batching and multilevel CO excitation](extreme.md#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md). The [OH and CN branch audit](polaris_normalization.md#cn-and-oh-branch-audit) preserves raw same-column POLARIS measurements, with separate checks of component strengths and polarization at finite optical depth.
 

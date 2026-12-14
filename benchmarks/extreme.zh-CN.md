@@ -2,6 +2,8 @@
 
 [English](extreme.md) · 简体中文
 
+相对 `4d04013` 的新对照包括[源迭代](#源迭代)与[显式路径求导](extreme_paths.zh-CN.md)。
+
 本页按开发先后记录各次测量。相对 `d35a163` 的结果见[散射求解工作内存](#散射求解工作内存)、[谱道分块和多能级激发](#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。
 
 对照基线为 `v0.1.1`，提交 `48d12ce`。比较时固定物理输入、精度、角度与谱道规则、求解容差和导数扰动。分别计量几何准备、编译、同步预热后运行时间、主机峰值 RSS 和 GPU 分配器峰值。用独立进程测量峰值 RSS，以 `jaxpolrt/` 的 Python 源码物理行数衡量运行时代码量。
@@ -234,3 +236,29 @@ python -m benchmarks.nonlocal_cartesian_scaling --co-catalog "$co" --size 4 --gr
 ```
 
 使用[固定版本的 CO 数据](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp)。使用当前驱动脚本，在新进程中分别加载两个版本的库并分开保存输出。收紧容差时，给规模测试命令加上 `--linear-tolerance 1e-12`。三能级规模测试使用 `--levels 3 --channels 81 --ray-batch-size 17`。
+
+## 源迭代
+
+[FP64 配对测量和独立核验](results/extreme_source_iteration_report.json) · [求解方法与残差](../docs/scattering_scalability.zh-CN.md#源迭代)
+
+每对实验使用相同的非均匀云体、流式几何、10×10 相机、JAX 0.12.1 和 $10^{-10}$ 残差容差。左侧为 `4d04013` 的 GMRES，右侧为本次新增的源迭代。每次在共享 AMD EPYC 9V74 的单个绑定核心上启动独立进程。表中耗时为预热后中位数，归档另外记录编译时间和每次同步执行时间。RSS 含编译，XLA 临时内存来自 CPU 可执行程序的估计。
+
+| Mueller 网格和角度规则 | 计算 | 预热耗时 (ms) | XLA 临时内存 (MB) | 峰值 RSS (MB) |
+| --- | --- | --- | --- | --- |
+| 16³, 6 轴向 | 正向 | 47.5 → 25.6 | 26.98 → 4.19 | 486 → 462 |
+| 16³, 6 轴向 | 正向和梯度 | 114.3 → 57.0 | 29.69 → 7.55 | 664 → 596 |
+| 14³, 32 斜向 | 正向 | 2128 → 3710 | 95.97 → 14.56 | 595 → 482 |
+| 14³, 32 斜向 | 正向和梯度 | 4867 → 9629 | 102.25 → 23.36 | 685 → 550 |
+
+同一六方向梯度算例在本次修改后的 GMRES 和 BiCGSTAB 上分别耗时 100.1 和 57.7 ms，估算临时内存为 29.58 和 13.81 MB。源迭代在两个网格上都省内存，但斜方向耗时接近翻倍，因而保留为可选项。32 方向算例的单个 $4AN$ FP64 向量占 2.81 MB，重启长度为 24 时仅基向量就占 67.44 MB。
+
+八组相机对照均通过原有判据，其中四组同时比较梯度。各非零 Stokes 分量按自身峰值归一化的最大差异不超过 $1.42\times10^{-9}$，梯度差异不超过其峰值的 $5.58\times10^{-11}$。计时算例的 V 为零。另有产生非零 V 的独立稠密参考解，两种求解器均通过全部五项核验，含隐式切线和投影伴随。
+
+六方向复现时将角度、边长与重复次数参数换成 `--cartesian-axes --size 16 --repeats 5`。基线在 `4d04013` 使用 `--linear-solver gmres` 并另设输出路径。
+
+```sh
+python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry streamed \
+  --size 14 --polar 4 --azimuth 8 --repeats 3 --operation both --ray-batch-size 64 \
+  --linear-solver source_iteration --report /tmp/mueller-source.json
+python -m benchmarks.mueller_cartesian --linear-solver source_iteration --report /tmp/mueller-dense.json
+```

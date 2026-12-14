@@ -166,7 +166,8 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 | --- | --- |
 | `incident_stokes` | 可广播到 `(n_angle, flat_cell, 4)`。对随角度变化但空间均匀的边界值，传入 `(n_angle, 4)` 或 `(n_angle, 1, 4)`。每个角度都采用相应的标准天空轴。Stokes 比强度须满足 $I\ge\sqrt{Q^2+U^2+V^2}$。默认为真空边界。 |
 | `direct_flux`、`direct_directions` | 一一对应的无偏振点源通量 `(n_source, nx, ny, nz)` 和单位方向 `(n_source, nx, ny, nz, 3)`。使用 `point_source_flux` 在该频率计算出的衰减后通量。 |
-| `tol`、`maxiter` | 相对残差容差（FP64 默认 $10^{-10}$、FP32 默认 $10^{-6}$）与 GMRES 最大重启次数（默认 32）。重启子空间最多使用 24 个向量。JAX 跟踪时将两者视为静态参数。 |
+| `tol`、`maxiter` | 相对残差容差（FP64 默认 $10^{-10}$、FP32 默认 $10^{-6}$）与 GMRES 最大重启次数（默认 32）。JAX 跟踪时将两者视为静态参数。 |
+| `linear_solver`、`krylov_restart` | 默认 `"gmres"` 每轮最多保存 24 个基向量。缩短重启长度或选择 `"bicgstab"`、[`"source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以节省内存。源迭代用重启长度乘以最大轮数确定扫描次数上限。 |
 
 结果包含标准天空基底上形状为 `(n_angle, nx, ny, nz, 4)` 的 `intensity`，以及 `relative_residual`、`angular_conservation_error` 和 `converged`。漫射角向场不含未经散射的点源光束本身。渲染平行射线相机时，调用 `render_mueller_cartesian` 并传入材料场、角向解、离散方向和权重、相机方向和路径，以及单频段相矩阵表。`sky_x` 指定相机的正 Q 参考轴。直达光源字段应与漫射场求解所用字段一致。相机的可选 `incident_stokes` 在各相机光线及其天空基底上计算。`return_contrast=True` 返回 `(absolute, contrast)`。
 
