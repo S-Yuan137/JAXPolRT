@@ -22,8 +22,10 @@ from jaxpolrt import (
 from jaxpolrt.workflow import load_forward_fields, main
 
 
-@pytest.mark.parametrize("solver", ("bicgstab", "source_iteration"))
-def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, solver):
+@pytest.mark.parametrize("solver,geometry", [
+    ("bicgstab", "streamed"), ("source_iteration", "streamed"), ("bicgstab", "sweep"),
+])
+def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, solver, geometry):
     examples = Path(__file__).resolve().parents[1] / "examples"
     runpy.run_path(str(examples / "mueller_scattering_scene.py"))["make_scene"](tmp_path)
     path = examples / "mueller_scattering.toml"
@@ -33,11 +35,17 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         f"input.path={json.dumps(str(tmp_path / 'cloud.npz'))}",
         f"illumination.sources.compact.spectrum={json.dumps(str(tmp_path / 'compact_source.npz'))}",
     )
+    if geometry == "sweep":
+        directions = (2 * np.indices((2, 2, 2)).reshape(3, -1).T - 1) / np.sqrt(3.)
+        overrides += (
+            f"illumination.directions={json.dumps(directions.tolist())}",
+            f"illumination.weights_sr={json.dumps([np.pi / 2] * 8)}",
+        )
     model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
     solver_overrides = (f'illumination.linear_solver="{solver}"', "illumination.krylov_restart=8")
     main([
-        "forward", "--config", str(path), "--set", overrides[0], "--set", overrides[1],
-        "--set", model_override, "--set", 'illumination.volume_geometry="streamed"',
+        "forward", "--config", str(path), *(arg for key in overrides for arg in ("--set", key)),
+        "--set", model_override, "--set", f'illumination.volume_geometry="{geometry}"',
         "--set", solver_overrides[0], "--set", solver_overrides[1],
         "--set", f"run.output={json.dumps(str(output))}",
     ])
@@ -55,7 +63,7 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         assert np.all(absolute[..., 3] == 0)
         metadata = json.loads(archive["metadata_json"].item())
         assert metadata["config"]["illumination"]["phase_function"] == "mueller"
-        assert metadata["config"]["illumination"]["volume_geometry"] == "streamed"
+        assert metadata["config"]["illumination"]["volume_geometry"] == geometry
         assert metadata["config"]["illumination"]["linear_solver"] == solver
         assert metadata["config"]["illumination"]["krylov_restart"] == 8
         assert str(optical_model) in metadata["illumination_files"]

@@ -442,7 +442,7 @@ def _illumination_config(values, base):
         values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
     )
     volume_geometry = _choice(
-        values.get("volume_geometry", "auto"), f"{section}.volume_geometry", ("auto", "explicit", "streamed"),
+        values.get("volume_geometry", "auto"), f"{section}.volume_geometry", ("auto", "explicit", "streamed", "sweep"),
     )
     if phase == "aligned_dipole" and volume_geometry != "auto":
         raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")

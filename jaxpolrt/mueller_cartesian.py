@@ -94,6 +94,7 @@ def solve_mueller_cartesian(
     *,
     cell_size_m: ArrayLike | None = None,
     ray_batch_size: int = 64,
+    oblique_sweep: bool = False,
     incident_stokes: ArrayLike | None = None,
     direct_flux: ArrayLike | None = None,
     direct_directions: ArrayLike | None = None,
@@ -113,6 +114,10 @@ def solve_mueller_cartesian(
     with cell_center_ray_paths. For an open Cartesian grid, supply
     cell_size_m instead of paths and use ray_batch_size to bound the live
     ray geometry. Fixed host axis quadratures sweep each column once.
+    Set oblique_sweep=True to propagate all translated rays for one
+    direction at once. This ignores the target batch size for the volume
+    solve and can use more memory during differentiation. The default
+    retains bounded ray tiles. Both methods use the same cell chords.
 
     Supply a validated phase table with axes (scattering_cosine, 4, 4),
     dimensionless P11 normalized to unit mean over outgoing solid angle,
@@ -141,6 +146,8 @@ def solve_mueller_cartesian(
     """
     if scattering_cosine is None or mueller_matrix is None:
         raise ValueError("supply both scattering_cosine and mueller_matrix")
+    if oblique_sweep and paths is not None:
+        raise ValueError("oblique_sweep requires an open grid with cell_size_m instead of paths")
     if (paths is None) == (cell_size_m is None):
         raise ValueError("supply either explicit paths or cell_size_m for open Cartesian rays")
     axis_rule = is_cartesian_axis_rule(directions)
@@ -170,7 +177,8 @@ def solve_mueller_cartesian(
 
     if paths is None:
         geometry, integrate_angle, geometry_valid = _compact_volume_transport(
-            absorption.shape, cell_size_m, directions, extinction, ray_batch_size, axis_rule=axis_rule,
+            absorption.shape, cell_size_m, directions, extinction, ray_batch_size,
+            axis_rule=axis_rule, oblique_sweep=oblique_sweep,
         )
         half_length = geometry.length[:, :1].astype(dtype)
         local_factor, _ = _exponential_integrals(half_length * extinction)
@@ -206,7 +214,10 @@ def solve_mueller_cartesian(
             raise ValueError("incident_stokes must end in four Stokes components")
         if incident.shape == (n_angles, 4):
             incident = incident[:, None, :]
-        incident = jnp.broadcast_to(incident.astype(dtype), (n_angles, n_cells, 4))
+        # A uniform boundary needs a single sample per ordinate. Broadcast
+        # over cells inside the sweep, including in its transpose.
+        samples = 1 if incident.ndim < 2 or incident.shape[-2] == 1 else n_cells
+        incident = jnp.broadcast_to(incident.astype(dtype), (n_angles, samples, 4))
         incident_valid = _positive_stokes(incident)
 
     def incident_source(angle_data):
@@ -219,12 +230,19 @@ def solve_mueller_cartesian(
     def operator(vector):
         intensity = vector.reshape(n_angles, n_cells, 4)
 
+        # The whole-grid sweep trades a full angular source buffer for
+        # one matrix product and one transpose. Tiled runs retain the
+        # lower-memory contraction one outgoing direction at a time.
+        angular = phase
+        if oblique_sweep:
+            angular = jnp.einsum("abij,bcj->aci", phase, intensity, precision=lax.Precision.HIGHEST)
+
         def transport(angle_data):
-            projection, angle_geometry = angle_data
-            source = jnp.einsum("bij,bcj->ci", projection, intensity)
+            row, angle_geometry = angle_data
+            source = row if oblique_sweep else jnp.einsum("bij,bcj->ci", row, intensity)
             return integrate_angle(angle_geometry, scattering * source)
 
-        diffuse = lax.map(checkpoint(transport), (phase, geometry))
+        diffuse = lax.map(checkpoint(transport), (angular, geometry))
         return vector - diffuse.reshape(-1, 1)
 
     # Same-angle scattering uses the forward endpoint of the phase table,

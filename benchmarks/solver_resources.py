@@ -227,6 +227,8 @@ def _cartesian_objective(args):
         {"cell_size_m": spacing, "ray_batch_size": args.ray_batch_size}
     )
 
+    if args.geometry == "sweep":
+        geometry["oblique_sweep"] = True
     x, y, z = (np.indices(shape) + 0.5) / args.size
     alpha = (0.5 + 0.3 * x + 0.2 * z) * 1e-14
     sigma = (0.9 + 0.3 * y + 0.6 * z) * 1e-14
@@ -274,7 +276,7 @@ def _cartesian_objective(args):
         "fixture": f"{args.fixture} in a nonuniform finite-depth cloud with an oblique Stokes camera",
         "grid_shape": shape, "cell_size_m": spacing.tolist(), "angle_count": len(weights), "geometry": args.geometry,
         "quadrature": "six signed axes" if args.cartesian_axes else [args.polar, args.azimuth],
-        "ray_batch_size": args.ray_batch_size if paths is None else None,
+        "ray_batch_size": args.ray_batch_size if args.geometry == "streamed" else None,
         "krylov_restart": args.krylov_restart,
         "linear_solver": args.linear_solver,
         "nominal_camera_peak_optical_depth": float(np.max(
@@ -556,7 +558,7 @@ def main():
     parser.add_argument("--device-index", type=int, default=0)
     parser.add_argument("--operation", choices=("both", "forward", "gradient"), default="both")
     parser.add_argument("--repeats", type=int, default=7)
-    parser.add_argument("--geometry", choices=("explicit", "streamed", "compare"), default="explicit")
+    parser.add_argument("--geometry", choices=("explicit", "streamed", "sweep", "compare"), default="explicit")
     parser.add_argument("--size", type=int, default=8, help="Cartesian cube side length in cells")
     parser.add_argument("--ray-batch-size", type=int, default=64)
     parser.add_argument("--channel-batch-size", type=int, default=8)
@@ -596,7 +598,7 @@ def main():
     if args.device_index < 0 or min(args.repeats, args.channel_batch_size) < 1:
         parser.error("device index must be nonnegative and repeats and channel batch size must be positive")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
-        parser.error("--geometry streamed or compare requires a Cartesian fixture")
+        parser.error("--geometry streamed, sweep or compare requires a Cartesian fixture")
     if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:
         parser.error("--linear-solver requires a Cartesian fixture")
     if min(args.size, args.ray_batch_size, args.krylov_restart) <= 0 or args.polar < 2 or args.azimuth < 3:

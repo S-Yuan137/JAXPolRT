@@ -12,6 +12,7 @@ from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
     is_cartesian_axis_rule,
     scalar_sweep_axis,
+    scalar_sweep_oblique,
     volume_ray_block_from_template,
     volume_ray_template,
 )
@@ -95,7 +96,9 @@ def _prepare_volume_paths(cell_index, lengths, extinction, *, include_boundary=F
     return lax.map(checkpoint(prepare), (jnp.asarray(cell_index), lengths))
 
 
-def _compact_volume_transport(shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False):
+def _compact_volume_transport(
+    shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False, oblique_sweep=False,
+):
     """Prepare open ray templates and a bounded formal transport for one ordinate."""
     cells = extinction.size
     batch = min(index(ray_batch_size), cells)
@@ -110,6 +113,8 @@ def _compact_volume_transport(shape, cell_size_m, directions, extinction, ray_ba
     def integrate(template, source, incident=None):
         if axis_rule:
             return scalar_sweep_axis(shape, template, extinction, source, incident)
+        if oblique_sweep:
+            return scalar_sweep_oblique(shape, template, extinction, source, incident)
         if incident is not None:
             incident = jnp.broadcast_to(incident, source.shape)
 
@@ -172,6 +177,7 @@ def solve_rayleigh_cartesian(
     *,
     cell_size_m: ArrayLike | None = None,
     ray_batch_size: int = 64,
+    oblique_sweep: bool = False,
     incident_intensity: ArrayLike | None = None,
     direct_moments: ArrayLike | None = None,
     tol: float | None = None,
@@ -195,6 +201,10 @@ def solve_rayleigh_cartesian(
     pad with zero lengths. For a regular open box, omit paths and give the
     scalar or XYZ cell size in metres as cell_size_m. Direction templates
     and tiles of at most ray_batch_size targets replace the full path table.
+    Set oblique_sweep=True to propagate all translated rays for one
+    direction at once. This ignores the target batch size for the volume
+    solve and can use more memory during differentiation. The default
+    retains bounded ray tiles. Both methods use the same cell chords.
     Optional unpolarized incident_intensity in W m^-2
     Hz^-1 sr^-1 may be scalar, have shape (n_directions,) for a spatially
     uniform angular field, or have shape (n_directions, n_cells) for one
@@ -222,6 +232,8 @@ def solve_rayleigh_cartesian(
     """
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
     directions, angular_weights = jnp.asarray(directions), jnp.asarray(weights)
+    if oblique_sweep and paths is not None:
+        raise ValueError("oblique_sweep requires an open grid with cell_size_m instead of paths")
     if (paths is None) == (cell_size_m is None):
         raise ValueError("provide either explicit paths or cell_size_m for open geometry")
     lengths = None if paths is None else jnp.asarray(paths.length)
@@ -268,7 +280,8 @@ def solve_rayleigh_cartesian(
     geometry_valid = True
     if paths is None:
         geometry, transport, geometry_valid = _compact_volume_transport(
-            shape, cell_size_m, geometry_directions, extinction, ray_batch_size, axis_rule=axis_rule,
+            shape, cell_size_m, geometry_directions, extinction, ray_batch_size,
+            axis_rule=axis_rule, oblique_sweep=oblique_sweep,
         )
     else:
         lengths = lengths.astype(dtype)

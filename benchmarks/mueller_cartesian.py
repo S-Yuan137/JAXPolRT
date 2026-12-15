@@ -228,8 +228,8 @@ def _reference(fixture, parameters):
     return diffuse.reshape((len(directions), *fixture.shape, 4)), image, image - camera_boundary, angular_error, maximum_depth
 
 
-def _model(fixture, linear_solver):
-    paths = cell_center_ray_paths(fixture.shape, fixture.spacing, fixture.directions)
+def _model(fixture, linear_solver, oblique_sweep):
+    paths = None if oblique_sweep else cell_center_ray_paths(fixture.shape, fixture.spacing, fixture.directions)
     camera_paths = trace_cartesian_rays(fixture.shape, fixture.spacing, fixture.camera_origins, fixture.camera_direction)
     star_paths = prepare_point_source_paths(fixture.shape, fixture.spacing, fixture.stars)
 
@@ -241,6 +241,7 @@ def _model(fixture, linear_solver):
         solution = solve_mueller_cartesian(
             alpha, sigma, thermal, fixture.directions, fixture.weights, paths, fixture.cosine, table,
             incident_stokes=incident, direct_flux=direct_flux, direct_directions=star_paths.directions,
+            cell_size_m=fixture.spacing if oblique_sweep else None, oblique_sweep=oblique_sweep,
             linear_solver=linear_solver,
         )
         image, contrast = render_mueller_cartesian(
@@ -253,7 +254,7 @@ def _model(fixture, linear_solver):
         )
 
     geometry_bytes = sum(
-        array.nbytes for rays in (paths, camera_paths, star_paths)
+        array.nbytes for rays in (paths, camera_paths, star_paths) if rays is not None
         for array in (rays.length, rays.cell_index)
     )
     return model, geometry_bytes
@@ -320,10 +321,10 @@ def _rayleigh_and_conservative(fixture, linear_solver):
     }
 
 
-def benchmark(*, linear_solver="gmres"):
+def benchmark(*, linear_solver="gmres", oblique_sweep=False):
     fixture = _fixture()
     validate_mueller_table(fixture.cosine, fixture.table)
-    model, geometry_bytes = _model(fixture, linear_solver)
+    model, geometry_bytes = _model(fixture, linear_solver, oblique_sweep)
     parameters = np.zeros(len(_PARAMETER_NAMES))
     expected = _reference(fixture, parameters)
     start = perf_counter()
@@ -426,6 +427,7 @@ def benchmark(*, linear_solver="gmres"):
     }
     return {"jax_version": jax.__version__, "backend": jax.default_backend(), "dtype": str(image.dtype),
             "grid_shape": list(fixture.shape), "angles": len(fixture.directions),
+            "linear_solver": linear_solver, "finite_depth_oblique_sweep": oblique_sweep,
             "finite_depth": forward, "rayleigh": rayleigh, "resources": resources, "checks": checks}
 
 
@@ -433,10 +435,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, help="write the numerical report as JSON")
     parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
+    parser.add_argument(
+        "--oblique-sweep", action="store_true",
+        help="use the oblique volume sweep for the full-Stokes case and retain explicit axis reference checks",
+    )
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(linear_solver=args.linear_solver)
-    report["linear_solver"] = args.linear_solver
+    report = benchmark(linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep)
     encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     if args.report is not None:

@@ -1,6 +1,6 @@
 """Bounded-storage JAX ray geometry for Cartesian volume sweeps."""
 
-from math import prod
+from math import isqrt, prod
 from operator import index
 from typing import NamedTuple
 
@@ -45,7 +45,6 @@ def scalar_sweep_axis(shape, template, extinction, source, incident=None):
             grid = values.reshape(*shape, *values.shape[1:])
             return orient(jnp.moveaxis(grid, axis, 0))
 
-        full_length = template.spacing[axis].astype(extinction.dtype)
         alpha, emission = columns(extinction), columns(source)
         incoming = None if boundary is None else columns(boundary)
         zero_depth = None if incoming is None else jnp.zeros_like(alpha[0])
@@ -54,17 +53,17 @@ def scalar_sweep_axis(shape, template, extinction, source, incident=None):
             entry, depth = carry
             opacity, emissivity, incident_at_target, last = data
             half_tau = opacity * half_length
-            # The terminal target only sees its half chord. A full length
-            # can overflow after casting even when this half is representable.
-            length = jnp.where(last, 0, full_length)
-            full_tau = opacity * length
-            half_factor, _ = _exponential_integrals(half_tau)
-            full_factor, _ = _exponential_integrals(full_tau)
-            centre = jnp.exp(-half_tau)[..., None] * entry + (half_length * half_factor)[..., None] * emissivity
-            exit_value = jnp.exp(-full_tau)[..., None] * entry + (length * full_factor)[..., None] * emissivity
+            # The same affine half-cell map takes incoming radiation to
+            # the centre and then to the exit. Avoid forming a full chord
+            # for the terminal cell when it is larger than the dtype range.
+            mean, _ = _exponential_integrals(half_tau)
+            transmission = jnp.exp(-half_tau)[..., None]
+            local = (half_length * mean)[..., None] * emissivity
+            centre = transmission * entry + local
+            exit_value = transmission * jnp.where(last, 0, centre) + local
             if incident_at_target is not None:
                 centre += jnp.exp(-(depth + half_tau))[..., None] * incident_at_target
-                depth = depth + full_tau
+                depth = depth + 2 * jnp.where(last, 0, half_tau)
             return (exit_value, depth), centre
 
         initial = jnp.zeros_like(emission[0]), zero_depth
@@ -74,6 +73,75 @@ def scalar_sweep_axis(shape, template, extinction, source, incident=None):
 
     axis = jnp.argmax(jnp.abs(template.direction))
     return lax.switch(axis, tuple(lambda dim=dim: along(dim) for dim in range(3)))
+
+
+def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
+    """Apply a translated long characteristic to all cell centres at once.
+
+    A common direction and uniform spacing give every centre the same
+    sequence of offsets, truncated at its box exit. Traverse the sequence
+    backwards, indexing the carry by the *current segment's cell*. Moving
+    one offset towards the target then needs just a shift by the difference
+    between consecutive offsets. No interpolation between rays is involved.
+    """
+    offsets, near, lengths, spacing, direction = template
+    speed = jnp.abs(direction)
+    distances = (jnp.abs(offsets).astype(lengths.dtype) + 0.5) * spacing / jnp.where(speed > 0, speed, 1)
+    faces = jnp.where(speed > 0, distances, jnp.inf)
+    # Include the last crossing too. The longest ray may leave through
+    # a different face of a nearly tied corner than a shorter translation.
+    hit = faces <= _crossing_upper(faces.min(axis=1, keepdims=True))
+    steps = jnp.where(hit, -jnp.sign(direction), 0).astype(offsets.dtype)
+    grid = jnp.arange(extinction.size, dtype=offsets.dtype)
+    coordinates = (grid // (shape[1] * shape[2]), grid // shape[2] % shape[1], grid % shape[2])
+
+    def propagate(carry, segment):
+        step, start, width, face = segment
+
+        def active(state):
+            emission, depth = state
+            # A coalesced edge/corner crossing can reach a box face a few
+            # ulps later than the first interior crossing. Close each ray at
+            # its own first exterior face, as in volume_ray_block_from_template.
+            end = jnp.full(extinction.shape, jnp.inf, dtype=lengths.dtype)
+            for axis in range(3):
+                neighbour = coordinates[axis] + step[axis]
+                outside = (neighbour < 0) | (neighbour >= shape[axis])
+                end = jnp.where(outside, jnp.minimum(end, face[axis]), end)
+            distance = jnp.where(jnp.isinf(end), width, jnp.maximum(end - start, 0)).astype(extinction.dtype)
+            tau = extinction * distance
+            mean, _ = _exponential_integrals(tau)
+            delta = (step[0] * shape[1] + step[1]) * shape[2] + step[2]
+            interior = jnp.isinf(end)
+            # Mask all wraparound, including crossings inside the flattened
+            # array. Each target keeps its own incoming boundary value.
+            upstream = jnp.roll(emission, -delta, axis=0)
+            local = (mean * distance)[:, None] * source
+            emission = local + jnp.exp(-tau)[:, None] * jnp.where(interior[:, None], upstream, 0)
+            if incident is not None:
+                depth = tau + jnp.where(interior, jnp.roll(depth, -delta, axis=0), 0)
+            return emission, depth
+
+        return lax.cond(width > 0, active, lambda state: state, carry), None
+
+    # Two levels of checkpointing save the entrance to each block and
+    # rematerialize its interior for the material VJP. Balance block length
+    # and count so only O(sqrt(L)) grid states are needed per direction.
+    block = isqrt(lengths.size - 1) + 1
+
+    def blocks(values):
+        padding = ((0, -lengths.size % block),) + ((0, 0),) * (values.ndim - 1)
+        return jnp.pad(values, padding).reshape(-1, block, *values.shape[1:])
+
+    def sweep_block(state, data):
+        return lax.scan(jax.checkpoint(propagate), state, data, reverse=True)
+
+    initial = jnp.zeros_like(source), None if incident is None else jnp.zeros_like(extinction)
+    segments = tuple(map(blocks, (steps, near, lengths, faces)))
+    (result, depth), _ = lax.scan(jax.checkpoint(sweep_block), initial, segments, reverse=True)
+    if incident is not None:
+        result += jnp.exp(-depth)[:, None] * incident
+    return result
 
 
 def _block_cells(shape, cell_size, start, batch_size, dtype):
@@ -114,6 +182,11 @@ def _normalize(photon):
     return unit, (scale * norm)[..., 0]
 
 
+def _crossing_upper(distance):
+    """Coalesce simultaneous edge and corner crossings within roundoff."""
+    return distance * (1 + 8 * jnp.finfo(distance.dtype).eps)
+
+
 def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None, *, return_near=False):
     geometry_dtype = spacing.dtype
     dims = jnp.asarray(shape, dtype=origins.dtype)
@@ -131,14 +204,13 @@ def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None
     ray_end = distance_along_ray(to_edge).min(axis=-1)
     if max_distance is not None:
         ray_end = jnp.minimum(ray_end, max_distance)
-    tie_tolerance = 8 * jnp.finfo(geometry_dtype).eps
 
     def traverse(carry, _):
         cells, previous, running = carry
         crossed = jnp.abs(cells - origins).astype(geometry_dtype)
         next_faces = distance_along_ray(crossed + 0.5)
         crossing = next_faces.min(axis=-1)
-        crossing_upper = crossing * (1 + tie_tolerance)
+        crossing_upper = _crossing_upper(crossing)
         hit = moving & (next_faces <= crossing_upper[:, None])
         steps_outside = jnp.any(hit & (cells == outward_face), axis=-1)
         exiting = (ray_end <= crossing_upper) | steps_outside

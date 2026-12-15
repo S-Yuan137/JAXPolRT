@@ -381,8 +381,9 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     weights = jnp.asarray(prepared.weights, dtype=dtype)
     absorption = material("kappa_abs_m2_kg")
     scattering = material("kappa_sca_m2_kg")
-    if model.volume_geometry == "streamed" and dtype != jnp.float64:
-        raise ValueError("illumination.volume_geometry='streamed' requires float64 to preserve FP64 path geometry")
+    open_rays = model.volume_geometry in ("streamed", "sweep")
+    if open_rays and dtype != jnp.float64:
+        raise ValueError(f"illumination.volume_geometry={model.volume_geometry!r} requires float64 for path geometry")
 
     def stream_volume(n_rays, *, axes=False):
         # Small oblique tables are faster to reuse in the repeated solves.
@@ -391,7 +392,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             return False
         bytes_per_segment = 12 if density.size <= np.iinfo(np.int32).max else 16
         path_bytes = n_rays * density.size * (sum(prepared.shape) - 2) * bytes_per_segment
-        return model.volume_geometry == "streamed" or axes or path_bytes >= 32 * 2**20
+        return open_rays or axes or path_bytes >= 32 * 2**20
 
     streamed = stream_volume(len(prepared.directions), axes=is_cartesian_axis_rule(prepared.directions))
     streamed_stars = count > 0 and stream_volume(count)
@@ -434,6 +435,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             solution = solve_rayleigh_cartesian(
                 alpha, sigma, thermal, solve_directions, weights, paths,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
+                oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_intensity=incoming, direct_moments=direct_moments,
             )
             if include_mean_intensity:
@@ -443,6 +445,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             solution = solve_mueller_cartesian(
                 alpha, sigma, thermal, solve_directions, weights, paths, cosine, matrix,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
+                oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_stokes=_unpolarized(incoming),
                 direct_flux=flux, direct_directions=star_directions,
             )
