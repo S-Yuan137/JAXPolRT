@@ -334,6 +334,8 @@ jaxpolrt forward --config forward.toml \
 
 `illumination.volume_geometry` 为 Rayleigh 与 Mueller 的体积计算选择路径存储。默认 `"auto"` 在 FP64 下对轴向弥散光沿每列扫描一次。对斜向弥散光和点源，若显式路径数组的估算上界各自达到 32 MiB，则改用分块。也可设置 `"explicit"` 以复用完整路径表，或用 FP64 设置 `"streamed"` 强制分块。FP32 工作流沿用主机 FP64 路径后转换精度。取向颗粒模型已有分块路径和轴向列扫掠。
 
+已有 FP64 斜向角度求积时，可试用 `--set 'illumination.volume_geometry="sweep"'`。它会在每个漫射方向一起推进全部体素中心。恒星路径仍使用 `ray_batch_size`。Mueller 扫描可能额外分配一份完整角度源项，内存不足时可改用 `"streamed"` 限制射线批量。[斜向扫描与工作内存](scattering_scalability.zh-CN.md#斜向扫描)
+
 `illumination.ray_batch_size` 控制在用的体积射线块。使用分块几何的 Rayleigh 模式时，每个星源逐一累加到六个辐射矩和平均强度中。体积求解在切换星源时保留这些累加量。
 
 `illumination.linear_solver` 为笛卡尔 Rayleigh、Mueller 和取向偶极散射选择迭代算法。默认 `"gmres"` 每次重启前最多保存 `illumination.krylov_restart` 个基向量，默认 24。减至 8 可以节省工作区，也可能需要更多次重启。在 `[illumination]` 中设定 `linear_solver = "bicgstab"` 可用工作向量数固定的短递推算法。此时 `krylov_restart` 用来设定算子调用预算。设 [`linear_solver = "source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以省去 Krylov 基向量，最多扫描 `maxiter * krylov_restart` 次。建议用自己的云体比较各算法的收敛和耗时，尤其是高光深或高反照率情形。三种算法都分别检查原始正向方程、切线方程和伴随方程的残差。 [散射内存分析](scattering_scalability.zh-CN.md)

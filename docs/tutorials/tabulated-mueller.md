@@ -157,12 +157,15 @@ directions = [
 weights = np.repeat(weight, phi.size) * (2 * np.pi / phi.size)
 subprocess.run([
     "jaxpolrt", "forward", "--config", "examples/mueller_scattering.toml",
+    "--set", 'illumination.volume_geometry="sweep"',
     "--set", f"illumination.directions={json.dumps(directions)}",
     "--set", f"illumination.weights_sr={json.dumps(weights.tolist())}",
     "--set", 'run.output="../build/mueller_scattering/refined.npz"',
 ], check=True)
 PY
 ```
+
+Here `"sweep"` propagates the full grid for each of the 16 diffuse directions while the camera stays fixed. To check the implementation, keep those 16 directions and weights, switch to `"streamed"` and save as `refined_streamed.npz`. Compare `illumination_diffuse_iquv` and `illumination_relative_residual` in both files. To check angular convergence, compare the six- and 16-direction solutions. [Sweep algorithm and memory cost](../scattering_scalability.md#oblique-sweeps)
 
 Compare the angular conservation errors and the separate diffuse I, Q and U images. These are the approximate results for the supplied scene in FP64.
 

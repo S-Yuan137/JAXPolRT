@@ -2,6 +2,8 @@
 
 [English](extreme.md) · 简体中文
 
+[斜向和轴向散射扫描](extreme_sweeps.zh-CN.md)
+
 相对 `4d04013` 的新对照包括[源迭代](#源迭代)与[显式路径求导](extreme_paths.zh-CN.md)。
 
 本页按开发先后记录各次测量。相对 `d35a163` 的结果见[散射求解工作内存](#散射求解工作内存)、[谱道分块和多能级激发](#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。

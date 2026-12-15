@@ -81,6 +81,26 @@ $$
 
 表中只计显式几何数组。实际设备内存需独立测量。
 
+## 斜向扫描
+
+在均匀、开放边界的笛卡尔网格中，FP64 工作流可用 `illumination.volume_geometry = "sweep"` 计算 Rayleigh 或表格化 Mueller 散射。底层 Python 接口设置 `oblique_sweep=True`，给出 `cell_size_m`，省略显式 `paths`。[教程](tutorials/tabulated-mueller.zh-CN.md#4-refine-the-angles-and-compare-a-physical-model)固定相机，改变求解漫射场的传播方向。单独改变相机视角不会改变漫射场的角度求积。
+
+对于同一光子传播方向，经过各体素中心的射线都可由同一组体素偏移平移得到，较短的光线在首次出界处截止。[扫描算法](../jaxpolrt/streamed_cartesian.py)按从远边界到目标的顺序处理各段。在第 $k$ 步，场的索引为当前线段所在体素 $p$。设 $d_k$ 是指向上游相邻体素的整数偏移，则每个分量按下式更新
+
+$$
+R_k(p)=e^{-\tau_k(p)}R_{k+1}(p+d_k)
+       +s_k(p)\,\phi(\tau_k(p))\,j(p),\qquad
+\phi(t)=\frac{1-e^{-t}}{t},\quad \phi(0)=1 .
+$$
+
+其中 $s_k$ 为实际弦长，$\tau_k=\chi(p)s_k$，$j$ 为局域发射系数。光线出界时上游项取零，包括同时穿越棱或角的情况，数组平移不会从对面边界引入辐射。每条光线在目标点加上各自的入射 Stokes 向量乘以总透射率。整个过程无需空间插值。沿坐标轴时，在均匀半格上做一次仿射传输可到达体素中心，再做一次相同变换即可到达出口。
+
+设体素总数为 $C$，$L=n_x+n_y+n_z-2$，方向数为 $A$。单方向扫描携带一份全网格的传播状态，存在入射边界时再携带一份累计光深。求导时每 $\lceil\sqrt L\rceil$ 段保存一次块入口状态，每次只重建一个块的内部状态，因此当前方向的扫描历史存储量按 $O(C\sqrt L)$ 增长。射线模板占 $O(AL)$。以上计数另需加上物理场、角度源项、线性求解器、编译器临时数组与相机。
+
+Mueller 扫描将全部方向的相矩阵与当前场做一次矩阵乘法，可能额外占用 $4AC$ 个源项数值。求解场仍保留每个方向的四个 Stokes 分量。内存紧张时建议用 `"streamed"` 对射线分块，逐方向生成源项。两种设置都对恒星路径分块。默认 `"auto"` 的选择逻辑保持不变。取向颗粒求解器采用独立的方向相关消光算子。
+
+[网格遍历，Amanatides 与 Woo 1987](https://doi.org/10.2312/egtp.19871000) · [传输约定](references/scattering.zh-CN.md) · [JAX 检查点](https://docs.jax.dev/en/latest/gradient-checkpointing.html) · [配对实测](../benchmarks/extreme_sweeps.zh-CN.md)
+
 ## 取向颗粒求解器的流式路径
 
 电偶极模型将漫散射归约为每个体素九个实相干分量。斜方向共用在设备上构造的一条体素中心特征线模板，每个目标块对模板作平移并在精确的出界点截断。轴向辐射沿各列传播一次。恒星路径仍按单个源和单个目标块流式生成。对于含 $B$ 个体素的块，光线索引及其长度使用 $O(BL)$ 存储，其中 $L\leq n_x+n_y+n_z-2$。物质场、矩和 Krylov 数组的存储随体素总数缩放。可选的空间边界模板存储 $O(A n_x n_y n_z)$ 个索引和权重。相机路径逐孔径预构建。[传输方程](aligned_dipole.zh-CN.md) · [有限光深扩展性测试](../benchmarks/milestones.zh-CN.md#m21b-validation-and-scaling)

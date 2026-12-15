@@ -2,6 +2,8 @@
 
 English · [简体中文](extreme.zh-CN.md)
 
+[Oblique and axial scattering sweeps](extreme_sweeps.md)
+
 New comparisons against `4d04013` cover [source iteration](#source-iteration) and [explicit path differentiation](extreme_paths.md).
 
 Sections follow the order of development. For measurements relative to `d35a163`, see [scattering workspace](#scattering-workspace), [channel batching and multilevel excitation](#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md).

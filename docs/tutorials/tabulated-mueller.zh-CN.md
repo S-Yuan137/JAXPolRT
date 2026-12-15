@@ -169,12 +169,15 @@ directions = [
 weights = np.repeat(weight, phi.size) * (2 * np.pi / phi.size)
 subprocess.run([
     "jaxpolrt", "forward", "--config", "examples/mueller_scattering.toml",
+    "--set", 'illumination.volume_geometry="sweep"',
     "--set", f"illumination.directions={json.dumps(directions)}",
     "--set", f"illumination.weights_sr={json.dumps(weights.tolist())}",
     "--set", 'run.output="../build/mueller_scattering/refined.npz"',
 ], check=True)
 PY
 ```
+
+这里的 `"sweep"` 沿 16 个漫射方向逐一推进全网格，观察方向保持不变。若要核对传播实现，请保留相同的 16 个方向和权重，把 `"sweep"` 换成 `"streamed"` 并另存为 `refined_streamed.npz`，对照两个文件的 `illumination_diffuse_iquv` 和 `illumination_relative_residual`。若要核对角度收敛性，请比较六方向与 16 方向的结果。[扫描原理与内存开销](../scattering_scalability.zh-CN.md#斜向扫描)
 
 将角度守恒误差与各张漫射 I、Q 和 U 图一并比较。下表为此示例在 FP64 下的近似结果。
 

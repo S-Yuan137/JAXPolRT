@@ -177,6 +177,6 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 
 ## 工作内存和规模
 
-对于 $N$ 个体素、$A$ 个漫射方向和每条体素中心射线 $L$ 个线段，显式路径表需要 $O(ANL)$ 的索引和长度。开放规则网格可给定 `cell_size_m`，用 `ray_batch_size` 控制分块路径。轴向传输工作量约为 $O(AN)$，任意斜方向的全传输工作量约为 $O(ANL)$。漫射状态仍含 $4AN$ 个强度值，Krylov 向量的数量由 `krylov_restart` 控制。角度散射源计算约需 $O(NA^2)$，逐方向重用求解数组。 [照明内存控制](forward.zh-CN.md#illumination-memory-controls)
+对于 $N$ 个体素、$A$ 个漫射方向和每条体素中心射线 $L$ 个线段，显式路径表需要 $O(ANL)$ 的索引和长度。开放规则网格可给定 `cell_size_m`，用 `ray_batch_size` 控制分块路径。轴向传输工作量约为 $O(AN)$，任意斜方向的全传输工作量约为 $O(ANL)$。漫射状态仍含 $4AN$ 个强度值，Krylov 向量的数量由 `krylov_restart` 控制。角度散射源计算约需 $O(NA^2)$，默认逐方向重用求解数组。设置 `oblique_sweep=True` 和 `cell_size_m` 时，改用一次矩阵乘法构造全部方向的源项。空间均匀的入射边界每个方向只保存一份。[传播方法与内存限制](scattering_scalability.zh-CN.md#斜向扫描) [照明内存控制](forward.zh-CN.md#illumination-memory-controls)
 
 独立基准采用有限光深笛卡尔立方体、一个恒星光源和偏振边界照明，比较完整角向场、相机的绝对 Stokes 量和对比度，以及五个物理控制参数的导数。[基准与复现命令](../benchmarks/milestones.zh-CN.md#m21a-validation-for-tabulated-polarized-scattering) · [数值与资源报告](../benchmarks/results/mueller_cartesian_report.json)

@@ -81,6 +81,26 @@ with 32-bit cell indices. The geometry storage is $O(AN^4)$, before material gat
 
 The table counts the explicit geometry arrays. Measure actual device memory separately.
 
+## Oblique sweeps
+
+Use `illumination.volume_geometry = "sweep"` on an open, uniform Cartesian grid for Rayleigh or tabulated Mueller scattering in an FP64 workflow. The Python equivalent is `oblique_sweep=True` with `cell_size_m` and no explicit `paths`. The [tutorial](tutorials/tabulated-mueller.md#4-refine-the-angles-and-compare-a-physical-model) holds the camera fixed while changing the directions used for diffuse radiation. An oblique camera alone does not select oblique diffuse rays.
+
+For a given photon direction all rays through cell centres traverse translations of one sequence of cell offsets. A shorter ray stops at its first exterior face. The [sweep](../jaxpolrt/streamed_cartesian.py) runs through that sequence from the far boundary to the target. At step $k$, the field is indexed by the cell $p$ that contains the segment. With $d_k$ the integer offset to the next upstream cell, the update for each component is
+
+$$
+R_k(p)=e^{-\tau_k(p)}R_{k+1}(p+d_k)
+       +s_k(p)\,\phi(\tau_k(p))\,j(p),\qquad
+\phi(t)=\frac{1-e^{-t}}{t},\quad \phi(0)=1 .
+$$
+
+Here $s_k$ is the physical chord length, $\tau_k=\chi(p)s_k$ and $j$ is the local emissivity. The upstream contribution vanishes at every box exit, including diagonal edge and corner crossings. Shifts never import a value from the opposite face. Each ray adds its own incident Stokes vector times the total transmission at the target. There is no spatial interpolation. On a signed axis the same affine map across a homogeneous half cell gives the centre and, when applied twice, the exit.
+
+Let $C$ be the cell count, $L=n_x+n_y+n_z-2$ and $A$ the direction count. For one direction the scan carries one grid of values and, if illuminated, one grid of optical depths. During differentiation it saves a state at the start of each block of $\lceil\sqrt{L}\rceil$ segments and recreates the interior states of one block at a time. The live scan history therefore scales as $O(C\sqrt L)$ per active direction. Ray templates cost $O(AL)$. These counts exclude the physical state, angular source, linear solver, compiler temporaries and camera.
+
+Mueller sweeps contract the whole phase matrix against the current field in one matrix product. This can require an additional $4AC$ source values. The solved angular field still contains all four Stokes components in every direction. If memory is tight, use `"streamed"` for tiled rays and per-direction source construction. Both settings keep stellar paths tiled. The default `"auto"` selection is unchanged. The aligned-grain solver uses its own direction-dependent extinction operator.
+
+[Grid traversal, Amanatides & Woo 1987](https://doi.org/10.2312/egtp.19871000) · [Transfer conventions](references/scattering.md) · [JAX checkpointing](https://docs.jax.dev/en/latest/gradient-checkpointing.html) · [Paired measurements](../benchmarks/extreme_sweeps.md)
+
 ## Streamed aligned-grain solve
 
 The electric-dipole model reduces diffuse scattering to nine real coherency components per voxel. Each oblique direction uses one device-generated cell-centre characteristic template. A target block translates and truncates that template at the exact box exits. Axis-aligned directions sweep each column once. Stellar paths stream one source and one target block at a time. For a block of $B$ cells, their ray indices and lengths use $O(BL)$ storage, with $L\leq n_x+n_y+n_z-2$. The stored material, moment and Krylov arrays scale with the full number of cells. Optional spatial boundary stencils store $O(A n_x n_y n_z)$ indices and weights. Camera paths are prepared per aperture. [Transport equations](aligned_dipole.md) · [Finite-depth scaling runs](../benchmarks/milestones.md#m21b-validation-and-scaling)
