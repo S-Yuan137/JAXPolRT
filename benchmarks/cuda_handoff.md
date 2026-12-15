@@ -4,17 +4,18 @@
 
 ## 推荐复测方式
 
-在 Linux 或 WSL2 上进入当前检出的仓库根目录，激活带 JAX 0.12.1 CUDA 的环境。下面以 CUDA 13 为例，已安装所需依赖时可以跳过安装。CUDA 12 环境把 `cuda13` 改成 `cuda12`。选择合适的档位运行一次即可。
+在 Linux 或 WSL2 上进入仓库根目录，激活带 JAX 0.12.1 的 CUDA 环境。首次安装使用 `python -m pip install -e '.[cuda13,test,prototype]'`。CUDA 12 环境将 `cuda13` 改为 `cuda12`。之后每轮运行同一命令即可。
 
-```bash
-python -m pip install -e '.[cuda13,test,prototype]'
-bash benchmarks/cuda_followup.sh large
+```sh
+git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh large
 ```
 
-- `laptop` 适合小显存设备，包含探针、完整回归、严格压力测试、独立 Mueller 源迭代、六能级 CO、强场 CN 和 12³ 六方向的 CPU/CUDA 梯度配对。随后以 16³、32³、12³ 的顺序重测轴向 Rayleigh 流式梯度，检查小网格计时是否稳定。
-- `large` 适合 4090 等大显存设备，包含上述项目，另加 24³ 斜视 CO 相机全图、强场 CN 的资源测量，以及 14³、24³、32³ 三档 32 方向 Mueller 的源迭代、GMRES 与 BiCGSTAB 对照。每组执行五次预热后的计时。建议空闲的单卡 Linux 主机，多卡时可先设 `CUDA_VISIBLE_DEVICES` 选定一张卡。
+- `laptop` 适合小显存设备。包含探针、完整回归、严格压力测试、六能级 CO、强场 CN 和 12³ 六方向散射梯度。8³ Mueller 算例在 CPU 和 CUDA 上对照八个斜方向的显式路径、流式路径和扫描法。非零 Stokes V 另用独立稠密求解器核验。随后依次重测 16³、32³、12³ 轴向 Rayleigh 流式梯度。
+- `large` 适合 4090 等大显存设备。追加 24³ 斜视 CO 全图与梯度、强场 CN 资源测量，以及 14³、24³、32³ 三档 32 方向 Mueller 流式求解。14³ 还用相同的 GMRES 参数对照扫描法。资源测量每组执行五次预热后的计时。建议使用空闲的单卡 Linux 主机，多卡时可先设 `CUDA_VISIBLE_DEVICES`。
 
-[脚本](cuda_followup.sh)直接运行当前工作树，记录提交和工作树状态，下载并核验三个固定版本谱表，统一禁用显存预分配。[配对检查](cuda_parity.py)用既有阈值逐像素比较 Stokes、梯度和分谱窗 CO 结果。显存不足或命令失败时停止后续测试。正常退出或命令报错退出时都会打印本地压缩包路径。脚本不会自动上传文件。回传前可检查依赖列表、Git 状态、硬件信息和日志。建议只发压缩包，无需另写总结。
+[脚本](cuda_followup.sh)从启动时的本地提交创建独立快照，不包含未提交的修改。运行中可继续更新原仓库。回传的压缩包名为 `jaxpolrt-cuda-<档位>-<提交前12位>.tar.gz`。`git-head.txt` 为实际测试提交，`git-head-at-exit.txt` 为结束时原仓库的提交，`python.txt` 记录 JAX 版本和与正向工作流一致的包源码 SHA-256。
+
+CUDA 探针失败时停止设备测试。三个固定版本谱表分别校验 SHA-256，下载或校验失败时跳过依赖该谱表的任务。大网格测量若某种求解器失败，停止扩大该求解器的网格。其余独立任务仍会运行。检查 `status.tsv` 和 [数值配对](cuda_parity.py)的 `resources/parity.json`，缺失配对会标记失败。任一失败会让脚本最终返回非零退出码。脚本打印压缩包路径，不会自动上传。回传前可检查依赖列表、Git 状态、硬件信息和日志。
 
 若出现 `pinned host staging buffer` 错误，先核对探针阶段的锁页主机内存错误和可用主机内存，再看设备显存。可查看 `allocator_environment.json`、`allocator_peak_first_observed_at` 和 `allocator_peak_grew_during_execution`。如果编译阶段已经达到累计峰值，执行期间的独立峰值仍未知。`device-samples.csv` 每秒记录一次整卡数据，配合 `timing.tsv` 查看设备负载和频率变化，可能遗漏短时峰值，也包含其他进程。部分 WSL 驱动不支持所有采样字段。
 

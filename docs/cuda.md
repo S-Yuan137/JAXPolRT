@@ -23,10 +23,23 @@ python benchmarks/cuda_regression.py --probe-only
 python benchmarks/cuda_regression.py
 ```
 
+The standalone driver and manual GPU workflow also check the full-Stokes Mueller reference with source iteration and the oblique sweep. Look for `mueller-source.json` and `mueller-sweep.json` alongside the default report.
+
 For GitHub Actions, **CUDA numerical regression** is a manual workflow. Provide the label of a provisioned NVIDIA Linux runner and choose its CUDA runtime. GitHub requires the dispatch workflow to exist on the default branch before it can run from Actions. For an experimental branch, the same driver runs directly on a CUDA host from that checkout. Use the resulting reports to establish which workloads and derivatives pass on the selected hardware. [CUDA workflow](../.github/workflows/cuda-regression.yml)
 
 ## Collect paired CPU and GPU results
 
-With the CUDA test environment above active, use `bash benchmarks/cuda_followup.sh laptop` from the checkout. The [script](../benchmarks/cuda_followup.sh) runs the full regression, a dense Mueller reference with source iteration, six-level CO, strong-field CN and paired 12³ scattering gradients. It fetches three pinned catalogs over HTTPS and checks their hashes. The optional `large` profile adds full 24³ CO camera and gradient comparisons, CN resource measurements and three solvers on 14³, 24³ and 32³ grids at 32 angles. Both profiles disable JAX preallocation. Review the printed local archive before sharing it. It includes the Git revision and status, dependency list, device samples, logs and numerical reports. Nothing is uploaded automatically.
+To test the latest `extreme` commit on a large card such as an RTX 4090, activate the environment above and run the following from the checkout. Use `laptop` in place of `large` for a smaller card.
+
+```sh
+git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh large
+```
+
+The [script](../benchmarks/cuda_followup.sh) exports the local Git commit into a temporary directory, checks the imported package path and JAX version, and runs the benchmarks there. A later pull leaves a running test on its original revision. Local edits and untracked files are excluded from the snapshot. Both profiles disable JAX preallocation and download three pinned catalogs with SHA-256 verification.
+
+- `laptop` runs the full regression, independent Mueller references including nonzero V, six-level CO, strong-field CN and paired 12³ scattering gradients. The 8³ Mueller case compares explicit, streamed and sweep geometries with eight oblique directions, checking the Stokes images and derivatives across CPU and CUDA.
+- `large` also compares the 14³ sweep with streamed GMRES at 32 angles, measures three streamed solvers at 14³, 24³ and 32³, compares the complete 24³ CO spectral images and gradients, and measures CN resource use.
+
+The archive name includes the profile and the first 12 characters of the tested commit. Review the archive before sharing it. No files are uploaded automatically. Check `status.tsv` for individual exit codes and `resources/parity.json` for numerical comparisons. A failed CUDA probe stops device testing. Other independent jobs continue after failures, and the command returns a nonzero exit code for an incomplete or failed run.
 
 A pinned host staging failure during the probe concerns host memory used for transfers. Check host and device memory separately. Inspect `allocator_peak_first_observed_at` and `allocator_peak_grew_during_execution` in each resource report. A cumulative peak already reached at compilation leaves the isolated execution peak unknown. The one-second device samples cover all processes and can miss brief peaks. For a single benchmark use `--arrays /tmp/run.npz` with [solver_resources.py](../benchmarks/solver_resources.py) to save available full arrays after timing, including weak spectral components.

@@ -46,7 +46,11 @@ def main():
     parser.add_argument("--probe-only", action="store_true", help="check CUDA and FP64 device placement only")
     parser.add_argument("--report-dir", type=Path, default=Path("benchmarks/results/local/cuda"))
     args = parser.parse_args()
-    os.environ.update(JAX_PLATFORMS="cuda", JAX_ENABLE_X64="1", JAX_DEFAULT_MATMUL_PRECISION="highest")
+    repo = Path(__file__).resolve().parents[1]
+    # Run standalone scripts against this checkout, including when PyPI is installed.
+    os.environ.update(
+        PYTHONPATH=str(repo), JAX_PLATFORMS="cuda", JAX_ENABLE_X64="1", JAX_DEFAULT_MATMUL_PRECISION="highest",
+    )
     report = args.report_dir.resolve()
     if args.probe_only:
         report.mkdir(parents=True, exist_ok=True)
@@ -70,12 +74,15 @@ def main():
          "--report", report / "scattering_decimal_report.json"),
         ("Mueller scattering", "-m", "benchmarks.mueller_cartesian",
          "--report", report / "mueller_cartesian_report.json"),
+        ("Mueller source iteration", "-m", "benchmarks.mueller_cartesian", "--linear-solver", "source_iteration",
+         "--report", report / "mueller-source.json"),
+        ("Mueller oblique sweep", "-m", "benchmarks.mueller_cartesian", "--oblique-sweep",
+         "--report", report / "mueller-sweep.json"),
         ("Aligned scattering", "-m", "benchmarks.aligned_cartesian",
          "--report", report / "aligned_cartesian_report.json"),
         ("Analytic camera and visibilities", "benchmarks/analytic_observation.py",
          "--output", report / "analytic_observation_report.json"),
     )
-    repo = driver.parents[1]
     failed = []
     for name, *command in checks:
         print(f"Running {name}", flush=True)
