@@ -92,6 +92,8 @@ class IlluminationConfig:
     volume_geometry: str = "auto"
     krylov_restart: int = 24
     linear_solver: str = "gmres"
+    mueller_preconditioner: str = "diagonal"
+    mueller_active_cells: int | None = None
 
 
 @dataclass(frozen=True)
@@ -446,6 +448,17 @@ def _illumination_config(values, base):
     )
     if phase == "aligned_dipole" and volume_geometry != "auto":
         raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")
+    solver = _choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", CARTESIAN_SOLVERS)
+    preconditioner = _choice(
+        values.get("mueller_preconditioner", "diagonal"), f"{section}.mueller_preconditioner", ("diagonal", "isotropic"),
+    )
+    capacity = values.get("mueller_active_cells")
+    if phase != "mueller" and ("mueller_preconditioner" in values or capacity is not None):
+        raise ValueError("illumination.mueller_preconditioner and mueller_active_cells require phase_function=mueller")
+    if capacity is not None:
+        capacity = _integer(capacity, f"{section}.mueller_active_cells", minimum=1)
+        if solver != "gmres":
+            raise ValueError("illumination.mueller_active_cells requires linear_solver=gmres")
     optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
     opacities = {}
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
@@ -490,7 +503,9 @@ def _illumination_config(values, base):
         ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
         volume_geometry=volume_geometry,
         krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
-        linear_solver=_choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", CARTESIAN_SOLVERS),
+        linear_solver=solver,
+        mueller_preconditioner=preconditioner,
+        mueller_active_cells=capacity,
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -954,5 +969,9 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             illumination.pop("krylov_restart")
         if illumination["linear_solver"] == "gmres":
             illumination.pop("linear_solver")
+        if illumination["mueller_preconditioner"] == "diagonal":
+            illumination.pop("mueller_preconditioner")
+        if illumination["mueller_active_cells"] is None:
+            illumination.pop("mueller_active_cells")
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

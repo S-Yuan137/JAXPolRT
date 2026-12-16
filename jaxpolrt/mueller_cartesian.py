@@ -82,6 +82,42 @@ def _positive_stokes(stokes, solve_tolerance=0):
     )
 
 
+def _isotropic_inverse(feedback, weights):
+    """Sherman-Morrison inverse of I - u q^T on Stokes I, per voxel.
+
+    u is the local scattered fraction for each outgoing direction and
+    q the normalized quadrature. A nearly singular approximation falls
+    back to the identity. Neither the phase table nor A is changed.
+    """
+    u, q = lax.stop_gradient((feedback, weights[:, None]))
+    loss = (1 - q.sum()) + jnp.sum(q * (1 - u), axis=0)
+    gain = jnp.where(loss > 32 * jnp.finfo(u.dtype).eps, 1 / loss, 0)
+
+    def apply(vector, transpose):
+        field = vector.reshape(*u.shape, 4)
+        left, right = (q, u) if transpose else (u, q)
+        mean = jnp.sum(right * field[..., 0], axis=0)
+        return field.at[..., 0].add(left * (gain * mean)).reshape(vector.shape)
+
+    return apply
+
+
+def _scattering_cells(scattering, count, n_angles):
+    """Select distinct cells on device, padding with zero-scattering cells."""
+    active = scattering.ravel() != 0
+    _, ids = lax.top_k(active.astype(jnp.int32), count)
+    shape = (n_angles, active.size, 4)
+
+    def pack(vector):
+        return vector.reshape(shape)[:, ids, :].reshape(-1, 1)
+
+    def expand(vector):
+        field = vector.reshape(n_angles, count, 4)
+        return jnp.zeros(shape, vector.dtype).at[:, ids, :].set(field).reshape(-1, 1)
+
+    return (pack, expand), jnp.count_nonzero(active) <= count
+
+
 def solve_mueller_cartesian(
     absorption: ArrayLike,
     scattering: ArrayLike,
@@ -102,6 +138,8 @@ def solve_mueller_cartesian(
     maxiter: int = 32,
     krylov_restart: int = 24,
     linear_solver: str = "gmres",
+    mueller_preconditioner: str = "diagonal",
+    mueller_active_cells: int | None = None,
 ) -> MuellerCartesianResult:
     """Solve multiple scattering on a Cartesian grid at one frequency.
 
@@ -143,6 +181,15 @@ def solve_mueller_cartesian(
     linear_solver="source_iteration" keeps no basis. It allows at most
     maxiter * krylov_restart sweeps and can converge slowly at high
     albedo or optical depth. All four Stokes components are retained.
+
+    Optionally, mueller_preconditioner="isotropic" accelerates
+    local intensity feedback in optically thick scattering cells. It
+    leaves the full Mueller operator intact. For GMRES, mueller_active_cells
+    bounds the number of cells with nonzero scattering. Only the Krylov
+    basis is compressed. Exceeding this static bound invalidates the solve.
+    Omit the bound for a dense grid or unknown support. A cell in which
+    every ordinate has less than sqrt(machine epsilon) local escape plus
+    absorption invalidates the result. Refine the spatial grid in that case.
     """
     if scattering_cosine is None or mueller_matrix is None:
         raise ValueError("supply both scattering_cosine and mueller_matrix")
@@ -150,6 +197,11 @@ def solve_mueller_cartesian(
         raise ValueError("oblique_sweep requires an open grid with cell_size_m instead of paths")
     if (paths is None) == (cell_size_m is None):
         raise ValueError("supply either explicit paths or cell_size_m for open Cartesian rays")
+    if mueller_preconditioner not in ("diagonal", "isotropic"):
+        raise ValueError("mueller_preconditioner must be diagonal or isotropic")
+    if mueller_active_cells is not None:
+        if isinstance(mueller_active_cells, bool) or index(mueller_active_cells) < 1 or linear_solver != "gmres":
+            raise ValueError("mueller_active_cells requires a positive integer and gmres")
     axis_rule = is_cartesian_axis_rule(directions)
     directions, weights, cosine, matrix = map(jnp.asarray, (directions, weights, scattering_cosine, mueller_matrix))
     lengths = jnp.asarray(paths.length) if paths is not None else None
@@ -249,9 +301,13 @@ def solve_mueller_cartesian(
     # whose covariance and mirror symmetry make the Stokes block diagonal.
     # Store one inverse per component and ordinate, not dense local blocks.
     diagonal = jnp.diagonal(phase[jnp.arange(n_angles), jnp.arange(n_angles)], axis1=-2, axis2=-1)
-    denominator = 1 - (scattering[:, 0] * local)[..., None] * diagonal[:, None, :]
-    inverse = 1 / jnp.where(denominator != 0, denominator, 1)
-    inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1))
+    feedback = scattering[:, 0] * local
+    denominator = 1 - feedback[..., None] * diagonal[:, None, :]
+    if mueller_preconditioner == "isotropic":
+        inverse = _isotropic_inverse(feedback, angular_weights)
+    else:
+        inverse = 1 / jnp.where(denominator != 0, denominator, 1)
+        inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1))
 
     valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & geometry_valid
     valid &= _direction_valid(directions, dtype) & incident_valid & jnp.all(jnp.isfinite(phase))
@@ -259,8 +315,19 @@ def solve_mueller_cartesian(
     valid &= jnp.all(weights > 0) & (jnp.abs(angular_weights.sum() - 1) <= weight_tolerance)
     if points is not None:
         valid &= nonnegative(points[0]) & _direction_valid(points[1], dtype)
+    restriction = None
+    if mueller_active_cells is not None and mueller_active_cells < n_cells:
+        restriction, fits = _scattering_cells(scattering, mueller_active_cells, n_angles)
+        valid &= fits
+    # In a nearly conservative cell the angular mean is a trapped mode
+    # even when every individual same-angle diagonal is small. Once all
+    # local losses fall below sqrt(eps), roundoff in I - T can consume
+    # half the precision and a zero residual no longer guarantees a field.
+    resolved = jnp.all(jnp.min(feedback, axis=0) <= 1 - jnp.sqrt(jnp.finfo(dtype).eps))
+    rhs *= jnp.where(resolved & valid, 1, jnp.nan)
     intensity, residual = _solve_scattering_linear(
         operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        restriction=restriction,
     )
     intensity = intensity.reshape(n_angles, *absorption.shape, 4)
     # An undersampled forward lobe can give local intensity feedback of at

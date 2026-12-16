@@ -92,10 +92,10 @@ def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
     return solution, magnitude / rhs_norm
 
 
-def _source_iteration(matvec, rhs, tol, steps):
+def _source_iteration(matvec, rhs, tol, steps, correction=None):
     """Stationary iteration on A = I - T, retaining no angular basis.
 
-    The correction is the original equation residual. For the adjoint,
+    The optional local inverse acts on the true residual. For the adjoint,
     custom_linear_solve supplies the transpose of A. The iteration count
     and all earlier radiation fields remain outside the AD tape.
     """
@@ -103,7 +103,7 @@ def _source_iteration(matvec, rhs, tol, steps):
 
     def advance(state):
         k, x, residual, _ = state
-        x = x + residual
+        x = x + (residual if correction is None else correction(residual))
         residual = rhs - matvec(x)
         return k + 1, x, residual, jnp.linalg.norm(residual) / norm
 
@@ -114,7 +114,47 @@ def _source_iteration(matvec, rhs, tol, steps):
     return x, error
 
 
-def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres"):
+def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose):
+    """Block elimination when A = [[B, 0], [C, I]] in the selected basis.
+
+    Only the Arnoldi vectors are restricted. Keeping the full A in
+    custom_linear_solve preserves derivatives of the zero columns of A-I.
+    """
+    pack, expand = restriction
+    norm = jnp.linalg.norm(rhs)
+    if transpose:
+        # x_P = b_P, B^T x_S = b_S - C^T b_P.
+        passive = rhs - expand(pack(rhs))
+        reduced = pack(rhs - matvec(passive))
+    else:
+        reduced = pack(rhs)
+
+    def iterate(b):
+        # In the adjoint, C^T b_P can make the restricted RHS larger
+        # than the full one. Respect both residual targets.
+        scale = jnp.max(jnp.abs(b))
+        unit = b / scale
+        target = tol * jnp.minimum(1, (norm / scale) / jnp.linalg.norm(unit))
+        x, _ = scattering_gmres(
+            lambda y: pack(matvec(expand(y))), unit, lambda y: pack(apply_inverse(expand(y))),
+            target, restart, maxiter,
+        )
+        return x * scale
+
+    selected = lax.cond(jnp.any(reduced != 0), iterate, jnp.zeros_like, reduced)
+    x = expand(selected)
+    if transpose:
+        x = x + passive
+    else:
+        # x_P = b_P - C x_S. Leave the selected iterate unchanged.
+        remainder = rhs - matvec(x)
+        x = x + (remainder - expand(pack(remainder)))
+    return x, jnp.linalg.norm(rhs - matvec(x)) / norm
+
+
+def _solve_scattering_linear(
+    operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres", restriction=None,
+):
     """Check the actual linear equations in primal, JVP and VJP solves.
 
     GMRES follows Saad & Schultz (1986), doi:10.1137/0907058, and BiCGSTAB
@@ -126,26 +166,35 @@ def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_res
         raise ValueError("krylov_restart must be positive")
     if linear_solver not in CARTESIAN_SOLVERS:
         raise ValueError(f"linear_solver must be one of {CARTESIAN_SOLVERS}")
-    diagonal = inverse.ndim == rhs.ndim
+    if restriction is not None and linear_solver != "gmres":
+        raise ValueError("restricted solves require GMRES")
 
-    def solve(matvec, vector, preconditioner):
+    def solve(matvec, vector, transpose):
         scale = jnp.max(jnp.abs(vector))
 
         def apply_inverse(value):
-            if diagonal:
-                return preconditioner * value
-            return jnp.einsum("dij,dj->di", preconditioner, value)
+            if callable(inverse):
+                return inverse(value, transpose)
+            if inverse.ndim == rhs.ndim:
+                return inverse * value
+            blocks = inverse.swapaxes(-1, -2) if transpose else inverse
+            return jnp.einsum("dij,dj->di", blocks, value)
 
         def nonzero(value):
             normalized = value / scale
 
-            if linear_solver == "gmres":
+            if restriction is not None:
+                physical, residual = _restricted_gmres(
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose,
+                )
+            elif linear_solver == "gmres":
                 physical, residual = scattering_gmres(
                     matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
                 )
             elif linear_solver == "source_iteration":
                 physical, residual = _source_iteration(
                     matvec, normalized, tol, index(maxiter) * krylov_restart,
+                    correction=apply_inverse if callable(inverse) else None,
                 )
             else:
                 def preconditioned(vector):
@@ -178,8 +227,8 @@ def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter, *, krylov_res
     solution, residual = lax.custom_linear_solve(
         operator,
         rhs,
-        solve=lambda matvec, vector: solve(matvec, vector, inverse),
-        transpose_solve=lambda matvec, vector: solve(matvec, vector, inverse if diagonal else inverse.swapaxes(-1, -2)),
+        solve=lambda matvec, vector: solve(matvec, vector, False),
+        transpose_solve=lambda matvec, vector: solve(matvec, vector, True),
         has_aux=True,
     )
     residual = lax.stop_gradient(residual)

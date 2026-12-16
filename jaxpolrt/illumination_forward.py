@@ -447,6 +447,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_stokes=_unpolarized(incoming),
+                mueller_preconditioner=model.mueller_preconditioner, mueller_active_cells=model.mueller_active_cells,
                 direct_flux=flux, direct_directions=star_directions,
             )
             angular_error = solution.angular_conservation_error

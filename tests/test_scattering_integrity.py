@@ -5,7 +5,10 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from jaxpolrt import cell_center_ray_paths, render_rayleigh_cartesian, solve_rayleigh_cartesian, solve_rayleigh_slab
+from jaxpolrt import (
+    cell_center_ray_paths, render_rayleigh_cartesian, solve_mueller_cartesian, solve_rayleigh_cartesian,
+    solve_rayleigh_slab, validate_mueller_table,
+)
 from jaxpolrt.rayleigh_slab import _solve_scattering_linear
 
 
@@ -131,6 +134,60 @@ def test_scattering_invalid_moments_cannot_make_a_camera_image():
     assert result.relative_residual == 1
     assert not np.isfinite(image[..., 0]).any()
     assert np.isnan(jax.grad(lambda t: observe(t)[0][..., 0].sum())(thermal)).all()
+
+
+def test_mueller_active_cells_preserve_vacuum_response_and_passive_adjoint():
+    shape = (2, 2, 2)
+    directions = np.concatenate((np.eye(3), -np.eye(3)))
+    weights = np.full(6, 4 * np.pi / 6)
+    paths = cell_center_ray_paths(shape, [0.7, 1.1, 1.3], directions)
+    table = np.stack([np.diag([1., 1., -1., -1.]), np.eye(4), np.eye(4)])
+    table[1, 0, 1] = table[1, 1, 0] = 0.4
+    table[1, 2:, 2:] = [[0.5, 0.3], [-0.3, 0.5]]
+    cosine, table = validate_mueller_table([-1., 0., 1.], table)
+    boundary = np.linspace(0.2, 1.2, 6)[:, None] * np.array([1., 0.1, 0.2, -0.1])
+    vacuum = (1, 1, 1)
+    absorption = jnp.full(shape, 0.2).at[vacuum].set(0.)
+    sigma = jnp.zeros(shape).at[:, 1, 0].set(jnp.array([0.7, 1.4]))
+    perturbation = jnp.zeros_like(sigma).at[vacuum].set(1.)
+    # Observe only an absorbing, emitting cell off the perturbed ray.
+    # The vacuum voxel can affect it only via redistribution in (1, 1, 0).
+    cotangent = jnp.zeros((6, *shape, 4)).at[4, 1, 0, 0].set(jnp.array([1., 0.3, -0.5, 0.4]))
+    tol = 1e-13
+
+    def field(scattering, **options):
+        result = solve_mueller_cartesian(
+            absorption, scattering, 1.6, directions, weights, paths, cosine, table,
+            incident_stokes=boundary, tol=tol, **options,
+        )
+        return result.intensity, result.relative_residual
+
+    def audit(solve, scattering):
+        value, tangent, residual = jax.jvp(solve, (scattering,), (perturbation,), has_aux=True)
+        _, pullback, _ = jax.vjp(solve, scattering, has_aux=True)
+        return value, tangent, pullback(cotangent)[0], residual
+
+    full = jax.jit(field)
+    reduced = jax.jit(lambda s: field(s, mueller_active_cells=2, mueller_preconditioner="isotropic"))
+    for scene in (sigma, sigma.at[0, 1, 0].set(0.)):  # Exact capacity, then one unused slot.
+        reference = audit(full, scene)
+        value, tangent, adjoint, residual = audit(reduced, scene)
+        assert residual <= tol and reference[-1] <= tol
+        for actual, expected in zip((value, tangent, adjoint), reference[:3]):
+            np.testing.assert_allclose(actual, expected, atol=2e-12, rtol=2e-12, equal_nan=False)
+        assert abs(adjoint[vacuum]) > 1e-5
+        np.testing.assert_allclose(jnp.vdot(cotangent, tangent), adjoint[vacuum], atol=2e-13, rtol=0)
+        # Positive steps activate a new cell. Use the unrestricted forward
+        # model for a one-sided third-order check at the vacuum boundary.
+        h = 1e-4
+        y1, y2, y3 = (full(scene + i * h * perturbation)[0] for i in (1, 2, 3))
+        derivative = (-11 * reference[0] + 18 * y1 - 9 * y2 + 2 * y3) / (6 * h)
+        np.testing.assert_allclose(tangent, derivative, atol=1e-8, rtol=0)
+
+    # Even a tiny third scattering coefficient exceeds the requested budget.
+    value, tangent, adjoint, residual = audit(reduced, sigma + 1e-30 * perturbation)
+    assert residual > tol
+    assert all(np.isnan(x).all() for x in (value, tangent, adjoint))
 
 
 def test_thick_high_albedo_slab_preserves_thermal_equilibrium_and_derivatives():

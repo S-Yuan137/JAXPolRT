@@ -397,6 +397,10 @@ def main(argv=None):
                         f" The angular conservation defect is {angular:.3g}. "
                         "Check the optical model and the illumination angular rule."
                     )
+                if config.illumination.phase_function == "mueller" and not np.isfinite(residual):
+                    if config.illumination.mueller_active_cells is not None:
+                        message += " Check mueller_active_cells covers every nonzero scattering cell in this band."
+                    message += " Refine cells with unresolved local escape and absorption."
                 raise ValueError(message)
             axes = config.observation.los_axes or (config.observation.los_axis,)
             for axis in axes:

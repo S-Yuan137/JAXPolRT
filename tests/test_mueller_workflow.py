@@ -23,7 +23,7 @@ from jaxpolrt.workflow import load_forward_fields, main
 
 
 @pytest.mark.parametrize("solver,geometry", [
-    ("bicgstab", "streamed"), ("source_iteration", "streamed"), ("bicgstab", "sweep"),
+    ("bicgstab", "streamed"), ("source_iteration", "streamed"), ("bicgstab", "sweep"), ("gmres", "sweep"),
 ])
 def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, solver, geometry):
     examples = Path(__file__).resolve().parents[1] / "examples"
@@ -43,10 +43,17 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         )
     model_override = f"illumination.optical_model={json.dumps(str(optical_model))}"
     solver_overrides = (f'illumination.linear_solver="{solver}"', "illumination.krylov_restart=8")
+    if solver == "gmres":
+        # One vacuum layer leaves 18 nonzero scattering cells per band.
+        with np.load(tmp_path / "cloud.npz") as data:
+            fields = dict(data)
+        fields["density"][1] = 0.
+        np.savez(tmp_path / "cloud.npz", **fields)
+        solver_overrides += ("illumination.mueller_active_cells=18", 'illumination.mueller_preconditioner="isotropic"')
     main([
         "forward", "--config", str(path), *(arg for key in overrides for arg in ("--set", key)),
         "--set", model_override, "--set", f'illumination.volume_geometry="{geometry}"',
-        "--set", solver_overrides[0], "--set", solver_overrides[1],
+        *(arg for key in solver_overrides for arg in ("--set", key)),
         "--set", f"run.output={json.dumps(str(output))}",
     ])
     config = load_config(path, (*overrides, model_override, *solver_overrides))
@@ -64,7 +71,10 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         metadata = json.loads(archive["metadata_json"].item())
         assert metadata["config"]["illumination"]["phase_function"] == "mueller"
         assert metadata["config"]["illumination"]["volume_geometry"] == geometry
-        assert metadata["config"]["illumination"]["linear_solver"] == solver
+        assert metadata["config"]["illumination"].get("linear_solver", "gmres") == solver
+        if solver == "gmres":
+            assert metadata["config"]["illumination"]["mueller_preconditioner"] == "isotropic"
+            assert metadata["config"]["illumination"]["mueller_active_cells"] == 18
         assert metadata["config"]["illumination"]["krylov_restart"] == 8
         assert str(optical_model) in metadata["illumination_files"]
 
