@@ -224,3 +224,42 @@ PY
 The FP64 example gives approximately $2.88843\times10^{-17}$ W m⁻² Hz⁻¹ sr⁻¹ for the observable and $7.80881\times10^{-18}$ in the same units for the derivative with respect to the dimensionless scale. The centered finite difference checks this derivative independently. When varying physical table entries in JAX, keep the prepared cosine nodes fixed and preserve the normalization, endpoint and coherency constraints in the parameterization.
 
 This solver uses scalar extinction on a fixed Cartesian grid, steady elastic scattering, and a common angle-only phase matrix per band. The separate dust-polarization model uses supplied alignment and produces its own `dust_iquv` product. The three-dimensional solution stores diffuse IQUV at every cell and ordinate. Increasing the angular rule increases both the radiation state and the number of incident-to-outgoing direction pairs. Model grain temperatures and dust properties externally, then supply their material fields to the transport. [Tutorials by module](README.md) · [Milestone and validation cases](../../benchmarks/milestones.md#m21a-validation-for-tabulated-polarized-scattering)
+
+## 6. Reduce the scattering workspace
+
+Complete step 1 first. All 27 cells of the original scene scatter. Create a separate cloud with a vacuum layer, then solve that same new scene twice. Both table bands have positive scattering opacity, so the nonzero density count supplies the bound in this example. Count even very weak nonzero scattering in a physical model.
+
+```sh
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+
+root = Path("build/mueller_scattering")
+with np.load(root / "cloud.npz") as source:
+    cloud = dict(source)
+cloud["density"][0] = 0.
+np.savez(root / "masked.npz", **cloud)
+print(np.count_nonzero(cloud["density"]))
+PY
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'run.output="../build/mueller_scattering/full.npz"'
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set illumination.mueller_active_cells=18 \
+  --set 'run.output="../build/mueller_scattering/restricted.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "restricted"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+Compare diffuse IQUV to keep the direct stellar signal from masking errors. The peak-relative difference on CPU in FP64 was about $4.6\times10^{-12}$. With a fresh output path and a bound of 17 the CLI refuses to write a product. For dense clouds omit `mueller_active_cells`. At high optical depth try `mueller_preconditioner = "isotropic"` alone, then test `krylov_restart = 4` and verify convergence. Refine the mesh if local escape and absorption are unresolved in every direction. [Equations and limits](../scattering_scalability.md#mueller-solver-controls)

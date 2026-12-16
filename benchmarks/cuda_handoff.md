@@ -13,6 +13,8 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 - `laptop` 适合小显存设备。包含探针、完整回归、严格压力测试、六能级 CO、强场 CN 和 12³ 六方向散射梯度。8³ Mueller 算例在 CPU 和 CUDA 上对照八个斜方向的显式路径、流式路径和扫描法。非零 Stokes V 另用独立稠密求解器核验。随后依次重测 16³、32³、12³ 轴向 Rayleigh 流式梯度。
 - `large` 适合 4090 等大显存设备。追加 24³ 斜视 CO 全图与梯度、强场 CN 资源测量，以及 14³、24³、32³ 三档 32 方向 Mueller 流式求解。14³ 还用相同的 GMRES 参数对照扫描法。资源测量每组执行五次预热后的计时。建议使用空闲的单卡 Linux 主机，多卡时可先设 `CUDA_VISIBLE_DEVICES`。
 
+两档都会将 `mueller-thick.json` 中的高光深正向、切向和伴随解与独立稠密矩阵对照，并用 `mueller-restricted.json` 核验非零 V。查看各项的 `invalidated` 字段，部分诊断刻意限制迭代次数来验证失败处理。8³ 散射核比较 CPU 和 CUDA 上完整与缩减的 GMRES 基。大显存档再测 20³、32 方向的 CUDA 内存和耗时。 相关结果见 `regression/`、`resources/core-*.json` 和 `resources/parity.json`。
+
 [脚本](cuda_followup.sh)从启动时的本地提交创建独立快照，不包含未提交的修改。运行中可继续更新原仓库。回传的压缩包名为 `jaxpolrt-cuda-<档位>-<提交前12位>.tar.gz`。`git-head.txt` 为实际测试提交，`git-head-at-exit.txt` 为结束时原仓库的提交，`python.txt` 记录 JAX 版本和与正向工作流一致的包源码 SHA-256。
 
 CUDA 探针失败时停止设备测试。三个固定版本谱表分别校验 SHA-256，下载或校验失败时跳过依赖该谱表的任务。大网格测量若某种求解器失败，停止扩大该求解器的网格。其余独立任务仍会运行。检查 `status.tsv` 和 [数值配对](cuda_parity.py)的 `resources/parity.json`，缺失配对会标记失败。任一失败会让脚本最终返回非零退出码。脚本打印压缩包路径，不会自动上传。回传前可检查依赖列表、Git 状态、硬件信息和日志。

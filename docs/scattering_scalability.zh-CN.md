@@ -36,6 +36,33 @@ jaxpolrt forward --config examples/mueller_scattering.toml --set 'illumination.l
 
 [经典与加速 Lambda 迭代，Rybicki 与 Hummer 1991](https://ui.adsabs.harvard.edu/abs/1991A%26A...245..171R/abstract) · [CPU 速度与内存对照](../benchmarks/extreme.zh-CN.md#源迭代) · [显式路径求导](../benchmarks/extreme_paths.zh-CN.md)
 
+### Mueller 求解参数
+
+下面的参数仅用于 `phase_function = "mueller"`，写入 `[illumination]`，也可作为同名静态参数传给 `solve_mueller_cartesian`。建议先用默认的 GMRES，再逐项调整，对照同一场景的残差、相机结果和导数。
+
+**光学厚的散射体素。** 光子在离开体素之前需要多次散射时，可试用 `mueller_preconditioner = "isotropic"`。令 $q_a=w_a/(4\pi)$，$u_a=\sigma\Lambda_{aa}$。这里 $\Lambda_{aa}$ 是沿方向 $a$ 的光线对目标体素自身发射率的积分权重。在开放网格中，$u_a=\omega(1-e^{-\tau_a})$，其中 $\omega$ 是反照率，$\tau_a$ 是中心到体素面的光深。收敛最慢的模式常接近局域平均强度的变化。用秩一矩阵 $u q^T$ 近似这部分反馈，得到作用于残差 **I** 分量的逆算子及其转置
+
+$$
+M^{-1}r=r+u\frac{q^T r}{1-q^Tu},\qquad
+M^{-T}r=r+q\frac{u^T r}{1-q^Tu}.
+$$
+
+校正保持 Q、U、V 分量不变。每次计算物理传输时仍使用用户提供的偏振相矩阵和全部方向。GMRES 和 BiCGSTAB 使用右预条件，源迭代采用 $x_{k+1}=x_k+M^{-1}(b-\mathcal A x_k)$。默认 `"diagonal"` 保留原来的同方向 Krylov 预条件和普通源迭代。隐式微分时固定数值预条件。近似分母不超过 $32\epsilon$ 时校正退回恒等映射。强前向散射仍需加密方向，此项优化可能收益很小。
+
+**仅部分体素散射。** 仅 GMRES 支持 `mueller_active_cells = K`。先计算各频段 $\sigma=\rho\kappa_{\rm sca}$，再对非零散射体素计数。上限应覆盖各频段以及预计的模型变化。无法确定时省略此参数。设备用互不相同的零散射体素补足空位。超出上限会判定结果无效，不会按阈值舍去弱散射。上限达到或超过总体素数时使用全网格求解。
+
+将选中体素和其余体素分别记为 $S,P$。零散射体素不贡献漫射场的散射源项，因此方程可精确分块
+
+$$
+\mathcal A=\begin{pmatrix} B&0\\ C&I\end{pmatrix},\quad
+Bx_S=b_S,\quad x_P=b_P-Cx_S,\quad
+\lambda_P=g_P,\quad B^T\lambda_S=g_S-C^Tg_P.
+$$
+
+所有体素仍参与吸收、发射和透射。对重启长度 $m$、方向数 $A$、总体素数 $N$，FP64 Arnoldi 基向量由 $32mAN$ 降至 $32mAK$ 字节。恢复的辐射场和部分工作数组仍覆盖全网格，额外传输和索引可能增加耗时。缩减只发生在线性求解回调内部。隐式微分用**完整算子**形成 $\delta b-\delta\mathcal A\,x$，因此保留在真空体素中新增微量散射的响应。恢复后的正向、切向和伴随解各自接受原方程残差检查。[真空回归](../tests/test_scattering_integrity.py)
+
+[近似 Λ 算子，Olson、Auer 与 Buchler 1986](https://ui.adsabs.harvard.edu/abs/1986JQSRT..35..431O/abstract) · [Sherman 与 Morrison 1950](https://doi.org/10.1214/aoms/1177729893) · [JAX 隐式求解](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [稠密对照和实测](../benchmarks/extreme_mueller.zh-CN.md)
+
 ## 方程收敛之外的精度
 
 残差达到验收要求表明所构建线性问题的求解精度。微弱物理导数的精度还取决于构建 $\delta b-\delta A\,x$ 时的数值抵消和算子的条件数。
@@ -60,7 +87,9 @@ $$
 
 检查将各方向的比例按角度求积投影到世界坐标的相干矩基底，并计入角度归一化缺陷。投影后局域损失矩阵的最小本征值须至少为当前浮点类型的 $\sqrt{\epsilon}$，为局域相减误差保留约一半有效位。该判据不参与微分。检查失败时残差为无穷大，相干矩、相机结果和相应导数均无效。可通过细化空间体素减少局域散射俘获。局域判据与方程残差、全局空间和角度精度检查共同使用。
 
-在单个纯散射体素和各向同性照明下，任意光深的解析稳态强度均等于外场强度。回归检查了逃逸或吸收可分辨时的正向、JVP 和 VJP，并确认在中心至边界光深为 36、无法分辨逃逸项时，两种笛卡尔求解器均显式报告失败。[解析平衡回归](../tests/test_thick_scattering.py)
+表格 Mueller 求解器在任一体素**所有**采样方向均满足 $1-u_a<\sqrt{\epsilon}$ 时拒绝求解。单独检查同方向散射对角元会漏掉被俘获的角平均强度。该判据只能识别这类局域风险，无法保证任意相矩阵的整体条件数良好。
+
+在单个纯散射体素和各向同性照明下，任意光深的解析稳态强度均等于外场强度。回归检查了逃逸或吸收可分辨时的正向、JVP 和 VJP，并确认在中心至边界光深为 36、无法分辨逃逸项时，三种笛卡尔求解器均显式报告失败。[解析平衡回归](../tests/test_thick_scattering.py)
 
 ## 填充式笛卡尔路径存储
 

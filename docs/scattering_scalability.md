@@ -36,6 +36,33 @@ The sweep limit is `maxiter * krylov_restart` (default $32\times24=768$). A near
 
 [Classical and accelerated Lambda iteration, Rybicki & Hummer 1991](https://ui.adsabs.harvard.edu/abs/1991A%26A...245..171R/abstract) · [Measured CPU tradeoffs](../benchmarks/extreme.md#source-iteration) · [Explicit path differentiation](../benchmarks/extreme_paths.md)
 
+### Mueller solver controls
+
+Both options below are static settings under `[illumination]` for `phase_function = "mueller"`. They have the same names in `solve_mueller_cartesian`. Start with the default GMRES. Change one setting at a time and compare the residual, camera and derivatives on the same scene.
+
+**Thick scattering cells.** Set `mueller_preconditioner = "isotropic"` when local radiation undergoes many scatterings before leaving a cell. For direction $a$ let $q_a=w_a/(4\pi)$ and $u_a=\sigma\Lambda_{aa}$, where $\Lambda_{aa}$ integrates the target cell's own emissivity along its ray. On an open cell this gives $u_a=\omega(1-e^{-\tau_a})$, with albedo $\omega$ and centre-to-face depth $\tau_a$. The slow mode often resembles a change of the local mean intensity. Approximating its feedback by $u q^T$ gives a rank-one inverse on the **I** components of the residual,
+
+$$
+M^{-1}r=r+u\frac{q^T r}{1-q^Tu},\qquad
+M^{-T}r=r+q\frac{u^T r}{1-q^Tu}.
+$$
+
+Q, U and V pass through this correction unchanged. Every application of the physical operator still uses the supplied polarized phase matrix and all directions. GMRES and BiCGSTAB use right preconditioning. Source iteration uses the corrected update $x_{k+1}=x_k+M^{-1}(b-\mathcal A x_k)$. The default `"diagonal"` keeps the original same-direction Krylov preconditioner and plain source iteration. The numerical inverse is held fixed during implicit differentiation. If the approximate denominator is at most $32\epsilon$, the correction reverts to the identity. Strongly forward-peaked scattering may require finer angular sampling and may see little benefit.
+
+**Sparse scattering support.** For GMRES only, `mueller_active_cells = K` must cover every cell with nonzero scattering in each band. Count cells **after** forming $\sigma=\rho\kappa_{\rm sca}$. Use the maximum count over all bands and planned model variations. Omit this key if the support is unknown. The device fills spare slots with distinct zero-scattering cells. Exceeding the bound rejects the result. There is no small-opacity cutoff. A bound at or above the grid size uses the ordinary full solve.
+
+Order the selected and remaining cells as $S,P$. Since zero-scattering cells contribute no diffuse scattering source, the system has the exact form
+
+$$
+\mathcal A=\begin{pmatrix} B&0\\ C&I\end{pmatrix},\quad
+Bx_S=b_S,\quad x_P=b_P-Cx_S,\quad
+\lambda_P=g_P,\quad B^T\lambda_S=g_S-C^Tg_P.
+$$
+
+All cells still absorb, emit and transmit. The FP64 Arnoldi basis shrinks from $32mAN$ to $32mAK$ bytes for restart length $m$, $A$ angles and $N$ cells. The reconstructed field and some work arrays still occupy the full grid. Extra transport and indexing can cost time. The reduction is inside the linear solve callbacks. Implicit differentiation forms $\delta b-\delta\mathcal A\,x$ with the **full** operator, including an additive scattering perturbation in a vacuum cell. Reconstructed forward, tangent and transpose solutions must each pass the original equation residual. [Vacuum regression](../tests/test_scattering_integrity.py)
+
+[Approximate Lambda operators, Olson, Auer & Buchler 1986](https://ui.adsabs.harvard.edu/abs/1986JQSRT..35..431O/abstract) · [Sherman & Morrison 1950](https://doi.org/10.1214/aoms/1177729893) · [JAX implicit solves](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [Dense comparisons and timings](../benchmarks/extreme_mueller.md)
+
 ## Accuracy beyond equation convergence
 
 An accepted equation residual measures the accuracy of the assembled linear problem. The accuracy of a small physical derivative also depends on cancellation when assembling $\delta b-\delta A\,x$ and on the conditioning of the operator.
@@ -60,7 +87,9 @@ The Cartesian Rayleigh and aligned-dipole solvers assemble the moment operator b
 
 The check projects the fractions into the world coherency basis with the angular quadrature and includes its departure from exact normalization. It requires the least eigenvalue of the projected local loss matrix to be at least $\sqrt{\epsilon}$ for the working floating-point dtype, reserving about half the significand against local subtraction error. The check is nondifferentiated. A failure reports an infinite residual and invalidates moments, camera values and their derivatives. Refine the spatial cells to reduce the locally trapped fraction. This local margin supplements the equation residual and the separate checks of global spatial and angular accuracy.
 
-For an isotropic bath and a single purely scattering voxel, the analytic steady intensity equals the bath intensity at every optical depth. The regression checks that the forward field, JVP and VJP agree with that solution when escape or absorption is resolved, and that both Cartesian solvers explicitly reject unresolved escape at a centre-to-face optical depth of 36. [Analytic equilibrium regression](../tests/test_thick_scattering.py)
+The tabulated Mueller solver rejects any cell with $1-u_a<\sqrt{\epsilon}$ in **every** sampled direction. Checking the same-direction diagonal alone misses a trapped angular mean. This guard catches that local risk. It gives no general bound on the condition number of an arbitrary Mueller system.
+
+For an isotropic bath and a single purely scattering voxel, the analytic steady intensity equals the bath intensity at every optical depth. The regression checks that the forward field, JVP and VJP agree with that solution when escape or absorption is resolved, and that all three Cartesian solvers explicitly reject unresolved escape at a centre-to-face optical depth of 36. [Analytic equilibrium regression](../tests/test_thick_scattering.py)
 
 ## Padded Cartesian path storage
 

@@ -117,7 +117,7 @@ $$
 
 目标出射功率行为 $(1,0,0,0)$。第一分量衡量无偏振光的积分功率，其余分量衡量离散规则造成的虚假偏振依赖。求解器直接使用输入的相矩阵和权重归一化。无量纲 `angular_conservation_error` 只衡量漫射场的角度求积。归档中会逐频率存为 `illumination_angular_conservation_error`。加密离散方向的数量或调整其布局时，请同时检查这一误差与观测量。集中的前向散射可能需要比默认六个笛卡尔方向多得多的采样。光学厚、高反照率云体中的微小单次散射功率误差可能在多次散射中累积。当吸收比例 $\alpha/(\alpha+\sigma)$ 与求积误差相当时，角度加密尤其重要。
 
-给定材料时，离散传输方程为 $A S=b$，其中 $A=I-\Lambda\mathcal{S}$。形式传输算子 $\Lambda$ 包含路径段的衰减和几何因子，$\mathcal{S}$ 为局部角度散射算子。源向量 $b$ 包含边界、热发射及直达星光散射贡献。GMRES 使用由同一离散方向、同一体素内的耦合构建的对角预条件器，求解漫射场的线性方程。`relative_residual` 衡量原始正向方程的误差，独立于预条件器和角度守恒。小残差表示离散传输方程达到了请求的求解精度。物理云体模型的准确性也取决于空间分辨率、光学与光谱插值和角度求积。
+给定材料时，离散传输方程为 $A S=b$，其中 $A=I-\Lambda\mathcal{S}$。形式传输算子 $\Lambda$ 包含路径段的衰减和几何因子，$\mathcal{S}$ 为局部角度散射算子。源向量 $b$ 包含边界、热发射及直达星光散射贡献。GMRES 默认使用由同一离散方向、同一体素内的耦合构建的对角预条件器，求解漫射场的线性方程。`relative_residual` 衡量原始正向方程的误差，独立于预条件器和角度守恒。小残差表示离散传输方程达到了请求的求解精度。物理云体模型的准确性也取决于空间分辨率、光学与光谱插值和角度求积。
 
 若 Stokes 场违反 $I\geq\sqrt{Q^2+U^2+V^2}$，且偏差超过由已求强度和线性求解精度设定的容差，求解器会拒绝该场。若同一角度、同一体素的强度反馈达到或超过 1，求解器也会拒绝结果，即使整个场景没有光源。归一化正确但角度采样严重不足的前向峰可能触发后一条件。物理检查保留方程残差，并将相应 Stokes 场标记为无效。物理可接受的正解仍需验证角度收敛性。[无效传输回归测试](../tests/test_mueller_workflow.py)
 
@@ -168,6 +168,8 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 | `direct_flux`、`direct_directions` | 一一对应的无偏振点源通量 `(n_source, nx, ny, nz)` 和单位方向 `(n_source, nx, ny, nz, 3)`。使用 `point_source_flux` 在该频率计算出的衰减后通量。 |
 | `tol`、`maxiter` | 相对残差容差（FP64 默认 $10^{-10}$、FP32 默认 $10^{-6}$）与 GMRES 最大重启次数（默认 32）。JAX 跟踪时将两者视为静态参数。 |
 | `linear_solver`、`krylov_restart` | 默认 `"gmres"` 每轮最多保存 24 个基向量。缩短重启长度或选择 `"bicgstab"`、[`"source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以节省内存。源迭代用重启长度乘以最大轮数确定扫描次数上限。 |
+| `mueller_preconditioner` | 默认 `"diagonal"`。光学厚的散射体素可试 `"isotropic"`。 |
+| `mueller_active_cells` | 各频段非零散射体素数的上限，仅 GMRES 可用。默认不限。 [Mueller 求解参数](scattering_scalability.zh-CN.md#mueller-求解参数) |
 
 结果包含标准天空基底上形状为 `(n_angle, nx, ny, nz, 4)` 的 `intensity`，以及 `relative_residual`、`angular_conservation_error` 和 `converged`。漫射角向场不含未经散射的点源光束本身。渲染平行射线相机时，调用 `render_mueller_cartesian` 并传入材料场、角向解、离散方向和权重、相机方向和路径，以及单频段相矩阵表。`sky_x` 指定相机的正 Q 参考轴。直达光源字段应与漫射场求解所用字段一致。相机的可选 `incident_stokes` 在各相机光线及其天空基底上计算。`return_contrast=True` 返回 `(absolute, contrast)`。
 

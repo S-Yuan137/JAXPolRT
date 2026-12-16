@@ -340,6 +340,8 @@ jaxpolrt forward --config forward.toml \
 
 `illumination.linear_solver` 为笛卡尔 Rayleigh、Mueller 和取向偶极散射选择迭代算法。默认 `"gmres"` 每次重启前最多保存 `illumination.krylov_restart` 个基向量，默认 24。减至 8 可以节省工作区，也可能需要更多次重启。在 `[illumination]` 中设定 `linear_solver = "bicgstab"` 可用工作向量数固定的短递推算法。此时 `krylov_restart` 用来设定算子调用预算。设 [`linear_solver = "source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以省去 Krylov 基向量，最多扫描 `maxiter * krylov_restart` 次。建议用自己的云体比较各算法的收敛和耗时，尤其是高光深或高反照率情形。三种算法都分别检查原始正向方程、切线方程和伴随方程的残差。 [散射内存分析](scattering_scalability.zh-CN.md)
 
+对表格 Mueller 模型，可用 `mueller_preconditioner = "isotropic"` 加速高光深迭代。若部分网格的散射系数严格为零，GMRES 还可用 `mueller_active_cells` 限制迭代基的大小。 [Mueller 求解参数](scattering_scalability.zh-CN.md#mueller-求解参数)
+
 已有配置可直接试用短递推算法，运行 `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`。
 
 <a id="tabulated-polarized-scattering"></a>

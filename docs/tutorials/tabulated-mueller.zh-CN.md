@@ -238,3 +238,42 @@ PY
 FP64 示例中的观测量约为 $2.88843\times10^{-17}$ W m⁻² Hz⁻¹ sr⁻¹，对无量纲缩放因子的导数约为 $7.80881\times10^{-18}$，单位相同。中心差分独立验证该导数。在 JAX 中变化物理表格元素时，请固定预处理的余弦节点，并在参数化中保持归一化、端点和相干性约束。
 
 该求解器使用固定笛卡尔网格、标量消光和稳态弹性散射。每个频段使用一张全空间共用的、仅依赖散射角的相矩阵。独立的尘埃偏振模型使用外部提供的取向并产生自身的 `dust_iquv`。三维求解会存储每个体素和每个离散方向的漫射 IQUV。增加角度采样会扩大辐射状态和入射–出射方向对的数量。请在外部建立颗粒温度与尘埃性质的模型，再把得到的材料场提供给传输求解器。[按模块查找教程](README.zh-CN.md) · [里程碑与验证算例](../../benchmarks/milestones.zh-CN.md#m21a-validation-for-tabulated-polarized-scattering)
+
+## 6. 减少散射迭代的工作内存
+
+先运行第 1 步。原场景的 27 个体素都散射。为演示稀疏场景，另存一份带真空层的云，两次求解都读取同一份新文件。示例表的两个频段都有正的散射不透明度，所以非零密度计数就是本例所需的容量。实际模型中只要散射系数非零，即使非常微弱，也要计入。
+
+```sh
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+
+root = Path("build/mueller_scattering")
+with np.load(root / "cloud.npz") as source:
+    cloud = dict(source)
+cloud["density"][0] = 0.
+np.savez(root / "masked.npz", **cloud)
+print(np.count_nonzero(cloud["density"]))
+PY
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'run.output="../build/mueller_scattering/full.npz"'
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set illumination.mueller_active_cells=18 \
+  --set 'run.output="../build/mueller_scattering/restricted.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "restricted"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+这里比较漫射 IQUV，避免直达星光掩盖误差。FP64 CPU 上差值相对峰值约为 $4.6\times10^{-12}$。把上限设成 17 并选一个新的输出路径，CLI 会拒绝写入结果。若所有体素都散射，省略 `mueller_active_cells`。高光深时可单独使用 `mueller_preconditioner = "isotropic"`，再试 `krylov_restart = 4` 并核对收敛。若所有方向都无法分辨局域逃逸和吸收，应细化空间网格。[公式与限制](../scattering_scalability.zh-CN.md#mueller-求解参数)

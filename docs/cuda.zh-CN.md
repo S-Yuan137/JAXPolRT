@@ -40,6 +40,8 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 - `laptop` 运行完整回归、含非零 V 的 Mueller 独立对照、六能级 CO、强场 CN 和 12³ 散射梯度配对。8³ Mueller 算例使用八个斜方向，对照显式路径、流式路径与扫描法在 CPU 和 CUDA 上的 Stokes 图像和导数。
 - `large` 还在 14³、32 个方向上比较扫描法与流式 GMRES，测量 14³、24³、32³ 网格的三种流式求解器，比较 24³ CO 的完整光谱图像和梯度，并测量 CN 资源消耗。
 
+两档都会将 `mueller-thick.json` 中的高光深正向、切向和伴随解与独立稠密矩阵对照，并用 `mueller-restricted.json` 核验非零 V。查看各项的 `invalidated` 字段，部分诊断刻意限制迭代次数来验证失败处理。8³ 散射核比较 CPU 和 CUDA 上完整与缩减的 GMRES 基。大显存档再测 20³、32 方向的 CUDA 内存和耗时。
+
 压缩包名带有测试档位和提交 SHA 前 12 位，分享前可自行检查，脚本不会自动上传。查看 `status.tsv` 获取命令退出码，查看 `resources/parity.json` 获取数值对照结果。CUDA 探针失败会停止设备测试。其他任务失败后，独立任务继续执行。测试不完整或失败时，脚本最终返回非零退出码。[详细复测说明](../benchmarks/cuda_handoff.md)
 
 若探针申请锁页主机暂存区失败，应分别检查传输所需的主机内存和设备显存。查看资源报告里的 `allocator_peak_first_observed_at` 和 `allocator_peak_grew_during_execution`。若编译阶段已经达到累计峰值，执行阶段独立峰值仍未知。每秒一次的整卡采样包含其他进程，也可能漏掉短时峰值。单独使用 [solver_resources.py](../benchmarks/solver_resources.py) 时可加 `--arrays /tmp/run.npz`，在计时后保存相应的完整数组，用于核对弱偏振谱分量。
