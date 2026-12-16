@@ -49,3 +49,55 @@ for mode in full restricted; do
     --report "/tmp/core-$mode.json"
 done
 ```
+
+## 稠密角度场与空间加速
+
+[本轮实测与源码哈希](results/extreme_dense_report.json) · [推导与参考文献](../docs/scattering_scalability.zh-CN.md#稠密角度场和高光深) · [命令行示例](../docs/tutorials/tabulated-mueller.zh-CN.md#7-保留完整角度场并缩小-gmres-迭代基)
+
+每行数据来自独立的 CPU 进程。20³ 同步热运行 3 次，其余 5 次，取中位数。其他核心同时在跑测试。MB 按十进制计。GMRES 最多运行 32 个重启周期，相对残差上限为 $10^{-10}$。含梯度的运行计算 10×10 斜视相机图像，再对吸收、散射和热辐射强度三个全局对数缩放参数求 Stokes 加权均值的梯度。计时包括编译后程序内部的求解器准备工作。XLA 估计临时缓冲区大小，进程峰值 RSS 实测包含编译和 JAX 运行库。
+
+| 算例 | 编译 (s) | 热运行中位数 (s) | XLA 临时内存 (MB) | 峰值 RSS (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| 20³ 正向，完整基，重启长度 24 | 5.51 | 2.823 | 287.4 | 806 |
+| 20³ 正向，秩 9，重启长度 24 | 7.14 | 4.584 | 105.8 | 636 |
+| 20³ 含梯度，完整基，重启长度 24 | 11.08 | 9.768 | 297.7 | 953 |
+| 20³ 含梯度，秩 9，重启长度 24 | 12.80 | 13.136 | 116.1 | 830 |
+| 20³ 含梯度，完整基，重启长度 4 | 13.21 | 9.854 | 133.8 | 755 |
+| 16³ 高光深正向，局域预条件，重启长度 8 | 7.22 | 0.513 | 13.11 | 523 |
+| 16³ 高光深正向，扩散预条件，重启长度 8 | 7.09 | 0.105 | 12.98 | 522 |
+| 16³ 高光深含梯度，局域预条件，重启长度 8 | 12.40 | 0.939 | 15.25 | 654 |
+| 16³ 高光深含梯度，扩散预条件，重启长度 8 | 11.86 | 0.272 | 14.92 | 658 |
+
+**稠密云体。** 全部 8,000 个体素参与散射，32 个方向，相机峰值光深 2.79。重启长度 24 时，将每个体素的 128 个方向和 Stokes 分量投影到 9 个模式，FP64 Arnoldi 基从 196.61 MB 降到 13.82 MB。仍需保存完整场、残差和其他工作数组。含梯度的热运行慢了 34%，本例单独缩短重启长度的进程 RSS 最低。8³、8 个方向时，秩 9 反而将 RSS 从 611 MB 提高到 657 MB。20³ 的两种节省内存方案与参考梯度的最大差异均低于梯度峰值的 $2.3\times10^{-11}$。本计时场景完整解的 V 为零。
+
+**高光深。** 另一个合成云体沿 $y$ 方向的单格光深为 4–8，反照率为 0.99986–0.99994，采用六个带正负号的轴向方向。直角散射时两个 Jones 振幅的模和相位均有差别，入射场有偏振，相机测得非零 V。16³ 时相机峰值光深为 129.2。空间预条件器使正向和含梯度的热运行分别加速 4.88 和 3.45 倍。逐个分量比较，最大图像差值均小于各自峰值的 $5.63\times10^{-10}$，最大梯度差值不超过梯度峰值的 $3.72\times10^{-9}$。12³ 时局域和扩散预条件的含梯度耗时分别为 0.224 和 0.102 秒。扩散预条件再加秩 9 或 16 后分别耗时 0.141 和 0.161 秒。秩 9 时弱 V 的差值为 V 峰值的 $5.64\times10^{-9}$，相当于 I 峰值的 $7.72\times10^{-12}$，满足原有的逐分量联合容差 $5\times10^{-9}\max|S|+5\times10^{-12}\max|I|$，其中 $S$ 为各 Stokes 分量。
+
+**独立验证。** 另用 8 个体素和两颗恒星做[独立稠密对照](mueller_cartesian.py)，秩 9 时相机 V 峰值 0.00557。完整辐射场、相机、相机 JVP 的逐分量相对误差分别不超过 $2.55\times10^{-9}$、$9.91\times10^{-11}$ 和 $2.41\times10^{-10}$。五个投影 VJP 误差均小于 $1.73\times10^{-10}$。角度求积守恒偏差为 0.00346。4³ [高光深独立参考](mueller_thick.py)中，扩散预条件搭配重启长度 4 或角度秩 4，独立计算的正向、切向和伴随残差均低于 $3.47\times10^{-12}$。预算不足时仍拒绝输出，包括只做 1 个周期的对角预条件 GMRES、48 个周期的普通源迭代，以及 48 个周期的局域加速源迭代的切向解。这些对照检验固定分辨率的离散方程，空间和角度收敛需要另行验证。
+
+### 复现稠密云和高光深运行
+
+在安装了基准依赖的仓库中运行。小型稠密例用 `--size 8 --polar 2 --azimuth 4 --repeats 5`。小型高光深例将尺寸改为 12。给扩散预条件命令增加 `--mueller-angular-rank 9` 或 `16` 可复现组合设置。
+
+```sh
+export OPENBLAS_NUM_THREADS=1 JAX_ENABLE_COMPILATION_CACHE=0
+python -m benchmarks.mueller_cartesian --oblique-sweep --angular-rank 9 --report /tmp/angular.json
+python benchmarks/mueller_thick.py --strict --report /tmp/thick.json
+
+measure() {
+  label=$1
+  shift
+  python benchmarks/solver_resources.py --fixture mueller-cartesian \
+    --report "/tmp/$label.json" "$@"
+}
+for op in forward gradient; do
+  measure dense-$op --geometry sweep --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3
+  measure rank-$op --geometry sweep --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3 \
+    --mueller-angular-rank 9
+  for pre in isotropic diffusion; do
+    measure thick-$op-$pre --geometry streamed --cartesian-axes --thick-cloud --size 16 \
+      --operation "$op" --repeats 5 --krylov-restart 8 --mueller-preconditioner "$pre"
+  done
+done
+measure short-gradient --geometry sweep --size 20 --polar 4 --azimuth 8 --operation gradient \
+  --repeats 3 --krylov-restart 4
+```

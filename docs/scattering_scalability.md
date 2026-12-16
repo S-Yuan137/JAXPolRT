@@ -38,7 +38,7 @@ The sweep limit is `maxiter * krylov_restart` (default $32\times24=768$). A near
 
 ### Mueller solver controls
 
-Both options below are static settings under `[illumination]` for `phase_function = "mueller"`. They have the same names in `solve_mueller_cartesian`. Start with the default GMRES. Change one setting at a time and compare the residual, camera and derivatives on the same scene.
+The following controls are static settings under `[illumination]` for `phase_function = "mueller"`. They have the same names in `solve_mueller_cartesian`. Start with the default GMRES. Change one setting at a time and compare the residual, camera and derivatives on the same scene.
 
 **Thick scattering cells.** Set `mueller_preconditioner = "isotropic"` when local radiation undergoes many scatterings before leaving a cell. For direction $a$ let $q_a=w_a/(4\pi)$ and $u_a=\sigma\Lambda_{aa}$, where $\Lambda_{aa}$ integrates the target cell's own emissivity along its ray. On an open cell this gives $u_a=\omega(1-e^{-\tau_a})$, with albedo $\omega$ and centre-to-face depth $\tau_a$. The slow mode often resembles a change of the local mean intensity. Approximating its feedback by $u q^T$ gives a rank-one inverse on the **I** components of the residual,
 
@@ -62,6 +62,31 @@ $$
 All cells still absorb, emit and transmit. The FP64 Arnoldi basis shrinks from $32mAN$ to $32mAK$ bytes for restart length $m$, $A$ angles and $N$ cells. The reconstructed field and some work arrays still occupy the full grid. Extra transport and indexing can cost time. The reduction is inside the linear solve callbacks. Implicit differentiation forms $\delta b-\delta\mathcal A\,x$ with the **full** operator, including an additive scattering perturbation in a vacuum cell. Reconstructed forward, tangent and transpose solutions must each pass the original equation residual. [Vacuum regression](../tests/test_scattering_integrity.py)
 
 [Approximate Lambda operators, Olson, Auer & Buchler 1986](https://ui.adsabs.harvard.edu/abs/1986JQSRT..35..431O/abstract) · [Sherman & Morrison 1950](https://doi.org/10.1214/aoms/1177729893) · [JAX implicit solves](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [Dense comparisons and timings](../benchmarks/extreme_mueller.md)
+
+### Dense angular fields and high optical depth
+
+**When the basis dominates memory.** First try a shorter `krylov_restart`, for example 4. If this costs too many restarts, try `mueller_angular_rank = 9` with a longer restart. GMRES accepts an integer $k$ from 1 to $4A$. Omitting it or setting $k=4A$ keeps the full angular basis. With $K$ selected cells ($N$ by default), FP64 storage for the Arnoldi vectors falls from $32mAK$ to $8mkK$ bytes, subject to the solver dimension. The **returned IQUV field and full residual** still require all $4AN$ entries each. No directions are dropped from the quadrature.
+
+The weighted Mueller operator in the sky basis is a $4A\times4A$ matrix per band. Let $R$ restrict to the selected cells and the first $k$ right singular vectors, $E=R^T$ and $P=ER$. One restart approximately solves the projected system for the residual $r=b-\mathcal A x$ and reconstructs a correction,
+
+$$
+B=R\mathcal A E,\quad B y\simeq Rr,\quad
+\Delta x=E y+(I-P)(r-\mathcal A E y).
+$$
+
+For the transpose take $p=(I-P)r$, solve $B^T y\simeq R(r-\mathcal A^T p)$ and use $p+Ey$. The reduced transport contracts the phase with the basis once per band. Each restart checks the **full** residual. The angular complement can scatter, so more cycles can be needed even if the reduced system converges. Increase $k$ or remove the rank if convergence fails. SVD setup scales as $O((4A)^3)$ and compression can slow small or strongly anisotropic problems. Near tied singular values the chosen subspace can vary between devices. The subspace is fixed for the numerical solve. Implicit derivatives use the full phase and its perturbation, including a perturbation that creates a new polarization mode.
+
+**When trapped radiation spreads across cells.** Compare `mueller_preconditioner = "diffusion"` with `"isotropic"` at the same restart and tolerance. This option supports GMRES and BiCGSTAB. It approximates the coupling of the scattered mean intensity $y=\omega J$ with a symmetric six-face average $H$ and zero exterior correction. Using the local $u,q$ above gives
+
+$$
+d=1-q^T u,\quad g=1-\frac{1-\omega}{d},\quad
+(I-\operatorname{diag}(g)H)y=\frac{\omega}{d}q^T r_I,\quad
+(M^{-1}r)_I=r_I+(u/\omega)y.
+$$
+
+Only the numerical correction clips $g$ to $[0,1]$ and disables the coupling at zero albedo or $d\le32\epsilon$. Nine fixed Chebyshev steps give error polynomial $T_9(t/s)/T_9(1/s)$ for $t$ in the spectrum of $\operatorname{diag}(g)H$, with $s=\mathrm{sech}(2/9)$. The odd degree recovers the local correction at zero coupling. The transpose reverses the angular factors and uses $H\operatorname{diag}(g)$. The physical operator retains the supplied paths, anisotropy, boundary and all Stokes components. This heuristic can be less effective on stretched grids or highly directional fields. Check mesh and angular convergence separately.
+
+The correction and projection above are implementation choices inspired by [diffusion acceleration, Larsen 1984](https://doi.org/10.1080/00411458408211656), [Chebyshev iteration, Barrett et al. section 2.3.9](https://www.netlib.org/templates/templates.pdf), [low-rank approximation, Eckart & Young 1936](https://doi.org/10.1007/BF02288367) and [GMRES, Saad & Schultz 1986](https://doi.org/10.1137/0907058). [Worked example](tutorials/tabulated-mueller.md) · [Measurements](../benchmarks/extreme_mueller.md)
 
 ## Accuracy beyond equation convergence
 

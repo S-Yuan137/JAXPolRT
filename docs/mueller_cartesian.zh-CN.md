@@ -168,8 +168,9 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 | `direct_flux`、`direct_directions` | 一一对应的无偏振点源通量 `(n_source, nx, ny, nz)` 和单位方向 `(n_source, nx, ny, nz, 3)`。使用 `point_source_flux` 在该频率计算出的衰减后通量。 |
 | `tol`、`maxiter` | 相对残差容差（FP64 默认 $10^{-10}$、FP32 默认 $10^{-6}$）与 GMRES 最大重启次数（默认 32）。JAX 跟踪时将两者视为静态参数。 |
 | `linear_solver`、`krylov_restart` | 默认 `"gmres"` 每轮最多保存 24 个基向量。缩短重启长度或选择 `"bicgstab"`、[`"source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以节省内存。源迭代用重启长度乘以最大轮数确定扫描次数上限。 |
-| `mueller_preconditioner` | 默认 `"diagonal"`。光学厚的散射体素可试 `"isotropic"`。 |
+| `mueller_preconditioner` | 默认 `"diagonal"`。局域俘获试 `"isotropic"`，跨体素耦合试 `"diffusion"`（GMRES 或 BiCGSTAB）。 |
 | `mueller_active_cells` | 各频段非零散射体素数的上限，仅 GMRES 可用。默认不限。 [Mueller 求解参数](scattering_scalability.zh-CN.md#mueller-求解参数) |
+| `mueller_angular_rank` | 可选，每个体素的 GMRES 角度基秩，1 到方向数的 4 倍。保留完整辐射场和残差。 |
 
 结果包含标准天空基底上形状为 `(n_angle, nx, ny, nz, 4)` 的 `intensity`，以及 `relative_residual`、`angular_conservation_error` 和 `converged`。漫射角向场不含未经散射的点源光束本身。渲染平行射线相机时，调用 `render_mueller_cartesian` 并传入材料场、角向解、离散方向和权重、相机方向和路径，以及单频段相矩阵表。`sky_x` 指定相机的正 Q 参考轴。直达光源字段应与漫射场求解所用字段一致。相机的可选 `incident_stokes` 在各相机光线及其天空基底上计算。`return_contrast=True` 返回 `(absolute, contrast)`。
 

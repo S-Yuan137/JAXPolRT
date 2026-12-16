@@ -263,3 +263,31 @@ PY
 ```
 
 Compare diffuse IQUV to keep the direct stellar signal from masking errors. The peak-relative difference on CPU in FP64 was about $4.6\times10^{-12}$. With a fresh output path and a bound of 17 the CLI refuses to write a product. For dense clouds omit `mueller_active_cells`. At high optical depth try `mueller_preconditioner = "isotropic"` alone, then test `krylov_restart = 4` and verify convergence. Refine the mesh if local escape and absorption are unresolved in every direction. [Equations and limits](../scattering_scalability.md#mueller-solver-controls)
+
+## 7. Keep the full angular field with a smaller GMRES basis
+
+Use the original dense scene from step 1. The command below combines two optional settings so you can check the output against the original file. To tune a larger model, change one at a time. You can also put these keys in `[illumination]` without the `illumination.` prefix.
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'illumination.mueller_preconditioner="diffusion"' \
+  --set illumination.mueller_angular_rank=9 \
+  --set 'run.output="../build/mueller_scattering/dense-modes.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("products", "dense-modes"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+Both bands converged on CPU in FP64. The diffuse image changed by $1.66\times10^{-11}$ of the reference peak. This small example checks the configuration and the observable. For performance, compare the [larger synthetic clouds](../../benchmarks/extreme_mueller.md).
+
+* If memory is tight, try `krylov_restart = 4` first. If a short restart stalls, restore the original restart and try `mueller_angular_rank = 9`. With six directions this stores 9 of 24 coefficients per cell in each GMRES vector. The solution still returns all six IQUV directions.
+* For a high-albedo, optically thick cloud, compare `"diffusion"` with `"isotropic"` using the same iteration budget. The diffusion correction couples adjacent cells. It can add overhead in transparent regions.
+* Keep the tolerance fixed. If the full residual fails, raise the rank or omit it and recheck the reference. Check each weak polarization component and the gradients you intend to use. [Solver equations and limitations](../scattering_scalability.md#dense-angular-fields-and-high-optical-depth)

@@ -156,8 +156,9 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 | `direct_flux`, `direct_directions` | Paired unpolarized point-source fluxes `(n_source, nx, ny, nz)` and unit directions `(n_source, nx, ny, nz, 3)`. Use attenuated fluxes from `point_source_flux` at this frequency. |
 | `tol`, `maxiter` | Relative residual tolerance (default $10^{-10}$ in FP64 and $10^{-6}$ in FP32) and maximum GMRES restart cycles (default 32). Treat these as static options when tracing. |
 | `linear_solver`, `krylov_restart` | Default `"gmres"` keeps up to 24 basis vectors per cycle. Set a shorter restart or select `"bicgstab"` or [`"source_iteration"`](scattering_scalability.md#source-iteration) to save memory. For source iteration the restart length multiplies the sweep budget. |
-| `mueller_preconditioner` | Default `"diagonal"`. Try `"isotropic"` in thick scattering cells. |
+| `mueller_preconditioner` | Default `"diagonal"`. Try `"isotropic"` for local trapping or `"diffusion"` for spatial coupling (GMRES or BiCGSTAB). |
 | `mueller_active_cells` | Optional upper bound on nonzero scattering cells per band, GMRES only. [Mueller solver controls](scattering_scalability.md#mueller-solver-controls) |
+| `mueller_angular_rank` | Optional GMRES basis rank per cell, 1 to four times the direction count. The full field and residual are retained. |
 
 The result provides `intensity` on `(n_angle, nx, ny, nz, 4)` in the canonical sky bases, `relative_residual`, `angular_conservation_error` and `converged`. The diffuse angular field excludes the unscattered point-source beams themselves. To render a parallel view call `render_mueller_cartesian` with the material, angular solution, input directions and weights, camera direction and paths, and one-band phase table. `sky_x` selects the camera's positive-Q reference. Supply the same direct source fields that entered the diffuse solve. The camera's optional `incident_stokes` is evaluated on its own rays in its sky basis. `return_contrast=True` returns `(absolute, contrast)`.
 

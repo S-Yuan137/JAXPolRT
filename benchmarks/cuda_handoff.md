@@ -13,7 +13,13 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 - `laptop` 适合小显存设备。包含探针、完整回归、严格压力测试、六能级 CO、强场 CN 和 12³ 六方向散射梯度。8³ Mueller 算例在 CPU 和 CUDA 上对照八个斜方向的显式路径、流式路径和扫描法。非零 Stokes V 另用独立稠密求解器核验。随后依次重测 16³、32³、12³ 轴向 Rayleigh 流式梯度。
 - `large` 适合 4090 等大显存设备。追加 24³ 斜视 CO 全图与梯度、强场 CN 资源测量，以及 14³、24³、32³ 三档 32 方向 Mueller 流式求解。14³ 还用相同的 GMRES 参数对照扫描法。资源测量每组执行五次预热后的计时。建议使用空闲的单卡 Linux 主机，多卡时可先设 `CUDA_VISIBLE_DEVICES`。
 
-两档都会将 `mueller-thick.json` 中的高光深正向、切向和伴随解与独立稠密矩阵对照，并用 `mueller-restricted.json` 核验非零 V。查看各项的 `invalidated` 字段，部分诊断刻意限制迭代次数来验证失败处理。8³ 散射核比较 CPU 和 CUDA 上完整与缩减的 GMRES 基。大显存档再测 20³、32 方向的 CUDA 内存和耗时。 相关结果见 `regression/`、`resources/core-*.json` 和 `resources/parity.json`。
+两档均在 `regression/` 下保存独立参考对照。先看 `mueller-angular.json` 和 `mueller-restricted.json` 中非零 V、切向与伴随的核验结果，再看 `mueller-thick.json` 中扩散预条件单独运行和搭配四个角度模态时的稠密矩阵对照。部分诊断刻意限制迭代预算，`invalidated` 列出被求解器拒绝的输出。
+
+在 `resources/parity.json` 核对四幅 Stokes 图和所选梯度后，再比较 `resources/` 下同名 JSON 的耗时与内存。各组运行五次同步热计时，包含正向成图和标量信号的梯度。应分别报告编译时间、热运行中位数、设备分配器实测峰值和编译器临时缓冲区估计。角度基缩减后仍会保留完整角度解，基向量的缩减倍数不能直接当做显存节省倍数。
+
+- 两档均对照 CPU 和 CUDA。8³ 散射核看 `core-8-full-*` 与 `core-8-restricted-*`。8³ 稠密云比较 `mueller-8-sweep-*` 和 `rank-8-*`，保持八个方向和 GMRES 重启长度 24，仅将完整角度基改成九个模态。
+- 两档均在 12³ 高光深云上比较 `thick-12-isotropic-*` 与 `thick-12-diffusion-*`。采用六个轴向、重启长度 8、偏振入射，沿 y 的单格光深为 4–8，反照率约为 0.9999。该测试考察固定离散下的迭代效率，角度和空间分辨率的收敛性需要另行验证。
+- `large` 追加 20³、32 方向的 CUDA 对照。除 `core-20-*` 散射核外，稠密云用 `dense-20-cuda` 作基线，`rank-20-cuda` 只改角度模态数为 9，`short-20-cuda` 只改重启长度为 4。分别记录省显存的效果与耗时变化。
 
 [脚本](cuda_followup.sh)从启动时的本地提交创建独立快照，不包含未提交的修改。运行中可继续更新原仓库。回传的压缩包名为 `jaxpolrt-cuda-<档位>-<提交前12位>.tar.gz`。`git-head.txt` 为实际测试提交，`git-head-at-exit.txt` 为结束时原仓库的提交，`python.txt` 记录 JAX 版本和与正向工作流一致的包源码 SHA-256。
 

@@ -49,3 +49,55 @@ for mode in full restricted; do
     --report "/tmp/core-$mode.json"
 done
 ```
+
+## Dense angular fields and spatial acceleration
+
+[New measurements and source hashes](results/extreme_dense_report.json) · [Derivation and references](../docs/scattering_scalability.md#dense-angular-fields-and-high-optical-depth) · [CLI example](../docs/tutorials/tabulated-mueller.md#7-keep-the-full-angular-field-with-a-smaller-gmres-basis)
+
+Each row comes from one fresh CPU process. Synchronized warm medians use three runs at 20³ and five elsewhere. Other cores were running tests. MB are decimal. The full solve uses GMRES with at most 32 restarts and a relative residual limit of $10^{-10}$. Gradient runs include the 10×10 oblique camera and derivatives of a weighted Stokes mean with respect to three global log scales for absorption, scattering and thermal intensity. The timings include solver setup inside the executable. Compiler estimates cover temporary buffers. Measured RSS includes compilation and the JAX runtime.
+
+| Case | Compile (s) | Warm median (s) | XLA temporaries (MB) | Peak RSS (MB) |
+| --- | ---: | ---: | ---: | ---: |
+| 20³ forward, full, restart 24 | 5.51 | 2.823 | 287.4 | 806 |
+| 20³ forward, rank 9, restart 24 | 7.14 | 4.584 | 105.8 | 636 |
+| 20³ with gradient, full, restart 24 | 11.08 | 9.768 | 297.7 | 953 |
+| 20³ with gradient, rank 9, restart 24 | 12.80 | 13.136 | 116.1 | 830 |
+| 20³ with gradient, full, restart 4 | 13.21 | 9.854 | 133.8 | 755 |
+| 16³ thick, forward, isotropic, restart 8 | 7.22 | 0.513 | 13.11 | 523 |
+| 16³ thick, forward, diffusion, restart 8 | 7.09 | 0.105 | 12.98 | 522 |
+| 16³ thick, with gradient, isotropic, restart 8 | 12.40 | 0.939 | 15.25 | 654 |
+| 16³ thick, with gradient, diffusion, restart 8 | 11.86 | 0.272 | 14.92 | 658 |
+
+**Dense cloud.** All 8,000 cells scatter into 32 directions. Peak camera optical depth is 2.79. At restart 24, projecting 128 angular Stokes components onto nine modes reduces the FP64 Arnoldi basis from 196.61 to 13.82 MB. The full field, residuals and other working arrays remain. Gradient execution took 34% longer with projection. Shortening the restart alone gave the lowest process RSS here. At 8³ with eight directions the rank option actually raised RSS from 611 to 657 MB. For both 20³ alternatives the maximum gradient differences were below $2.3\times10^{-11}$ of the reference gradient peak. The full solution has zero V in this timing scene.
+
+**High optical depth.** The second synthetic cloud has $y$-cell depths 4–8, albedo 0.99986–0.99994 and six signed axes. The Jones amplitudes at right angles differ in modulus and phase. The incident field is polarized and the camera detects nonzero V. At 16³ the peak camera depth is 129.2. Spatial preconditioning reduced warm time by factors of 4.88 forward and 3.45 with gradients. Relative to each component's own peak, camera differences were below $5.63\times10^{-10}$. The maximum gradient difference was $3.72\times10^{-9}$ of its peak or less. The 12³ gradient times were 0.224 s for isotropic and 0.102 s for diffusion. Adding rank 9 or 16 to diffusion gave 0.141 or 0.161 s. At rank 9, the difference in weak V was $5.64\times10^{-9}$ of V or $7.72\times10^{-12}$ of I. This passes the existing combined tolerance $5\times10^{-9}\max|S|+5\times10^{-12}\max|I|$ per component $S$.
+
+**Independent checks.** In the separate eight-cell, two-star [dense comparison](mueller_cartesian.py), rank 9 gave peak V of 0.00557. Maximum per-component relative errors for the full field, camera and camera JVP were $2.55\times10^{-9}$, $9.91\times10^{-11}$ and $2.41\times10^{-10}$ or less. All five projected VJP errors were below $1.73\times10^{-10}$. The angular conservation defect was 0.00346. In the 4³ [high-depth reference](mueller_thick.py), the diffusion runs at restart 4 and at rank 4 both gave independently evaluated forward, tangent and adjoint residuals below $3.47\times10^{-12}$. The limited-budget runs still rejected diagonal GMRES at one cycle, plain source iteration at 48 cycles and the tangent of isotropic source iteration at 48 cycles. These comparisons test the discrete equations at fixed resolution. They do not establish spatial or angular convergence.
+
+### Reproduce the dense and high-depth runs
+
+Run in a checkout with benchmark dependencies. Use `--size 8 --polar 2 --azimuth 4 --repeats 5` for the small dense case. For the smaller thick case change the size to 12. Add `--mueller-angular-rank 9` or `16` to the diffusion command to combine both options.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 JAX_ENABLE_COMPILATION_CACHE=0
+python -m benchmarks.mueller_cartesian --oblique-sweep --angular-rank 9 --report /tmp/angular.json
+python benchmarks/mueller_thick.py --strict --report /tmp/thick.json
+
+measure() {
+  label=$1
+  shift
+  python benchmarks/solver_resources.py --fixture mueller-cartesian \
+    --report "/tmp/$label.json" "$@"
+}
+for op in forward gradient; do
+  measure dense-$op --geometry sweep --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3
+  measure rank-$op --geometry sweep --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3 \
+    --mueller-angular-rank 9
+  for pre in isotropic diffusion; do
+    measure thick-$op-$pre --geometry streamed --cartesian-axes --thick-cloud --size 16 \
+      --operation "$op" --repeats 5 --krylov-restart 8 --mueller-preconditioner "$pre"
+  done
+done
+measure short-gradient --geometry sweep --size 20 --polar 4 --azimuth 8 --operation gradient \
+  --repeats 3 --krylov-restart 4
+```

@@ -23,7 +23,7 @@ python benchmarks/cuda_regression.py --probe-only
 python benchmarks/cuda_regression.py
 ```
 
-独立驱动和手动 GPU 工作流也会用源迭代和斜向扫描分别核对全 Stokes Mueller 参考解。可在默认报告旁查看 `mueller-source.json` 和 `mueller-sweep.json`。
+独立驱动和手动 GPU 工作流会用源迭代和斜向扫描分别核对全 Stokes Mueller 参考解。可在默认报告旁查看 `mueller-source.json` 和 `mueller-sweep.json`。同一独立参考解还会核验含非零 V 的两种求解设置，`mueller-restricted.json` 限制 GMRES 基的空间范围，`mueller-angular.json` 每格保留九个角度模态。高光深报告 `mueller-thick.json` 将正向、切向和伴随解与稠密矩阵解对照，覆盖单用扩散预条件及搭配四个角度模态的情况。部分诊断刻意用尽迭代预算，可在各项的 `invalidated` 列表中查看求解器拒绝的输出。
 
 GitHub Actions 的 **CUDA numerical regression** 采用手动触发。运行时填写已经配置好的 NVIDIA Linux runner 标签，并选择 CUDA 运行时。GitHub 要求该工作流先出现在默认分支，才能从 Actions 页面触发。实验分支可以直接在显卡机器上检出后运行同一验证脚本。用报告记录各工作负载和导数在指定硬件上的验证情况。[CUDA 工作流](../.github/workflows/cuda-regression.yml)
 
@@ -40,7 +40,16 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 - `laptop` 运行完整回归、含非零 V 的 Mueller 独立对照、六能级 CO、强场 CN 和 12³ 散射梯度配对。8³ Mueller 算例使用八个斜方向，对照显式路径、流式路径与扫描法在 CPU 和 CUDA 上的 Stokes 图像和导数。
 - `large` 还在 14³、32 个方向上比较扫描法与流式 GMRES，测量 14³、24³、32³ 网格的三种流式求解器，比较 24³ CO 的完整光谱图像和梯度，并测量 CN 资源消耗。
 
-两档都会将 `mueller-thick.json` 中的高光深正向、切向和伴随解与独立稠密矩阵对照，并用 `mueller-restricted.json` 核验非零 V。查看各项的 `invalidated` 字段，部分诊断刻意限制迭代次数来验证失败处理。8³ 散射核比较 CPU 和 CUDA 上完整与缩减的 GMRES 基。大显存档再测 20³、32 方向的 CUDA 内存和耗时。
+下表列出 `resources/` 下的 Mueller 对照。两档都会在 8³ 和 12³ 算例中交叉核验 CPU 和 CUDA 结果，并在同一设备上比较不同求解设置。
+
+| 档位 | 场景 | 对照报告 |
+| --- | --- | --- |
+| 两档 | 8³ 散射核 | `core-8-full-*` 与 `core-8-restricted-*` 比较 GMRES 基覆盖全网格和仅覆盖散射核的情况。 |
+| 两档 | 8³ 稠密云，八个方向 | `mueller-8-sweep-*` 与 `rank-8-*` 分别用完整角度基和九个角度模态，重启长度均为 24。 |
+| 两档 | 12³ 高光深云，六个轴向，沿 y 的单格光深为 4–8 | `thick-12-isotropic-*` 与 `thick-12-diffusion-*` 比较局部和空间扩散预条件，重启长度均为 8。 |
+| `large` | 20³，32 个方向，仅 CUDA | 散射核比较 `core-20-full-cuda` 与 `core-20-restricted-cuda`。稠密云比较重启长度为 24 的 `dense-20-cuda` 和 `rank-20-cuda`，另用 `short-20-cuda` 测试完整角度基、重启长度为 4 的情况。 |
+
+资源测试对图像和梯度一起计时，分别记录编译耗时和五次同步热运行的耗时中位数。Mueller 对照覆盖四幅 Stokes 图和一个标量信号对吸收、散射、热辐射三个全局对数缩放量的导数。缩减 GMRES 基后仍需保留完整角度解。请同时查看目标显卡的分配器实测峰值和编译器的临时缓冲区估计。
 
 压缩包名带有测试档位和提交 SHA 前 12 位，分享前可自行检查，脚本不会自动上传。查看 `status.tsv` 获取命令退出码，查看 `resources/parity.json` 获取数值对照结果。CUDA 探针失败会停止设备测试。其他任务失败后，独立任务继续执行。测试不完整或失败时，脚本最终返回非零退出码。[详细复测说明](../benchmarks/cuda_handoff.md)
 

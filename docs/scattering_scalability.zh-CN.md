@@ -63,6 +63,31 @@ $$
 
 [近似 Λ 算子，Olson、Auer 与 Buchler 1986](https://ui.adsabs.harvard.edu/abs/1986JQSRT..35..431O/abstract) · [Sherman 与 Morrison 1950](https://doi.org/10.1214/aoms/1177729893) · [JAX 隐式求解](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [稠密对照和实测](../benchmarks/extreme_mueller.zh-CN.md)
 
+### 稠密角度场和高光深
+
+**迭代基占用内存较大时**，先把 `krylov_restart` 缩短到 4。如果重启次数过多，再恢复较长的重启长度，试用 `mueller_angular_rank = 9`。仅 GMRES 支持，整数 $k$ 范围为 1 到 $4A$，省略或取 $4A$ 会保留完整角度基。对选中的 $K$ 个体素（默认 $N$ 个），FP64 下 Arnoldi 向量由 $32mAK$ 字节降至 $8mkK$ 字节，实际向量数还受方程维数限制。**返回的 IQUV 场和完整残差各自仍有 $4AN$ 个分量**，所有方向都参加角度求积。
+
+每个频段在天球基底下的加权 Mueller 算子是 $4A\times4A$ 矩阵。令 $R$ 选取相应体素，再投影到前 $k$ 个右奇异向量，记 $E=R^T$，$P=ER$。每次重启基于残差 $r=b-\mathcal A x$ 近似求解投影方程，再重建修正量
+
+$$
+B=R\mathcal A E,\quad B y\simeq Rr,\quad
+\Delta x=E y+(I-P)(r-\mathcal A E y).
+$$
+
+转置问题先取 $p=(I-P)r$，求解 $B^T y\simeq R(r-\mathcal A^T p)$，再用 $p+Ey$ 修正。每个频段预先计算一次相矩阵与角度基的乘积。每次重启均检查**完整方程残差**。子空间以外的角度模式仍参与散射，因此即使投影方程已收敛也可能需要继续迭代。若不收敛，请提高 $k$ 或去掉此设置。奇异值分解的准备工作量随 $O((4A)^3)$ 增长，小问题或强各向异性场景可能更慢。奇异值接近时，不同设备选出的子空间可能不同。子空间只在数值求解中固定，隐式微分保留完整相矩阵的变化，包括从零激发新偏振分量的扰动。
+
+**辐射在多个体素之间反复散射时**，保持重启长度与容差一致，对比 `mueller_preconditioner = "diffusion"` 和 `"isotropic"`。前者支持 GMRES 和 BiCGSTAB。用六个相邻体素的对称平均 $H$ 近似散射平均强度 $y=\omega J$ 的空间耦合，网格外的修正量为零。沿用上面的 $u,q$ 可得
+
+$$
+d=1-q^T u,\quad g=1-\frac{1-\omega}{d},\quad
+(I-\operatorname{diag}(g)H)y=\frac{\omega}{d}q^T r_I,\quad
+(M^{-1}r)_I=r_I+(u/\omega)y.
+$$
+
+仅数值预条件器将 $g$ 限制在 $[0,1]$，反照率为零或 $d\le32\epsilon$ 时关闭当地耦合。固定做九步切比雪夫迭代，在 $\operatorname{diag}(g)H$ 的特征值 $t$ 上，误差多项式为 $T_9(t/s)/T_9(1/s)$，其中 $s=\mathrm{sech}(2/9)$。奇数阶保证耦合为零时恢复局域修正。转置求解交换角度因子的次序，并改用 $H\operatorname{diag}(g)$。物理算子保留指定路径、各向异性、边界和所有 Stokes 分量。网格长宽比大或辐射方向性很强时收益可能有限。网格和角度采样的收敛性仍需单独检查。
+
+以上修正与投影是本项目的数值设计，参考了[扩散加速，Larsen 1984](https://doi.org/10.1080/00411458408211656)、[切比雪夫迭代，Barrett 等 第 2.3.9 节](https://www.netlib.org/templates/templates.pdf)、[低秩逼近，Eckart & Young 1936](https://doi.org/10.1007/BF02288367) 和 [GMRES，Saad & Schultz 1986](https://doi.org/10.1137/0907058)。[操作示例](tutorials/tabulated-mueller.zh-CN.md) · [实测结果](../benchmarks/extreme_mueller.zh-CN.md)
+
 ## 方程收敛之外的精度
 
 残差达到验收要求表明所构建线性问题的求解精度。微弱物理导数的精度还取决于构建 $\delta b-\delta A\,x$ 时的数值抵消和算子的条件数。

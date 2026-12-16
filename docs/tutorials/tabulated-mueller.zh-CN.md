@@ -277,3 +277,31 @@ PY
 ```
 
 这里比较漫射 IQUV，避免直达星光掩盖误差。FP64 CPU 上差值相对峰值约为 $4.6\times10^{-12}$。把上限设成 17 并选一个新的输出路径，CLI 会拒绝写入结果。若所有体素都散射，省略 `mueller_active_cells`。高光深时可单独使用 `mueller_preconditioner = "isotropic"`，再试 `krylov_restart = 4` 并核对收敛。若所有方向都无法分辨局域逃逸和吸收，应细化空间网格。[公式与限制](../scattering_scalability.zh-CN.md#mueller-求解参数)
+
+## 7. 保留完整角度场并缩小 GMRES 迭代基
+
+用第 1 步生成的原始稠密云体。以下命令同时打开两个选项，便于直接和原来的文件对照。实际调优时建议每次只改一项。也可以把参数写进 TOML 的 `[illumination]`，去掉键名前的 `illumination.`。
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'illumination.mueller_preconditioner="diffusion"' \
+  --set illumination.mueller_angular_rank=9 \
+  --set 'run.output="../build/mueller_scattering/dense-modes.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("products", "dense-modes"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+CPU FP64 下两个频段均收敛，漫射图的最大差值为参考峰值的 $1.66\times10^{-11}$。这个小例子用于核对配置和观测量。性能对照见[较大合成云体的基准](../../benchmarks/extreme_mueller.zh-CN.md)。
+
+* 内存紧张时先试 `krylov_restart = 4`。如果短重启导致迭代停滞，恢复原重启长度，再试 `mueller_angular_rank = 9`。本例有六个方向，每个 GMRES 向量为每个体素保存 9 个系数，完整基需要 24 个。求解结果仍包含全部六个方向的 IQUV。
+* 高反照率、高光深时，在相同迭代预算下对比 `"diffusion"` 和 `"isotropic"`。扩散修正耦合相邻体素，在透明区域可能增加开销。
+* 保持容差不变。完整残差未达标时，提高秩或移除此设置，与参考解重新对照。逐项检查较弱的偏振分量和将要使用的梯度。[求解公式与适用范围](../scattering_scalability.zh-CN.md#稠密角度场和高光深)

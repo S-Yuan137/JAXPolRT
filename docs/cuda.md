@@ -23,7 +23,7 @@ python benchmarks/cuda_regression.py --probe-only
 python benchmarks/cuda_regression.py
 ```
 
-The standalone driver and manual GPU workflow also check the full-Stokes Mueller reference with source iteration and the oblique sweep. Look for `mueller-source.json` and `mueller-sweep.json` alongside the default report.
+The standalone driver and manual GPU workflow check the full-Stokes Mueller reference with source iteration and the oblique sweep. Look for `mueller-source.json` and `mueller-sweep.json` alongside the default report. The same independent reference tests nonzero V with a spatially restricted basis in `mueller-restricted.json` and nine angular modes per cell in `mueller-angular.json`. For the optically thick case, `mueller-thick.json` compares forward, tangent and adjoint solutions with a dense system, including diffusion preconditioning alone and with four angular modes. Some runs deliberately exhaust the iteration budget. The `invalidated` lists identify which outputs the solver rejected.
 
 For GitHub Actions, **CUDA numerical regression** is a manual workflow. Provide the label of a provisioned NVIDIA Linux runner and choose its CUDA runtime. GitHub requires the dispatch workflow to exist on the default branch before it can run from Actions. For an experimental branch, the same driver runs directly on a CUDA host from that checkout. Use the resulting reports to establish which workloads and derivatives pass on the selected hardware. [CUDA workflow](../.github/workflows/cuda-regression.yml)
 
@@ -40,7 +40,16 @@ The [script](../benchmarks/cuda_followup.sh) exports the local Git commit into a
 - `laptop` runs the full regression, independent Mueller references including nonzero V, six-level CO, strong-field CN and paired 12³ scattering gradients. The 8³ Mueller case compares explicit, streamed and sweep geometries with eight oblique directions, checking the Stokes images and derivatives across CPU and CUDA.
 - `large` also compares the 14³ sweep with streamed GMRES at 32 angles, measures three streamed solvers at 14³, 24³ and 32³, compares the complete 24³ CO spectral images and gradients, and measures CN resource use.
 
-Both profiles compare high-depth forward, tangent and adjoint solutions with a dense system in `mueller-thick.json` and check nonzero V in `mueller-restricted.json`. Read each run's `invalidated` list. Some diagnostic runs deliberately limit the work budget to test rejection. An 8³ scattering core compares full and restricted GMRES on both CPU and CUDA. The large profile adds a 20³, 32-direction CUDA memory and timing pair.
+The following Mueller comparisons appear under `resources/`. Both profiles check the 8³ and 12³ cases across CPU and CUDA and compare the solvers on each device.
+
+| Profile | Scene | Reports to compare |
+| --- | --- | --- |
+| Both | 8³ scattering core | `core-8-full-*` and `core-8-restricted-*` vary the spatial support of the GMRES basis. |
+| Both | 8³ dense cloud, eight directions | `mueller-8-sweep-*` and `rank-8-*` use the full basis and nine angular modes respectively, both at restart 24. |
+| Both | 12³ thick cloud, six axes, cell optical depth 4–8 along y | `thick-12-isotropic-*` and `thick-12-diffusion-*` compare local and spatial preconditioning at restart 8. |
+| `large` | 20³, 32 directions, CUDA only | Compare `core-20-full-cuda` with `core-20-restricted-cuda`. For the dense cloud, compare `dense-20-cuda` with `rank-20-cuda` at restart 24 and `short-20-cuda` with the full basis at restart 4. |
+
+Each resource run times the image and gradient together. Compare the median of five synchronized warm runs separately from compilation. The Mueller checks cover all four Stokes images and derivatives of a scalar signal with respect to global log scales for absorption, scattering and thermal emission. Reducing the GMRES basis leaves the full angular solution in memory. Check measured allocator peaks on the target card alongside the compiler's temporary buffer estimates.
 
 The archive name includes the profile and the first 12 characters of the tested commit. Review the archive before sharing it. No files are uploaded automatically. Check `status.tsv` for individual exit codes and `resources/parity.json` for numerical comparisons. A failed CUDA probe stops device testing. Other independent jobs continue after failures, and the command returns a nonzero exit code for an incomplete or failed run.
 
