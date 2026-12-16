@@ -125,6 +125,9 @@ for platform in cpu cuda; do
   oblique=(--fixture mueller-cartesian --size 8 --polar 2 --azimuth 4)
   measure "mueller-8-oblique-$platform" "$platform" --geometry compare "${oblique[@]}" || :
   measure "mueller-8-sweep-$platform" "$platform" --geometry sweep "${oblique[@]}" || :
+  for mode in full restricted; do
+    measure "core-8-$mode-$platform" "$platform" --geometry sweep "${oblique[@]}" --scattering-core "$mode" || :
+  done
 done
 
 # Check whether the small six-axis timing anomaly persists after larger runs.
@@ -145,6 +148,10 @@ if [[ "$profile" == large ]]; then
   fi
   measure mueller-14-sweep cuda --fixture mueller-cartesian --geometry sweep \
     --size 14 --polar 4 --azimuth 8 --linear-solver gmres || :
+  for mode in full restricted; do
+    measure "core-20-$mode-cuda" cuda --fixture mueller-cartesian --geometry sweep \
+      --size 20 --polar 4 --azimuth 8 --scattering-core "$mode" || :
+  done
   # Stop increasing grid size only for the solver that failed.
   for solver in source_iteration gmres bicgstab; do
     for side in 14 24 32; do

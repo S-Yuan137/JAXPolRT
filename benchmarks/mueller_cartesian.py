@@ -110,9 +110,15 @@ class Fixture:
     cosine: np.ndarray
     jones: np.ndarray
     table: np.ndarray
+    restricted: bool = False
+
+    def solver_options(self):
+        if not self.restricted:
+            return {}
+        return {"mueller_active_cells": 4, "mueller_preconditioner": "isotropic"}
 
 
-def _fixture():
+def _fixture(restricted=False):
     shape = (2, 2, 2)
     spacing = np.array([0.8, 1.1, 0.65])
     lower = np.indices(shape).reshape(3, -1).T * spacing
@@ -133,7 +139,7 @@ def _fixture():
     cosine = np.linspace(-1, 1, 13)
     jones = _jones_nodes(cosine)
     return Fixture(shape, spacing, centres, lower, directions, np.full(len(directions), 4 * np.pi / len(directions)),
-                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones))
+                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones), restricted)
 
 
 def _material(fixture, parameters, array):
@@ -141,6 +147,9 @@ def _material(fixture, parameters, array):
     x, y, z = array.indices(fixture.shape, dtype=float)
     alpha = 0.17 + 0.19 * x + 0.08 * z + 0.36 * absorption * ((x == 0) & (y == 1) & (z == 1))
     sigma = (0.88 + 0.12 * y + 0.26 * z) * (1 + scattering * (0.08 + 0.13 * x))
+    if fixture.restricted:
+        # Four of eight voxels scatter. All eight emit and absorb.
+        sigma = sigma * (x == z)
     temperature_intensity = (0.92 + 0.53 * z + 0.27 * y) * (1 + 0.41 * planck)
     power = array.array([4.6, 15.]) * (1 + luminosity * array.array([0.31, -0.13]))
     incident_i = (0.43 + 0.16 * array.asarray(fixture.directions[:, 0]))[:, None]
@@ -242,7 +251,7 @@ def _model(fixture, linear_solver, oblique_sweep):
             alpha, sigma, thermal, fixture.directions, fixture.weights, paths, fixture.cosine, table,
             incident_stokes=incident, direct_flux=direct_flux, direct_directions=star_paths.directions,
             cell_size_m=fixture.spacing if oblique_sweep else None, oblique_sweep=oblique_sweep,
-            linear_solver=linear_solver,
+            linear_solver=linear_solver, **fixture.solver_options(),
         )
         image, contrast = render_mueller_cartesian(
             alpha, sigma, thermal, solution.intensity, fixture.directions, fixture.weights, fixture.camera_direction,
@@ -292,7 +301,7 @@ def _rayleigh_and_conservative(fixture, linear_solver):
     tabulated = solve_mueller_cartesian(
         alpha, sigma, thermal, axes, weights, paths, cosine, table, linear_solver=linear_solver,
         incident_stokes=incident[..., None] * np.array([1., 0., 0., 0.]),
-        direct_flux=direct_flux, direct_directions=star_paths.directions,
+        direct_flux=direct_flux, direct_directions=star_paths.directions, **fixture.solver_options(),
     )
     legacy_image = render_rayleigh_cartesian(
         alpha, sigma, thermal, legacy.moments, fixture.camera_direction, camera_paths,
@@ -307,7 +316,8 @@ def _rayleigh_and_conservative(fixture, linear_solver):
     # transport at this angular rule, even with heterogeneous scattering.
     unit = np.array([1., 0., 0., 0.])
     equilibrium = solve_mueller_cartesian(
-        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, linear_solver=linear_solver, incident_stokes=unit,
+        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, linear_solver=linear_solver,
+        incident_stokes=unit, **fixture.solver_options(),
     )
     return {
         "legacy_and_tabulated_converged": bool(legacy.converged & tabulated.converged),
@@ -321,8 +331,8 @@ def _rayleigh_and_conservative(fixture, linear_solver):
     }
 
 
-def benchmark(*, linear_solver="gmres", oblique_sweep=False):
-    fixture = _fixture()
+def benchmark(*, linear_solver="gmres", oblique_sweep=False, restricted=False):
+    fixture = _fixture(restricted)
     validate_mueller_table(fixture.cosine, fixture.table)
     model, geometry_bytes = _model(fixture, linear_solver, oblique_sweep)
     parameters = np.zeros(len(_PARAMETER_NAMES))
@@ -427,7 +437,7 @@ def benchmark(*, linear_solver="gmres", oblique_sweep=False):
     }
     return {"jax_version": jax.__version__, "backend": jax.default_backend(), "dtype": str(image.dtype),
             "grid_shape": list(fixture.shape), "angles": len(fixture.directions),
-            "linear_solver": linear_solver, "finite_depth_oblique_sweep": oblique_sweep,
+            "linear_solver": linear_solver, "finite_depth_oblique_sweep": oblique_sweep, **fixture.solver_options(),
             "finite_depth": forward, "rayleigh": rayleigh, "resources": resources, "checks": checks}
 
 
@@ -439,9 +449,13 @@ def main():
         "--oblique-sweep", action="store_true",
         help="use the oblique volume sweep for the full-Stokes case and retain explicit axis reference checks",
     )
+    parser.add_argument("--restricted", action="store_true",
+                        help="scatter in four voxels, with restricted GMRES and isotropic preconditioning")
     args = parser.parse_args()
+    if args.restricted and args.linear_solver != "gmres":
+        parser.error("--restricted requires gmres")
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep)
+    report = benchmark(linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep, restricted=args.restricted)
     encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     if args.report is not None:

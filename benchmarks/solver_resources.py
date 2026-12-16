@@ -232,6 +232,13 @@ def _cartesian_objective(args):
     x, y, z = (np.indices(shape) + 0.5) / args.size
     alpha = (0.5 + 0.3 * x + 0.2 * z) * 1e-14
     sigma = (0.9 + 0.3 * y + 0.6 * z) * 1e-14
+    active_cells = None
+    if args.scattering_core:
+        # The envelope still emits and absorbs. The two runs have the
+        # identical physical scene, including exactly zero scattering there.
+        sigma *= (x - .5)**2 + (y - .5)**2 + (z - .5)**2 < .30**2
+        if args.scattering_core == "restricted":
+            active_cells = int(np.count_nonzero(sigma))
     unit_intensity = 1e-16
     thermal = (0.8 + 0.4 * x + 0.7 * z) * unit_intensity
     incident = (0.3 + 0.11 * directions[:, 0]) * unit_intensity
@@ -253,6 +260,7 @@ def _cartesian_objective(args):
             solution = solve_mueller_cartesian(
                 absorption, scattering, source, directions, weights, scattering_cosine=cosine,
                 mueller_matrix=matrix, incident_stokes=incident[:, None] * unpolarized,
+                mueller_active_cells=active_cells,
                 krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **geometry,
             )
             image = render_mueller_cartesian(
@@ -286,6 +294,10 @@ def _cartesian_objective(args):
         "camera_path_bytes": camera.paths.cell_index.nbytes + camera.paths.length.nbytes,
         "host_geometry_seconds": geometry_seconds,
     }
+    if args.scattering_core:
+        fixture["fixture"] += ", scattering confined to a spherical core"
+        fixture["nonzero_scattering_cells"] = int(np.count_nonzero(sigma))
+        fixture["mueller_active_cells"] = active_cells
     return objective, fixture
 
 
@@ -512,6 +524,7 @@ def _worker(args, geometry, operation):
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
             *(["--cn-gas", str(args.cn_gas), "--cn-zeeman", str(args.cn_zeeman),
                "--cats-field-scale", str(args.cats_field_scale)] if args.fixture == "cn-cats" else []),
+            *(["--scattering-core", args.scattering_core] if args.scattering_core else []),
             *(["--cartesian-axes"] if args.cartesian_axes else []),
             *(["--scalar-polarized-oblique"] if args.scalar_polarized_oblique else []),
         ],
@@ -566,6 +579,8 @@ def main():
     parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre polar nodes")
     parser.add_argument("--azimuth", type=int, default=4, help="Uniform azimuthal nodes")
+    parser.add_argument("--scattering-core", choices=("full", "restricted"),
+                        help="Mueller GMRES with a scattering core and a purely absorbing, radiating envelope")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
     parser.add_argument(
         "--scalar-polarized-oblique", action="store_true", help="Use polarized incidence and an oblique scalar CO camera",
@@ -597,6 +612,8 @@ def main():
         parser.error("--scalar-polarized-oblique requires --fixture scalar-camera")
     if args.device_index < 0 or min(args.repeats, args.channel_batch_size) < 1:
         parser.error("device index must be nonnegative and repeats and channel batch size must be positive")
+    if args.scattering_core and (args.fixture != "mueller-cartesian" or args.linear_solver != "gmres" or args.size < 3):
+        parser.error("--scattering-core requires mueller-cartesian, gmres and --size >= 3")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
         parser.error("--geometry streamed, sweep or compare requires a Cartesian fixture")
     if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:

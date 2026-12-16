@@ -32,13 +32,19 @@ def compare(directory, *, large):
         expected = "cpu" if name.endswith("-cpu") else "gpu"
         if result["platform"] != expected or not result.get("converged", result.get("finite")):
             raise ValueError(f"{name} needs a converged {expected} result")
+        if name.startswith("core-"):
+            count = result["nonzero_scattering_cells"]
+            bound = count if "-restricted-" in name else None
+            if not 0 < count < np.prod(result["grid_shape"]) or result["mueller_active_cells"] != bound:
+                raise ValueError(f"{name} has an unexpected scattering support or bound")
         return result
 
     def pair(label, left, right, geometry=None, right_geometry=None):
         try:
             first = read(left, geometry)
             second = read(right, right_geometry or geometry)
-            for key in ("fixture", "grid_shape", "quadrature", "operation", "jax", "precision", "catalog_sha256"):
+            for key in ("fixture", "grid_shape", "quadrature", "operation", "jax", "precision",
+                        "catalog_sha256", "nonzero_scattering_cells"):
                 if first.get(key) != second.get(key):
                     raise ValueError(f"mismatched {key}")
             for key in ("camera_stokes_iquv", "gradient"):
@@ -62,11 +68,15 @@ def compare(directory, *, large):
         for geometry in ("explicit", "streamed"):
             pair(f"{label}-{geometry}", f"{case}-cpu", f"{case}-cuda", geometry)
     pair("mueller-sweep", "mueller-8-sweep-cpu", "mueller-8-sweep-cuda", "sweep")
+    for mode in ("full", "restricted"):
+        pair(f"core-8-{mode}", f"core-8-{mode}-cpu", f"core-8-{mode}-cuda", "sweep")
     for backend in ("cpu", "cuda"):
+        pair(f"core-8-{backend}", f"core-8-full-{backend}", f"core-8-restricted-{backend}", "sweep")
         pair(f"mueller-sweep-{backend}", f"mueller-8-oblique-{backend}", f"mueller-8-sweep-{backend}",
              "streamed", "sweep")
     pair("rayleigh-repeat-12", "rayleigh-cartesian-12-cuda", "rayleigh-repeat-12", "streamed")
     if large:
+        pair("core-20-cuda", "core-20-full-cuda", "core-20-restricted-cuda", "sweep")
         pair("scalar-camera", "scalar-cpu", "scalar-cuda")
         pair("mueller-14-sweep", "mueller-14-gmres", "mueller-14-sweep", "streamed", "sweep")
         for side in (14, 24, 32):
