@@ -30,6 +30,7 @@ from jaxpolrt import (
     solve_nonlocal_slab,
     solve_rayleigh_cartesian,
     solve_rayleigh_slab,
+    validate_mueller_table,
 )
 from aligned_cloud_scaling import product_quadrature
 from cuda_regression import allocator_environment
@@ -252,6 +253,24 @@ def _cartesian_objective(args):
         matrix = _table_from_jones(jones)
         matrix /= 0.5 * np.trapezoid(matrix[:, 0, 0], x=cosine)
 
+    if args.thick_cloud:
+        # An absorbing, scattering 3D cloud in SI. Along y the cell
+        # optical depths span 4-8, with albedo near 0.9999.
+        cell = np.arange(x.size).reshape(shape)
+        extinction = (4 + 4 * ((37 * cell) % x.size) / (x.size - 1)) / spacing[1]
+        alpha = extinction * 1e-4 * (1 + 0.4 * np.cos(0.7 * cell))
+        sigma = extinction - alpha
+        # The six axis rule integrates P11 = 1 + 0.45 mu exactly. At
+        # right angles use unequal Jones amplitudes and a phase lag.
+        cosine = np.array([-1., 0., 1.])
+        jones = np.zeros((3, 2, 2), complex)
+        jones[:, 0, 0] = [1, np.sqrt(1.5), 1]
+        jones[:, 1, 1] = [-1, np.sqrt(0.5) * np.exp(0.7j), 1]
+        matrix = _table_from_jones(jones) * (1 + 0.45 * cosine[:, None, None])
+        validate_mueller_table(cosine, matrix)
+
+    boundary = np.array([1., .2, -.1, .05]) if args.thick_cloud else unpolarized
+
     def objective(parameters):
         absorption, scattering, source = (
             field * jnp.exp(scale) for field, scale in zip((alpha, sigma, thermal), parameters, strict=True)
@@ -259,8 +278,9 @@ def _cartesian_objective(args):
         if table_is_mueller:
             solution = solve_mueller_cartesian(
                 absorption, scattering, source, directions, weights, scattering_cosine=cosine,
-                mueller_matrix=matrix, incident_stokes=incident[:, None] * unpolarized,
-                mueller_active_cells=active_cells,
+                mueller_matrix=matrix, incident_stokes=incident[:, None] * boundary,
+                mueller_active_cells=active_cells, mueller_angular_rank=args.mueller_angular_rank,
+                mueller_preconditioner=args.mueller_preconditioner,
                 krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **geometry,
             )
             image = render_mueller_cartesian(
@@ -294,6 +314,13 @@ def _cartesian_objective(args):
         "camera_path_bytes": camera.paths.cell_index.nbytes + camera.paths.length.nbytes,
         "host_geometry_seconds": geometry_seconds,
     }
+    if table_is_mueller:
+        fixture["mueller_angular_rank"] = args.mueller_angular_rank
+        fixture["mueller_preconditioner"] = args.mueller_preconditioner
+    if args.thick_cloud:
+        fixture["fixture"] += ", optically thick polarized cloud"
+        fixture["albedo_range"] = [float(f(sigma / extinction)) for f in (np.min, np.max)]
+        fixture["cell_y_tau_range"] = [float(f(extinction * spacing[1])) for f in (np.min, np.max)]
     if args.scattering_core:
         fixture["fixture"] += ", scattering confined to a spherical core"
         fixture["nonzero_scattering_cells"] = int(np.count_nonzero(sigma))
@@ -524,6 +551,9 @@ def _worker(args, geometry, operation):
             *(["--co-catalog", str(args.co_catalog)] if args.co_catalog is not None else []),
             *(["--cn-gas", str(args.cn_gas), "--cn-zeeman", str(args.cn_zeeman),
                "--cats-field-scale", str(args.cats_field_scale)] if args.fixture == "cn-cats" else []),
+            "--mueller-preconditioner", args.mueller_preconditioner,
+            *(["--mueller-angular-rank", str(args.mueller_angular_rank)] if args.mueller_angular_rank else []),
+            *(["--thick-cloud"] if args.thick_cloud else []),
             *(["--scattering-core", args.scattering_core] if args.scattering_core else []),
             *(["--cartesian-axes"] if args.cartesian_axes else []),
             *(["--scalar-polarized-oblique"] if args.scalar_polarized_oblique else []),
@@ -579,6 +609,10 @@ def main():
     parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
     parser.add_argument("--polar", type=int, default=2, help="Gauss-Legendre polar nodes")
     parser.add_argument("--azimuth", type=int, default=4, help="Uniform azimuthal nodes")
+    parser.add_argument("--thick-cloud", action="store_true",
+                        help="Nearly conservative Mueller cloud, six signed axes and polarized illumination")
+    parser.add_argument("--mueller-angular-rank", type=int, help="Number of GMRES angular modes per cell")
+    parser.add_argument("--mueller-preconditioner", choices=("diagonal", "isotropic", "diffusion"), default="diagonal")
     parser.add_argument("--scattering-core", choices=("full", "restricted"),
                         help="Mueller GMRES with a scattering core and a purely absorbing, radiating envelope")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
@@ -612,6 +646,18 @@ def main():
         parser.error("--scalar-polarized-oblique requires --fixture scalar-camera")
     if args.device_index < 0 or min(args.repeats, args.channel_batch_size) < 1:
         parser.error("device index must be nonnegative and repeats and channel batch size must be positive")
+    if args.thick_cloud and (
+        args.fixture != "mueller-cartesian" or not args.cartesian_axes or args.scattering_core or args.size < 2
+    ):
+        parser.error("--thick-cloud requires mueller-cartesian, --cartesian-axes, --size >= 2 and no --scattering-core")
+    if args.mueller_preconditioner == "diffusion" and args.linear_solver == "source_iteration":
+        parser.error("diffusion requires gmres or bicgstab")
+    if args.mueller_angular_rank is not None:
+        angles = 6 if args.cartesian_axes else args.polar * args.azimuth
+        if args.fixture != "mueller-cartesian" or args.linear_solver != "gmres" or not 1 <= args.mueller_angular_rank <= 4 * angles:
+            parser.error("--mueller-angular-rank requires Mueller GMRES and a rank between 1 and 4 times the angle count")
+    if args.mueller_preconditioner != "diagonal" and args.fixture != "mueller-cartesian":
+        parser.error("--mueller-preconditioner requires mueller-cartesian")
     if args.scattering_core and (args.fixture != "mueller-cartesian" or args.linear_solver != "gmres" or args.size < 3):
         parser.error("--scattering-core requires mueller-cartesian, gmres and --size >= 3")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:

@@ -55,7 +55,7 @@ def _reference(depth, epsilon, thermal, incident, perturbation, cotangent):
 
 
 def _measure(solver, preconditioner, cycles, depth, epsilon, thermal, incident, perturbation, cotangent, reference,
-             *, restart=_RESTART):
+             *, restart=_RESTART, rank=None):
     field, tangent, adjoint, gradient, matrix, rhs, tangent_rhs, transmission = reference
     table = np.zeros((2, 4, 4))
     table[:, 0, 0] = [1 - _SLOPE, 1 + _SLOPE]
@@ -67,7 +67,7 @@ def _measure(solver, preconditioner, cycles, depth, epsilon, thermal, incident, 
             thermal.reshape(_SHAPE), _AXES, np.full(6, 4 * np.pi / 6), cell_size_m=1.,
             scattering_cosine=cosine, mueller_matrix=table, incident_stokes=boundary,
             krylov_restart=restart, maxiter=cycles, tol=_TOL, linear_solver=solver,
-            mueller_preconditioner=preconditioner,
+            mueller_preconditioner=preconditioner, mueller_angular_rank=rank,
         )
         return solution.intensity.reshape(incident.shape), solution.relative_residual
 
@@ -96,6 +96,7 @@ def _measure(solver, preconditioner, cycles, depth, epsilon, thermal, incident, 
     memory = program.memory_analysis()
     report = {
         "linear_solver": solver, "restart": restart, "maxiter": cycles, "mueller_preconditioner": preconditioner,
+        "mueller_angular_rank": rank,
         "lowering_seconds": traced - start, "compilation_seconds": compiled - traced,
         "first_execution_seconds": first - compiled, "warm_median_seconds": float(np.median(times)),
         "compiler_estimated_temporary_bytes": memory.temp_size_in_bytes if memory else None,
@@ -148,6 +149,8 @@ def benchmark():
         for name in ("diagonal", "isotropic")
     }
     runs["gmres_isotropic_48_restart4"] = _measure("gmres", "isotropic", 48, *inputs, reference, restart=4)
+    runs["gmres_diffusion_48_restart4"] = _measure("gmres", "diffusion", 48, *inputs, reference, restart=4)
+    runs["gmres_diffusion_48_rank4"] = _measure("gmres", "diffusion", 48, *inputs, reference, rank=4)
     runs["source_iteration_isotropic_512"] = _measure("source_iteration", "isotropic", 512, *inputs, reference)
     checks = {}
     for key, run in runs.items():

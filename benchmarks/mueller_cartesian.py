@@ -111,14 +111,18 @@ class Fixture:
     jones: np.ndarray
     table: np.ndarray
     restricted: bool = False
+    angular_rank: int | None = None
 
     def solver_options(self):
-        if not self.restricted:
-            return {}
-        return {"mueller_active_cells": 4, "mueller_preconditioner": "isotropic"}
+        options = {}
+        if self.restricted:
+            options.update(mueller_active_cells=4, mueller_preconditioner="isotropic")
+        if self.angular_rank is not None:
+            options["mueller_angular_rank"] = self.angular_rank
+        return options
 
 
-def _fixture(restricted=False):
+def _fixture(restricted=False, angular_rank=None):
     shape = (2, 2, 2)
     spacing = np.array([0.8, 1.1, 0.65])
     lower = np.indices(shape).reshape(3, -1).T * spacing
@@ -139,7 +143,8 @@ def _fixture(restricted=False):
     cosine = np.linspace(-1, 1, 13)
     jones = _jones_nodes(cosine)
     return Fixture(shape, spacing, centres, lower, directions, np.full(len(directions), 4 * np.pi / len(directions)),
-                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones), restricted)
+                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones),
+                   restricted, angular_rank)
 
 
 def _material(fixture, parameters, array):
@@ -331,8 +336,8 @@ def _rayleigh_and_conservative(fixture, linear_solver):
     }
 
 
-def benchmark(*, linear_solver="gmres", oblique_sweep=False, restricted=False):
-    fixture = _fixture(restricted)
+def benchmark(*, linear_solver="gmres", oblique_sweep=False, restricted=False, angular_rank=None):
+    fixture = _fixture(restricted, angular_rank)
     validate_mueller_table(fixture.cosine, fixture.table)
     model, geometry_bytes = _model(fixture, linear_solver, oblique_sweep)
     parameters = np.zeros(len(_PARAMETER_NAMES))
@@ -451,11 +456,17 @@ def main():
     )
     parser.add_argument("--restricted", action="store_true",
                         help="scatter in four voxels, with restricted GMRES and isotropic preconditioning")
+    parser.add_argument("--angular-rank", type=int, help="Restrict the GMRES basis to this many angular modes per cell")
     args = parser.parse_args()
-    if args.restricted and args.linear_solver != "gmres":
-        parser.error("--restricted requires gmres")
+    if (args.restricted or args.angular_rank is not None) and args.linear_solver != "gmres":
+        parser.error("--restricted and --angular-rank require gmres")
+    if args.angular_rank is not None and not 1 <= args.angular_rank <= 24:
+        parser.error("use 1 to 24 modes to cover both the six- and eight-direction fixtures")
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep, restricted=args.restricted)
+    report = benchmark(
+        linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep,
+        restricted=args.restricted, angular_rank=args.angular_rank,
+    )
     encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     if args.report is not None:

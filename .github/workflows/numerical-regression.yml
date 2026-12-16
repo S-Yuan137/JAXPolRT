@@ -36,6 +36,7 @@ jobs:
       - run: python benchmarks/scattering_decimal_audit.py --strict --report benchmarks/results/local/scattering_decimal_report.json
       - run: python -m benchmarks.mueller_cartesian --report benchmarks/results/local/mueller_cartesian_report.json
       - run: python -m benchmarks.mueller_cartesian --restricted --oblique-sweep --report benchmarks/results/local/mueller-restricted.json
+      - run: python -m benchmarks.mueller_cartesian --angular-rank 9 --oblique-sweep --report benchmarks/results/local/mueller-angular.json
       - run: python benchmarks/mueller_thick.py --strict --report benchmarks/results/local/mueller-thick.json
       - run: python -m benchmarks.aligned_cartesian --report benchmarks/results/local/aligned_cartesian_report.json
       - uses: actions/upload-artifact@v4

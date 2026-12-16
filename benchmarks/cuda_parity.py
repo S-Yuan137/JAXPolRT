@@ -32,6 +32,15 @@ def compare(directory, *, large):
         expected = "cpu" if name.endswith("-cpu") else "gpu"
         if result["platform"] != expected or not result.get("converged", result.get("finite")):
             raise ValueError(f"{name} needs a converged {expected} result")
+        if name.startswith(("rank-", "dense-", "short-", "mueller-8-sweep-")):
+            rank = 9 if name.startswith("rank-") else None
+            restart = 4 if name.startswith("short-") else 24
+            if result["mueller_angular_rank"] != rank or result["krylov_restart"] != restart:
+                raise ValueError(f"{name} has an unexpected angular rank or GMRES restart")
+        if name.startswith("thick-"):
+            pre = name.split("-")[2]
+            if result["mueller_preconditioner"] != pre or result["krylov_restart"] != 8:
+                raise ValueError(f"{name} has an unexpected preconditioner or restart")
         if name.startswith("core-"):
             count = result["nonzero_scattering_cells"]
             bound = count if "-restricted-" in name else None
@@ -44,7 +53,7 @@ def compare(directory, *, large):
             first = read(left, geometry)
             second = read(right, right_geometry or geometry)
             for key in ("fixture", "grid_shape", "quadrature", "operation", "jax", "precision",
-                        "catalog_sha256", "nonzero_scattering_cells"):
+                        "catalog_sha256", "nonzero_scattering_cells", "cell_y_tau_range", "albedo_range"):
                 if first.get(key) != second.get(key):
                     raise ValueError(f"mismatched {key}")
             for key in ("camera_stokes_iquv", "gradient"):
@@ -70,12 +79,19 @@ def compare(directory, *, large):
     pair("mueller-sweep", "mueller-8-sweep-cpu", "mueller-8-sweep-cuda", "sweep")
     for mode in ("full", "restricted"):
         pair(f"core-8-{mode}", f"core-8-{mode}-cpu", f"core-8-{mode}-cuda", "sweep")
+    pair("rank-8", "rank-8-cpu", "rank-8-cuda", "sweep")
+    for pre in ("isotropic", "diffusion"):
+        pair(f"thick-12-{pre}", f"thick-12-{pre}-cpu", f"thick-12-{pre}-cuda", "streamed")
     for backend in ("cpu", "cuda"):
+        pair(f"rank-8-{backend}", f"mueller-8-sweep-{backend}", f"rank-8-{backend}", "sweep")
+        pair(f"thick-12-{backend}", f"thick-12-isotropic-{backend}", f"thick-12-diffusion-{backend}", "streamed")
         pair(f"core-8-{backend}", f"core-8-full-{backend}", f"core-8-restricted-{backend}", "sweep")
         pair(f"mueller-sweep-{backend}", f"mueller-8-oblique-{backend}", f"mueller-8-sweep-{backend}",
              "streamed", "sweep")
     pair("rayleigh-repeat-12", "rayleigh-cartesian-12-cuda", "rayleigh-repeat-12", "streamed")
     if large:
+        for mode in ("rank", "short"):
+            pair(f"{mode}-20-cuda", "dense-20-cuda", f"{mode}-20-cuda", "sweep")
         pair("core-20-cuda", "core-20-full-cuda", "core-20-restricted-cuda", "sweep")
         pair("scalar-camera", "scalar-cpu", "scalar-cuda")
         pair("mueller-14-sweep", "mueller-14-gmres", "mueller-14-sweep", "streamed", "sweep")

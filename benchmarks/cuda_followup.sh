@@ -125,6 +125,11 @@ for platform in cpu cuda; do
   oblique=(--fixture mueller-cartesian --size 8 --polar 2 --azimuth 4)
   measure "mueller-8-oblique-$platform" "$platform" --geometry compare "${oblique[@]}" || :
   measure "mueller-8-sweep-$platform" "$platform" --geometry sweep "${oblique[@]}" || :
+  measure "rank-8-$platform" "$platform" --geometry sweep "${oblique[@]}" --mueller-angular-rank 9 || :
+  for pre in isotropic diffusion; do
+    measure "thick-12-$pre-$platform" "$platform" --fixture mueller-cartesian --geometry streamed \
+      --size 12 --thick-cloud --cartesian-axes --krylov-restart 8 --mueller-preconditioner "$pre" || :
+  done
   for mode in full restricted; do
     measure "core-8-$mode-$platform" "$platform" --geometry sweep "${oblique[@]}" --scattering-core "$mode" || :
   done
@@ -152,6 +157,10 @@ if [[ "$profile" == large ]]; then
     measure "core-20-$mode-cuda" cuda --fixture mueller-cartesian --geometry sweep \
       --size 20 --polar 4 --azimuth 8 --scattering-core "$mode" || :
   done
+  dense=(--fixture mueller-cartesian --geometry sweep --size 20 --polar 4 --azimuth 8)
+  measure dense-20-cuda cuda "${dense[@]}" || :
+  measure rank-20-cuda cuda "${dense[@]}" --mueller-angular-rank 9 || :
+  measure short-20-cuda cuda "${dense[@]}" --krylov-restart 4 || :
   # Stop increasing grid size only for the solver that failed.
   for solver in source_iteration gmres bicgstab; do
     for side in 14 24 32; do
