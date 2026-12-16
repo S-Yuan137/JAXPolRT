@@ -115,6 +115,28 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
     assert not refused.exists()
 
 
+def test_dense_mueller_tutorial_with_angular_and_diffusion_corrections(tmp_path):
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    runpy.run_path(str(examples / "mueller_scattering_scene.py"))["make_scene"](tmp_path)
+    source = examples / "mueller_scattering.toml"
+    path = tmp_path / "scene.toml"
+    path.write_text(source.read_text().replace("../build/mueller_scattering/", ""))
+    options = ('illumination.mueller_preconditioner="diffusion"', "illumination.mueller_angular_rank=9")
+    output = tmp_path / "products.npz"
+    main(["forward", "--config", str(path), "--set", options[0], "--set", options[1]])
+    reference = run_forward(load_config(path))
+    with np.load(output, allow_pickle=False) as archive:
+        config = json.loads(archive["metadata_json"].item())["config"]["illumination"]
+        assert config["mueller_angular_rank"] == 9 and config["mueller_preconditioner"] == "diffusion"
+        assert archive["illumination_converged"].all()
+        full = reference["illumination_diffuse_iquv"]
+        np.testing.assert_allclose(
+            archive["illumination_diffuse_iquv"], full, atol=5e-12 * np.max(abs(full)), rtol=5e-9, equal_nan=False,
+        )
+    with pytest.raises(ValueError, match="mueller_angular_rank"):
+        load_config(path, ("illumination.mueller_angular_rank=25",))
+
+
 def test_mueller_camera_vacuum_response_and_invalid_transport():
     shape = (1, 1, 1)
     directions = np.concatenate((np.eye(3), -np.eye(3)))

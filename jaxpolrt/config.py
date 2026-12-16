@@ -94,6 +94,7 @@ class IlluminationConfig:
     linear_solver: str = "gmres"
     mueller_preconditioner: str = "diagonal"
     mueller_active_cells: int | None = None
+    mueller_angular_rank: int | None = None
 
 
 @dataclass(frozen=True)
@@ -450,15 +451,19 @@ def _illumination_config(values, base):
         raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")
     solver = _choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", CARTESIAN_SOLVERS)
     preconditioner = _choice(
-        values.get("mueller_preconditioner", "diagonal"), f"{section}.mueller_preconditioner", ("diagonal", "isotropic"),
+        values.get("mueller_preconditioner", "diagonal"), f"{section}.mueller_preconditioner",
+        ("diagonal", "isotropic", "diffusion"),
     )
-    capacity = values.get("mueller_active_cells")
-    if phase != "mueller" and ("mueller_preconditioner" in values or capacity is not None):
-        raise ValueError("illumination.mueller_preconditioner and mueller_active_cells require phase_function=mueller")
-    if capacity is not None:
-        capacity = _integer(capacity, f"{section}.mueller_active_cells", minimum=1)
-        if solver != "gmres":
-            raise ValueError("illumination.mueller_active_cells requires linear_solver=gmres")
+    if phase != "mueller" and any(key.startswith("mueller_") for key in values):
+        raise ValueError("illumination.mueller_* controls require phase_function=mueller")
+    if preconditioner == "diffusion" and solver == "source_iteration":
+        raise ValueError("illumination.mueller_preconditioner=diffusion requires gmres or bicgstab")
+    restrictions = {}
+    for key in ("mueller_active_cells", "mueller_angular_rank"):
+        if values.get(key) is not None:
+            if solver != "gmres":
+                raise ValueError(f"illumination.{key} requires linear_solver=gmres")
+            restrictions[key] = _integer(values[key], f"{section}.{key}", minimum=1)
     optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
     opacities = {}
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
@@ -475,6 +480,8 @@ def _illumination_config(values, base):
         opacities[key] = value
 
     directions, weights = _angular_quadrature(values, section)
+    if restrictions.get("mueller_angular_rank", 0) > 4 * (6 if directions is None else len(directions)):
+        raise ValueError("illumination.mueller_angular_rank cannot exceed four times the number of directions")
 
     boundary_direction = values.get("boundary_direction")
     boundary_angle = _optional_number(values, section, "boundary_half_angle_deg", positive=True)
@@ -505,7 +512,7 @@ def _illumination_config(values, base):
         krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
         linear_solver=solver,
         mueller_preconditioner=preconditioner,
-        mueller_active_cells=capacity,
+        **restrictions,
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
@@ -971,7 +978,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             illumination.pop("linear_solver")
         if illumination["mueller_preconditioner"] == "diagonal":
             illumination.pop("mueller_preconditioner")
-        if illumination["mueller_active_cells"] is None:
-            illumination.pop("mueller_active_cells")
+        for key in ("mueller_active_cells", "mueller_angular_rank"):
+            if illumination[key] is None:
+                illumination.pop(key)
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

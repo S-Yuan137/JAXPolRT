@@ -25,23 +25,15 @@ def _rotate_column(column, rotations, k):
     return lax.fori_loop(0, k, rotate, column)
 
 
-def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
-    """Solve A x = b by right preconditioning, returning the true relative residual.
-
-    Called inside custom_linear_solve for real, nonzero, scaled right-hand
-    sides only. See Saad & Schultz (1986), doi:10.1137/0907058. Row storage
-    allows the final update to use the entire basis without extracting a
-    second array of almost the same size. Only the next direction is separate.
-    """
-    m = min(rhs.size, restart)
-    dtype = rhs.dtype
-    rhs_norm = jnp.linalg.norm(rhs)
-    target = tol * rhs_norm
+def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart):
+    """One right-preconditioned Arnoldi cycle for a nonzero residual."""
+    m = min(residual.size, restart)
+    dtype = residual.dtype
 
     def arnoldi(state):
         k, direction, basis, triangular_t, rotations, g = state
         basis = lax.dynamic_update_index_in_dim(basis, direction, k, axis=0)
-        image = matvec(apply_inverse(direction.reshape(rhs.shape))).ravel()
+        image = matvec(apply_inverse(direction.reshape(residual.shape))).ravel()
 
         # Two classical Gram-Schmidt passes. Unused rows are exactly zero.
         entries = _dot(basis, image)
@@ -67,17 +59,31 @@ def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
         k, *_, g = state
         return (k < m) & (jnp.abs(g[k]) > target)
 
+    # Identity padding completes the small triangular solve. Its unused
+    # coefficients multiply zero rows in the basis, even on early exit.
+    initial = (
+        0, (residual / magnitude).ravel(), jnp.zeros((m, residual.size), dtype),
+        jnp.eye(m, dtype=dtype), jnp.zeros((m, 2), dtype), jnp.zeros(m + 1, dtype).at[0].set(magnitude),
+    )
+    _, _, basis, triangular_t, _, g = lax.while_loop(needs_direction, arnoldi, initial)
+    y = solve_triangular(triangular_t.T, g[:-1])
+    return apply_inverse(_dot(y, basis).reshape(residual.shape))
+
+
+def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
+    """Solve A x = b by right preconditioning, returning the true relative residual.
+
+    Called inside custom_linear_solve for real, nonzero, scaled right-hand
+    sides only. See Saad & Schultz (1986), doi:10.1137/0907058. Row storage
+    allows the final update to use the entire basis without extracting a
+    second array of almost the same size. Only the next direction is separate.
+    """
+    rhs_norm = jnp.linalg.norm(rhs)
+    target = tol * rhs_norm
+
     def cycle(state):
         count, x, residual, magnitude = state
-        # Identity padding completes the small triangular solve. Its unused
-        # coefficients multiply zero rows in the basis, even on early exit.
-        initial = (
-            0, (residual / magnitude).ravel(), jnp.zeros((m, rhs.size), dtype),
-            jnp.eye(m, dtype=dtype), jnp.zeros((m, 2), dtype), jnp.zeros(m + 1, dtype).at[0].set(magnitude),
-        )
-        _, _, basis, triangular_t, _, g = lax.while_loop(needs_direction, arnoldi, initial)
-        y = solve_triangular(triangular_t.T, g[:-1])
-        x = x + apply_inverse(_dot(y, basis).reshape(rhs.shape))
+        x = x + _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart)
         # A restart and final acceptance use the physical equation, never
         # the rotated least-squares estimate or a preconditioned residual.
         residual = rhs - matvec(x)
@@ -93,9 +99,9 @@ def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
 
 
 def _source_iteration(matvec, rhs, tol, steps, correction=None):
-    """Stationary iteration on A = I - T, retaining no angular basis.
+    """Iterate on the full residual of A = I - T with an optional correction.
 
-    The optional local inverse acts on the true residual. For the adjoint,
+    For the adjoint,
     custom_linear_solve supplies the transpose of A. The iteration count
     and all earlier radiation fields remain outside the AD tape.
     """
@@ -115,40 +121,54 @@ def _source_iteration(matvec, rhs, tol, steps, correction=None):
 
 
 def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose):
-    """Block elimination when A = [[B, 0], [C, I]] in the selected basis.
+    """Eliminate the complement of an orthonormal subspace.
 
-    Only the Arnoldi vectors are restricted. Keeping the full A in
-    custom_linear_solve preserves derivatives of the zero columns of A-I.
+    For A = I - T and P = expand @ pack, solve (I - T P) z = r
+    or its transpose. This is exact for the scattering cell restriction.
+    An angular projection instead uses the solve to correct the full
+    residual once per restart. The implicit derivatives always use A.
     """
-    pack, expand = restriction
+    pack, expand, projected = restriction
     norm = jnp.linalg.norm(rhs)
-    if transpose:
-        # x_P = b_P, B^T x_S = b_S - C^T b_P.
-        passive = rhs - expand(pack(rhs))
-        reduced = pack(rhs - matvec(passive))
-    else:
-        reduced = pack(rhs)
 
     def iterate(b):
-        # In the adjoint, C^T b_P can make the restricted RHS larger
-        # than the full one. Respect both residual targets.
         scale = jnp.max(jnp.abs(b))
         unit = b / scale
-        target = tol * jnp.minimum(1, (norm / scale) / jnp.linalg.norm(unit))
+
+        def inverse(y):
+            return pack(apply_inverse(expand(y)))
+
+        if projected is not None:
+            # A full sweep checks the residual after the angular update.
+            # Avoid a redundant transport just to check its projection.
+            return scale * _gmres_update(
+                projected[transpose], unit, jnp.linalg.norm(unit), inverse, tol * norm / scale, restart,
+            )
+        # A large transpose RHS can require a tighter inner solve.
+        target = tol * ((norm / scale) / jnp.linalg.norm(unit))
         x, _ = scattering_gmres(
-            lambda y: pack(matvec(expand(y))), unit, lambda y: pack(apply_inverse(expand(y))),
-            target, restart, maxiter,
+            lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter,
         )
         return x * scale
 
-    selected = lax.cond(jnp.any(reduced != 0), iterate, jnp.zeros_like, reduced)
-    x = expand(selected)
-    if transpose:
-        x = x + passive
-    else:
-        # x_P = b_P - C x_S. Leave the selected iterate unchanged.
-        remainder = rhs - matvec(x)
-        x = x + (remainder - expand(pack(remainder)))
+    def correction(residual):
+        if transpose:
+            # A projected transpose has identity rows on the complement.
+            passive = residual - expand(pack(residual))
+            reduced = pack(residual - matvec(passive))
+        else:
+            reduced = pack(residual)
+
+        selected = lax.cond(jnp.any(reduced != 0), iterate, jnp.zeros_like, reduced)
+        x = expand(selected)
+        if transpose:
+            return x + passive
+        remainder = residual - matvec(x)
+        return x + (remainder - expand(pack(remainder)))
+
+    if projected is not None:
+        return _source_iteration(matvec, rhs, tol, maxiter, correction)
+    x = correction(rhs)
     return x, jnp.linalg.norm(rhs - matvec(x)) / norm
 
 

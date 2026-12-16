@@ -190,6 +190,52 @@ def test_mueller_active_cells_preserve_vacuum_response_and_passive_adjoint():
     assert all(np.isnan(x).all() for x in (value, tangent, adjoint))
 
 
+def test_mueller_angular_rank_keeps_polarization_and_its_phase_derivative():
+    directions = np.concatenate((np.eye(3), -np.eye(3)))
+    q = np.tile([1., 2., 3.], 2) / 12
+    sigma = np.array([0.7, 0.9]).reshape(2, 1, 1)
+    paths = cell_center_ray_paths(sigma.shape, 1., directions)
+    boundary = np.tile([1., 0.1, 0., 0.], (6, 1))
+    boundary[0, 2] = 0.6  # Only the +x beam carries U.
+    base = np.zeros((3, 4, 4))
+    base[:, 0, 0] = 1.
+    conversion = np.zeros_like(base)
+    conversion[1, 2, 3], conversion[1, 3, 2] = 1., -1.
+    cosine, _ = validate_mueller_table([-1., 0., 1.], base + 0.4 * conversion)
+    target = (2, 0, 0, 0, 3)  # +z, first voxel, Stokes V
+    tol = 1e-12
+
+    def audit(strength, rank, cycles=32):
+        def field(s):
+            result = solve_mueller_cartesian(
+                1 - sigma, sigma, 1., directions, 4 * np.pi * q, paths, cosine, base + s * conversion,
+                incident_stokes=boundary, tol=tol, maxiter=cycles, mueller_angular_rank=rank,
+            )
+            return result.intensity, result.relative_residual
+
+        value, push, residual = jax.linearize(field, strength, has_aux=True)
+        seed = jnp.zeros_like(value).at[target].set(1.)
+        adjoint, = jax.linear_transpose(push, strength)(seed)
+        return value, push(jnp.ones_like(strength)), adjoint, residual
+
+    solve = jax.jit(audit, static_argnames=("rank", "cycles"))
+    # The unperturbed phase has rank one. At zero conversion only the
+    # transmitted incident U enters dV/ds, entirely outside that subspace.
+    field, tangent, adjoint, residual = solve(0., 1)
+    transmission = np.exp(-0.5)
+    expected = -sigma[0, 0, 0] * (1 - transmission) * q[0] * transmission * boundary[0, 2]
+    assert residual <= tol and abs(field[target]) < tol
+    np.testing.assert_allclose([tangent[target], adjoint], expected, rtol=0, atol=tol)
+
+    full, reduced = solve(0.4, None), solve(0.4, 1)
+    assert full[-1] <= tol and reduced[-1] <= tol and abs(full[0][target]) > 1e-3
+    for actual, reference in zip(reduced[:3], full[:3]):
+        np.testing.assert_allclose(actual, reference, atol=3e-12, rtol=3e-12, equal_nan=False)
+    # One rank-one solve cannot recover the missing polarization modes.
+    failed = solve(0.4, 1, cycles=1)
+    assert failed[-1] > tol and all(np.isnan(x).all() for x in failed[:3])
+
+
 def test_thick_high_albedo_slab_preserves_thermal_equilibrium_and_derivatives():
     mu, weights = np.polynomial.legendre.leggauss(8)
     n = 48
