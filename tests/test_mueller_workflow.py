@@ -50,12 +50,12 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         fields["density"][1] = 0.
         np.savez(tmp_path / "cloud.npz", **fields)
         solver_overrides += ("illumination.mueller_active_cells=18", 'illumination.mueller_preconditioner="isotropic"')
-    main([
+    cli = [
         "forward", "--config", str(path), *(arg for key in overrides for arg in ("--set", key)),
         "--set", model_override, "--set", f'illumination.volume_geometry="{geometry}"',
         *(arg for key in solver_overrides for arg in ("--set", key)),
-        "--set", f"run.output={json.dumps(str(output))}",
-    ])
+    ]
+    main([*cli, "--set", f"run.output={json.dumps(str(output))}"])
     config = load_config(path, (*overrides, model_override, *solver_overrides))
     with np.load(optical_model, allow_pickle=False) as optical:
         tables = {key: optical[key] for key in optical.files}
@@ -89,6 +89,23 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         direct[:, 2, 1, 0] = flux
         np.testing.assert_allclose(archive["illumination_direct_iquv"], direct, rtol=2e-14)
 
+    if solver == "gmres":
+        compact_path = tmp_path / "camera-only.npz"
+        main([
+            *cli, "--set", "illumination.mueller_camera_only=true",
+            "--set", f"run.output={json.dumps(str(compact_path))}",
+        ])
+        with np.load(output, allow_pickle=False) as full, np.load(compact_path, allow_pickle=False) as compact:
+            settings = json.loads(compact["metadata_json"].item())["config"]
+            assert config_from_mapping(settings).illumination.mueller_camera_only
+            assert compact["illumination_converged"].all() and compact["illumination_camera_valid"].all()
+            assert np.max(compact["illumination_relative_residual"]) <= 1e-10
+            for name in ("illumination_diffuse_iquv", "illumination_direct_iquv", "illumination_contrast_iquv"):
+                expected = full[name]
+                np.testing.assert_allclose(
+                    compact[name], expected, atol=5e-12 * np.max(abs(expected)), rtol=5e-9, equal_nan=False,
+                )
+
     mapping = config_to_mapping(config)
     mapping["illumination"].pop("optical_model")
     mapping["illumination"]["volume_geometry"] = "explicit"
@@ -113,6 +130,29 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
     assert error.value.code == 2
     assert "normalize the sampled phase table" in capsys.readouterr().err.lower()
     assert not refused.exists()
+
+
+def test_mueller_camera_only_configuration_limits():
+    path = Path(__file__).resolve().parents[1] / "examples" / "mueller_scattering.toml"
+    enabled = "illumination.mueller_camera_only=true"
+    active = "illumination.mueller_active_cells=18"
+    for overrides, message in (
+        ((), "mueller_active_cells"),
+        ((active, "illumination.mueller_angular_rank=9"), "mueller_angular_rank"),
+        ((active, 'illumination.mueller_preconditioner="diffusion"'), "mueller_preconditioner"),
+        ((active, 'illumination.linear_solver="bicgstab"'), "gmres"),
+        ((active, "observation.los_axis=false", 'observation.los_axes=["+x","-x"]'), "one camera"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            load_config(path, (enabled, *overrides))
+    config = config_to_mapping(load_config(path, (enabled, active)))
+    config["lines"] = {"co": {
+        "mode": "escape_probability", "catalog": "co.dat", "transitions": [1],
+        "collider_fractions": {"1": 1.}, "escape_length_m": 1e13, "excitation_radiation": "illumination",
+        "line_velocity_min_m_s": -500., "line_velocity_max_m_s": 500., "line_channels": 5,
+    }}
+    with pytest.raises(ValueError, match="excitation_radiation"):
+        config_from_mapping(config)
 
 
 def test_dense_mueller_tutorial_with_angular_and_diffusion_corrections(tmp_path):

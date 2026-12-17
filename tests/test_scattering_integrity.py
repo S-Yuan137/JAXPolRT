@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from jaxpolrt import (
-    cell_center_ray_paths, render_rayleigh_cartesian, solve_mueller_cartesian, solve_rayleigh_cartesian,
+    cell_center_ray_paths, mueller_cartesian_emissivity, render_rayleigh_cartesian,
+    solve_mueller_camera, solve_mueller_cartesian, solve_rayleigh_cartesian,
     solve_rayleigh_slab, validate_mueller_table,
 )
 from jaxpolrt.rayleigh_slab import _solve_scattering_linear
@@ -188,6 +189,49 @@ def test_mueller_active_cells_preserve_vacuum_response_and_passive_adjoint():
     value, tangent, adjoint, residual = audit(reduced, sigma + 1e-30 * perturbation)
     assert residual > tol
     assert all(np.isnan(x).all() for x in (value, tangent, adjoint))
+
+
+def test_sparse_camera_preserves_vacuum_gradients_and_rejects_missing_scatterers():
+    # Ten ordinates exercise a partially filled final block in the implicit
+    # derivative. The target receives light scattered outside its camera ray.
+    tetra = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]]) / np.sqrt(3.)
+    directions = np.concatenate((np.eye(3), -np.eye(3), tetra))
+    incoming = np.linspace(.1, 1.3, 10)[:, None] * np.array([1., .1, -.2, .04])
+    weights = np.full(10, 4 * np.pi / 10)
+    table = np.stack([np.diag([1., 1., -1., -1.]), np.eye(4), np.eye(4)])
+    table[1, 0, 1] = table[1, 1, 0] = 0.4
+    table[1, 2:, 2:] = [[0.5, 0.3], [-0.3, 0.5]]
+    cosine, table = validate_mueller_table([-1., 0., 1.], table)
+    vacuum = (1, 1, 1)
+    alpha = jnp.full((2, 2, 2), .2).at[vacuum].set(0.)
+    sigma = jnp.zeros_like(alpha).at[:, 1, 0].set(jnp.array([0.7, 1.4]))
+    rays = cell_center_ray_paths(alpha.shape, 1., directions)
+
+    def signal(scattering, compact, cycles=32):
+        args = (alpha, scattering, 1.6, directions, weights, rays, cosine, table)
+        opts = dict(incident_stokes=incoming, tol=1e-12, maxiter=cycles)
+        if compact:
+            result = solve_mueller_camera(*args, **opts, direction=directions[1], mueller_active_cells=2)
+            emissivity = result.emissivity
+        else:
+            result = solve_mueller_cartesian(*args, **opts)
+            emissivity = mueller_cartesian_emissivity(
+                alpha, scattering, 1.6, result.intensity, directions, weights, directions[1], cosine, table,
+            )
+        return emissivity[1, 1, 0] @ jnp.array([1., .3, -.5, .4]), result.converged
+
+    evaluate = jax.jit(jax.value_and_grad(signal, has_aux=True), static_argnums=(1, 2))
+    for cloud in (sigma, sigma.at[0, 1, 0].set(0.), jnp.zeros_like(sigma)):
+        (value, ok), grad = evaluate(cloud, True, 32)
+        (reference, full_ok), expected = evaluate(cloud, False, 32)
+        assert ok and full_ok
+        np.testing.assert_allclose(value, reference, rtol=1e-10, atol=1e-12, equal_nan=False)
+        np.testing.assert_allclose(grad, expected, rtol=1e-10, atol=1e-12, equal_nan=False)
+        if cloud[1, 1, 0] > 0:
+            assert abs(grad[vacuum]) > 1e-5
+    for cloud, budget in ((sigma, 0), (sigma.at[vacuum].set(1e-30), 32)):
+        (value, ok), grad = evaluate(cloud, True, budget)
+        assert not ok and np.isnan(value) and np.isnan(grad).all()
 
 
 def test_mueller_angular_rank_keeps_polarization_and_its_phase_derivative():

@@ -2,7 +2,7 @@
 
 from operator import index
 
-from jax import lax
+from jax import lax, linear_transpose
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
 from jax.scipy.sparse.linalg import bicgstab
@@ -174,6 +174,7 @@ def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restric
 
 def _solve_scattering_linear(
     operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres", restriction=None,
+    eliminated_feedback=None,
 ):
     """Check the actual linear equations in primal, JVP and VJP solves.
 
@@ -244,13 +245,44 @@ def _solve_scattering_linear(
     # The implicit JVP invokes solve with db - dA x. The VJP invokes
     # transpose_solve. Neither derivative includes the preconditioner or
     # residual gate, which are numerical controls, not model coefficients.
-    solution, residual = lax.custom_linear_solve(
-        operator,
-        rhs,
-        solve=lambda matvec, vector: solve(matvec, vector, False),
-        transpose_solve=lambda matvec, vector: solve(matvec, vector, True),
-        has_aux=True,
-    )
+    if eliminated_feedback is None:
+        solution, residual = lax.custom_linear_solve(
+            operator,
+            rhs,
+            solve=lambda matvec, vector: solve(matvec, vector, False),
+            transpose_solve=lambda matvec, vector: solve(matvec, vector, True),
+            has_aux=True,
+        )
+    else:
+        # Retain the differential of a vanishing Schur complement. The
+        # homogeneous coordinate h=1 makes the boundary contribution linear.
+        # At the evaluation point the augmented operator is diag(A, 1).
+        # Its two blocks use independent units and only A needs iteration.
+        def append(x, h):
+            return jnp.concatenate((x.ravel(), h[None]))
+
+        def split(vector):
+            return vector[:-1].reshape(rhs.shape), vector[-1]
+
+        def augmented(vector):
+            x, h = split(vector)
+            return append(operator(x) - eliminated_feedback(x, h), h)
+
+        adjoint = linear_transpose(operator, rhs)
+
+        def block_solve(vector, transpose):
+            b, h = split(vector)
+            matvec = (lambda x: adjoint(x)[0]) if transpose else operator
+            x, residual = solve(matvec, b, transpose)
+            return append(x, h), residual
+
+        result, residual = lax.custom_linear_solve(
+            augmented, append(rhs, jnp.ones((), dtype=rhs.dtype)),
+            solve=lambda _, vector: block_solve(vector, False),
+            transpose_solve=lambda _, vector: block_solve(vector, True),
+            has_aux=True,
+        )
+        solution, _ = split(result)
     residual = lax.stop_gradient(residual)
     # A tangent with an easier right-hand side could otherwise converge
     # even though the primal state being differentiated was invalid.

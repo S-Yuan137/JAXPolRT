@@ -41,7 +41,9 @@ from .illumination_input import (
     prepare_aligned_optical_inputs,
     validate_mueller_table,
 )
-from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_emissivity, solve_mueller_cartesian
+from .mueller_cartesian import (
+    mueller_cartesian_emissivity, render_mueller_emissivity, solve_mueller_camera, solve_mueller_cartesian,
+)
 from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
 from .streamed_cartesian import is_cartesian_axis_rule
 
@@ -341,6 +343,7 @@ def _illumination_products(frequency, results):
 
 
 def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
+    model._validate_camera_only(len(prepared.views), include_mean_intensity)
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
 
@@ -406,6 +409,11 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             directions=jnp.asarray(stars.directions, dtype=dtype),
         )
     cosine, phase = _mueller_inputs(prepared, fields, dtype)
+    solve_mueller = solve_mueller_camera if model.mueller_camera_only else solve_mueller_cartesian
+    mueller_view = {}
+    if model.mueller_camera_only:
+        basis = prepared.views[0].camera.basis
+        mueller_view = dict(direction=jnp.asarray(basis[2], dtype=dtype), sky_x=jnp.asarray(basis[0], dtype=dtype))
 
     def band(data):
         nu, alpha, sigma, power, faces, matrix = data
@@ -442,14 +450,14 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                 # The Rayleigh moments already include the direct beam.
                 mean_intensity = solution.moments[..., :3].sum(axis=-1)
         else:
-            solution = solve_mueller_cartesian(
+            solution = solve_mueller(
                 alpha, sigma, thermal, solve_directions, weights, paths, cosine, matrix,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_stokes=_unpolarized(incoming),
                 mueller_preconditioner=model.mueller_preconditioner, mueller_active_cells=model.mueller_active_cells,
                 mueller_angular_rank=model.mueller_angular_rank,
-                direct_flux=flux, direct_directions=star_directions,
+                direct_flux=flux, direct_directions=star_directions, **mueller_view,
             )
             angular_error = solution.angular_conservation_error
             if include_mean_intensity:
@@ -466,7 +474,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                         incident_intensity=background, sky_x=sky_x, return_contrast=True,
                     )
             else:
-                emissivity = mueller_cartesian_emissivity(
+                emissivity = solution.emissivity if model.mueller_camera_only else mueller_cartesian_emissivity(
                     alpha, sigma, thermal, solution.intensity, directions, weights, photon, cosine, matrix,
                     direct_flux=flux, direct_directions=star_directions, sky_x=sky_x,
                 )

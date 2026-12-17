@@ -95,6 +95,25 @@ class IlluminationConfig:
     mueller_preconditioner: str = "diagonal"
     mueller_active_cells: int | None = None
     mueller_angular_rank: int | None = None
+    mueller_camera_only: bool = False
+
+    def _validate_camera_only(self, view_count, include_mean_intensity):
+        """Check the compact solve against the requested illumination products."""
+        if not self.mueller_camera_only:
+            return
+        key = "illumination.mueller_camera_only"
+        if self.phase_function != "mueller" or self.linear_solver != "gmres":
+            raise ValueError(f"{key} requires phase_function=mueller and linear_solver=gmres")
+        if self.mueller_active_cells is None:
+            raise ValueError(f"{key} requires an explicit mueller_active_cells bound")
+        if self.mueller_angular_rank is not None:
+            raise ValueError(f"{key} is incompatible with mueller_angular_rank")
+        if self.mueller_preconditioner not in ("diagonal", "isotropic"):
+            raise ValueError(f"{key} requires mueller_preconditioner=diagonal or isotropic")
+        if view_count != 1:
+            raise ValueError(f"{key} requires exactly one camera view")
+        if include_mean_intensity:
+            raise ValueError(f"{key} cannot supply the mean intensity required by excitation_radiation=illumination")
 
 
 @dataclass(frozen=True)
@@ -512,6 +531,7 @@ def _illumination_config(values, base):
         krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
         linear_solver=solver,
         mueller_preconditioner=preconditioner,
+        mueller_camera_only=_boolean(values.get("mueller_camera_only", False), f"{section}.mueller_camera_only"),
         **restrictions,
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
@@ -874,6 +894,13 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         line is not None and line.dust_kappa_i_m2_kg is not None for line in (zeeman, *lines)
     ):
         raise ValueError("observation.dust_frequencies_hz is required for standalone dust")
+    illumination = None
+    if has_illumination:
+        illumination = _illumination_config(_section(mapping, "illumination", IlluminationConfig), base)
+        illumination._validate_camera_only(
+            len(observation.los_axes) if observation.los_axes else 1,
+            any(line.excitation_radiation == "illumination" for line in lines),
+        )
     run = _section(mapping, "run", RunConfig)
     return ForwardConfig(
         input=_input_config(_section(mapping, "input", InputConfig), base),
@@ -888,10 +915,7 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         ),
         schema_version=version,
         lines=lines,
-        illumination=(
-            _illumination_config(_section(mapping, "illumination", IlluminationConfig), base)
-            if has_illumination else None
-        ),
+        illumination=illumination,
     )
 
 
@@ -978,6 +1002,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             illumination.pop("linear_solver")
         if illumination["mueller_preconditioner"] == "diagonal":
             illumination.pop("mueller_preconditioner")
+        if not illumination["mueller_camera_only"]:
+            illumination.pop("mueller_camera_only")
         for key in ("mueller_active_cells", "mueller_angular_rank"):
             if illumination[key] is None:
                 illumination.pop(key)
