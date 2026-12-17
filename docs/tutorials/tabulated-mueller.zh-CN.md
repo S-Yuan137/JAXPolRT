@@ -305,3 +305,31 @@ CPU FP64 下两个频段均收敛，漫射图的最大差值为参考峰值的 $
 * 内存紧张时先试 `krylov_restart = 4`。如果短重启导致迭代停滞，恢复原重启长度，再试 `mueller_angular_rank = 9`。本例有六个方向，每个 GMRES 向量为每个体素保存 9 个系数，完整基需要 24 个。求解结果仍包含全部六个方向的 IQUV。
 * 高反照率、高光深时，在相同迭代预算下对比 `"diffusion"` 和 `"isotropic"`。扩散修正耦合相邻体素，在透明区域可能增加开销。
 * 保持容差不变。完整残差未达标时，提高秩或移除此设置，与参考解重新对照。逐项检查较弱的偏振分量和将要使用的梯度。[求解公式与适用范围](../scattering_scalability.zh-CN.md#稠密角度场和高光深)
+
+## 8. 为局部散射云体生成单视角图像
+
+先按第 6 步生成 `masked.npz` 和 `full.npz`。这个例子的 27 个体素中有 18 个参与散射。使用自己的云体时，逐频段统计 `density * kappa_sca_m2_kg` 非零的体素数，弱散射体素也要计入，取各频段的最大值。输入文件中仍须保留原有的吸收和发射体素。
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set illumination.mueller_active_cells=18 \
+  --set illumination.mueller_camera_only=true \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set 'run.output="../build/mueller_scattering/camera.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "camera"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as d:
+        assert d["illumination_converged"].all() and d["illumination_camera_valid"].all()
+        print(name, d["illumination_relative_residual"])
+        images.append(d["illumination_diffuse_iquv"])
+print(np.max(abs(images[1] - images[0])) / np.max(abs(images[0])))
+PY
+```
+
+这个 CPU FP64 例子的最大差值约为参考峰值的 $4.63\times10^{-12}$。紧凑求解检查选中体素的残差，完整求解检查整个方向场，因此两个残差可有差别，两者均须收敛。直达星光图和边界处理保持不变。
+
+只有单个观测方向且散射区域较小时，可以使用此模式。选择 GMRES 和 `"diagonal"` 或 `"isotropic"`，省略 `mueller_angular_rank`。如需漫射平均强度驱动激发、多视角或跨散射区域变化的高阶导数，请移除 `mueller_camera_only`。新增散射体素的系数再小，也可能超过上限，应在改动云体前增加容量。[如何保留零散射处的一阶导数](../scattering_scalability.zh-CN.md#局部散射与单相机求解)

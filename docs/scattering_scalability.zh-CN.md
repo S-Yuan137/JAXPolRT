@@ -88,6 +88,28 @@ $$
 
 以上修正与投影是本项目的数值设计，参考了[扩散加速，Larsen 1984](https://doi.org/10.1080/00411458408211656)、[切比雪夫迭代，Barrett 等 第 2.3.9 节](https://www.netlib.org/templates/templates.pdf)、[低秩逼近，Eckart & Young 1936](https://doi.org/10.1007/BF02288367) 和 [GMRES，Saad & Schultz 1986](https://doi.org/10.1137/0907058)。[操作示例](tutorials/tabulated-mueller.zh-CN.md) · [实测结果](../benchmarks/extreme_mueller.zh-CN.md)
 
+### 局部散射与单相机求解
+
+单个 Mueller 视角可以同时设置 `mueller_camera_only = true` 和 `mueller_active_cells = K`。使用 GMRES 和 `"diagonal"` 或 `"isotropic"` 预条件，省略 `mueller_angular_rank`。当 $K\ll N$ 且方向很多时，这种模式最有用。稠密云体、多视角以及需要漫射平均强度驱动谱线激发的模型请保留默认求解。配置阶段会拒绝不支持的组合。
+
+把离散散射响应写为 $T=\Lambda\sigma P$，角度求积权重已包含在 $P$ 内。$b$ 包含入射边界、热辐射和直达光照明项。$R$ 提取选中体素，$E=R^T$，$Q=I-ER$。未选中体素的散射系数严格为零，因而 $TQ=0$。在给定离散下可用[分块消元](https://doi.org/10.1007/b105056)精确得到
+
+$$
+B=I-RTE,\quad By=Rb,\quad z=Q(b+TEy),\quad I_{\rm diff}=Ey+z.
+$$
+
+GMRES 向量、迭代解和右端项各有 $4AK$ 个分量。给定相机方向后，逐方向重建剩余体素的强度，累加相机散射贡献，并对全网格检查 Stokes 偏振锥。相对残差为 $\|Rb-By\|/\|Rb\|$，零右端项的零解记为 0。重建在精确算术下满足其余方程，因此该残差是完整相对残差的上界。API 返回 $4N$ 个发射率分量及诊断信息。输入边界图、显式射线路径、标量局域反馈、相矩阵和编译器工作区仍需内存。大规模开放网格建议使用流式路径或扫描。
+
+**零散射系数也可以有非零导数。** 原先不散射的体素被扰动后，会改变抵达散射区的光。一阶变化包含第三项
+
+$$
+B\,\delta y=R\,\delta b+R\,\delta T\,E y+R\Lambda\,\delta\sigma\,P z.
+$$
+
+隐式算子保留反馈 $R T Q(h b+T E y)$，另设恒等方程 $h=1$，从而保持对 $(y,h)$ 的线性。该反馈在计算点为零，其微分给出上式最后一项。正向、切向和转置 GMRES 均只需对 $B$ 或 $B^T$ 迭代，各自检查残差。求导时每批最多重建八个入射方向，重复计算出射方向上的传播。相机源项中，未选中体素的强度与 $\sigma=0$ 相乘，因此可固定这部分强度，同时保留它与 $\delta\sigma$ 的乘积。重算可能增加求导耗时。
+
+跨越散射区域变化的高阶导数请使用完整求解器。有限改动云体前应重新计数，实际激活一个体素可能需要提高上限。舍弃很小的正散射系数会改变物理问题。[JAX 隐式微分](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [独立相机和间接照明导数对照](../benchmarks/mueller_cartesian.py) · [实测结果](../benchmarks/extreme_mueller.zh-CN.md#单视角稀疏相机)
+
 ## 方程收敛之外的精度
 
 残差达到验收要求表明所构建线性问题的求解精度。微弱物理导数的精度还取决于构建 $\delta b-\delta A\,x$ 时的数值抵消和算子的条件数。

@@ -178,6 +178,24 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 
 <a id="working-memory-and-scaling"></a>
 
+### 不保存完整方向场的相机发射率
+
+单相机可用 `solve_mueller_camera`，材料、方向求积、传播路径和照明输入与完整求解器相同。`direction` 为**朝向观测者**的光子传播方向。`sky_x` 为正 Q 参考轴。`capacity` 必须覆盖 `sigma` 非零的全部体素。下列片段假设系数数组位于相同 XYZ 网格，且已准备相机射线。
+
+```python
+from jaxpolrt import render_mueller_emissivity, solve_mueller_camera
+
+source = solve_mueller_camera(
+    alpha, sigma, thermal, directions, weights, paths, cosine, table,
+    direction=photon, sky_x=sky_x, mueller_active_cells=capacity,
+)
+if not bool(source.converged):
+    raise RuntimeError("Invalid Mueller camera solution")
+image = render_mueller_emissivity(alpha + sigma, source.emissivity, camera_paths)
+```
+
+`source.emissivity` 形状为 `(nx, ny, nz, 4)`，同一视角所有相机分块可复用。漫射入射场传给求解器，相机边界传给渲染函数，直达星光图单独相加。配置运行时启用 `illumination.mueller_camera_only = true` 并填写 `illumination.mueller_active_cells`。[适用条件、求导范围及残差](scattering_scalability.zh-CN.md#局部散射与单相机求解)
+
 ## 工作内存和规模
 
 对于 $N$ 个体素、$A$ 个漫射方向和每条体素中心射线 $L$ 个线段，显式路径表需要 $O(ANL)$ 的索引和长度。开放规则网格可给定 `cell_size_m`，用 `ray_batch_size` 控制分块路径。轴向传输工作量约为 $O(AN)$，任意斜方向的全传输工作量约为 $O(ANL)$。漫射状态仍含 $4AN$ 个强度值，Krylov 向量的数量由 `krylov_restart` 控制。角度散射源计算约需 $O(NA^2)$，默认逐方向重用求解数组。设置 `oblique_sweep=True` 和 `cell_size_m` 时，改用一次矩阵乘法构造全部方向的源项。空间均匀的入射边界每个方向只保存一份。[传播方法与内存限制](scattering_scalability.zh-CN.md#斜向扫描) [照明内存控制](forward.zh-CN.md#illumination-memory-controls)

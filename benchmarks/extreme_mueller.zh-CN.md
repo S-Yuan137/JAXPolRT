@@ -101,3 +101,42 @@ done
 measure short-gradient --geometry sweep --size 20 --polar 4 --azimuth 8 --operation gradient \
   --repeats 3 --krylov-restart 4
 ```
+
+## 单视角稀疏相机
+
+[CPU 实测、完整对照与源码哈希](results/extreme_mueller_camera_report.json) · [方程和适用条件](../docs/scattering_scalability.zh-CN.md#局部散射与单相机求解) · [教程](../docs/tutorials/tabulated-mueller.zh-CN.md#8-为局部散射云体生成单视角图像)
+
+三种模式使用相同的有限光深散射核，外围体素保留发射和吸收。`full` 在完整网格上求解，`restricted` 仅缩减 Arnoldi 基，`camera` 还从常驻角度场中消去零散射体素。均用 FP64 GMRES，重启长度 24，最多 32 个周期，容差 $10^{-10}$。20³ 算例有 912 个散射体素、32 个方向，相机峰值光深 1.90。单个角度迭代向量从 8.192 MB 降到 0.934 MB，24 个向量组成的基从 196.61 MB 降到 22.41 MB。8³ 算例使用八个方向。计时包含 10×10 斜向 Stokes 相机。梯度针对吸收、散射和热辐射强度的全局对数缩放量。
+
+| 网格 | 运算 | 模式 | 编译 (s) | 热运行中位数 (s) | XLA 临时内存 (MB) | 峰值 RSS (MB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 8³ | `gradient` | `full` | 11.19 | 0.0342 | 4.98 | 629.2 |
+| 8³ | `gradient` | `restricted` | 14.63 | 0.0391 | 2.76 | 694.9 |
+| 8³ | `gradient` | `camera` | 12.02 | 0.0368 | 1.11 | 747.2 |
+| 20³ | `forward` | `full` | 4.38 | 2.7962 | 287.43 | 797.6 |
+| 20³ | `forward` | `restricted` | 6.85 | 2.3429 | 149.05 | 695.1 |
+| 20³ | `forward` | `camera` | 5.13 | 2.6707 | 31.83 | 583.7 |
+| 20³ | `gradient` | `full` | 10.96 | 7.7901 | 297.67 | 946.5 |
+| 20³ | `gradient` | `restricted` | 12.53 | 7.1971 | 159.29 | 839.5 |
+| 20³ | `gradient` | `camera` | 10.05 | 9.9861 | 35.78 | 778.9 |
+
+每行在共享主机上用独立进程绑定单个 CPU 核心，其他核心同时执行测试。20³ 同步热运行 3 次，8³ 运行 5 次。和 `restricted` 相比，20³ 上 `camera` 的含梯度临时内存估计降低 77.5%，重复传播使耗时增加 39%。8³ 上进程峰值 RSS 反而上升。RSS 包含 JAX 编译开销。显存和 GPU 耗时须在硬件上另测。
+
+20³ 相机最大差异不超过 I 峰值的 $1.62\times10^{-12}$，梯度最大差异小于梯度峰值的 $1.15\times10^{-12}$。计时场景的 V 为零。另用[独立双星参考](mueller_cartesian.py)验证非零 V，峰值为 0.00400。显式路径和斜向扫描均与逐体素射线求交、稠密解对照。将一个零散射体素的散射系数作加性扰动，使用步长 0.002 m⁻¹ 的四阶单侧差分核对整幅相机响应。四条相机射线中三条不穿过此体素，这三条射线的逐 Stokes 分量 JVP 相对误差均低于 $6.48\times10^{-10}$。[十方向回归](../tests/test_scattering_integrity.py)覆盖最后一个不满的方向块、真空、容量富余、容量不足及迭代预算耗尽。
+
+从仓库根目录运行以下命令。复现小型资源算例时用 `--size 8 --polar 2 --azimuth 4 --operation gradient --repeats 5`。
+
+```sh
+export OPENBLAS_NUM_THREADS=1 JAX_ENABLE_COMPILATION_CACHE=0
+python -m benchmarks.mueller_cartesian --restricted --camera-only --oblique-sweep \
+  --report /tmp/mueller-camera.json
+python -m benchmarks.mueller_cartesian --restricted --camera-only \
+  --report /tmp/mueller-camera-explicit.json
+for mode in full restricted camera; do
+  for op in forward gradient; do
+    python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry sweep \
+      --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3 \
+      --scattering-core "$mode" --report "/tmp/mueller-core-$mode-$op.json"
+  done
+done
+```

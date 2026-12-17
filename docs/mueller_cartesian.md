@@ -164,6 +164,24 @@ The result provides `intensity` on `(n_angle, nx, ny, nz, 4)` in the canonical s
 
 When tiling many camera rays, compute `mueller_cartesian_emissivity` once per viewing direction. It combines the diffuse field, thermal source, phase table and optional direct beams into a cell-grid emissivity with trailing IQUV. Pass that emissivity, scalar extinction and camera path tiles to `render_mueller_emissivity`. This avoids repeating the angular scattering calculation for every image tile. The configured forward workflow handles the band loop and camera preparation.
 
+### Camera emissivity without the complete angular field
+
+For a single camera, `solve_mueller_camera` takes the same material, quadrature, path and illumination inputs. Give `direction` the photon propagation vector **towards the observer**. `sky_x` is the positive-Q axis. Count every cell where `sigma` is nonzero in `capacity`. The following fragment assumes array-valued coefficients on the same XYZ grid and precomputed camera rays.
+
+```python
+from jaxpolrt import render_mueller_emissivity, solve_mueller_camera
+
+source = solve_mueller_camera(
+    alpha, sigma, thermal, directions, weights, paths, cosine, table,
+    direction=photon, sky_x=sky_x, mueller_active_cells=capacity,
+)
+if not bool(source.converged):
+    raise RuntimeError("Invalid Mueller camera solution")
+image = render_mueller_emissivity(alpha + sigma, source.emissivity, camera_paths)
+```
+
+`source.emissivity` has shape `(nx, ny, nz, 4)`. Reuse it across all ray tiles for that view. Pass the diffuse incident field to the solver and the camera boundary to the renderer. Add any direct stellar image separately. In configured runs set `illumination.mueller_camera_only = true` and `illumination.mueller_active_cells`. [Requirements, derivative scope and residual](scattering_scalability.md#one-camera-with-localized-scattering)
+
 ## Working memory and scaling
 
 For $N$ cells, $A$ diffuse directions and up to $L$ segments per cell-centre ray, explicit paths store $O(ANL)$ indices and lengths. An open regular grid can use `cell_size_m` with bounded batches controlled by `ray_batch_size`. Axial sweeps cost $O(AN)$ for the formal transport. General oblique sweeps cost approximately $O(ANL)$. The diffuse state still carries $4AN$ intensities and the number of Krylov vectors is controlled by `krylov_restart`. The angular scattering source costs about $O(NA^2)$. By default it reuses buffers direction by direction. With `oblique_sweep=True` and `cell_size_m`, one matrix product forms all directions together. A uniform boundary is stored once per ordinate. [Propagation and memory limits](scattering_scalability.md#oblique-sweeps) [Illumination memory controls](forward.md#illumination-memory-controls)

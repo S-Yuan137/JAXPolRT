@@ -322,6 +322,8 @@ For an existing FP64 oblique angular quadrature, try `--set 'illumination.volume
 
 On dense Mueller grids GMRES can reduce basis storage with `mueller_angular_rank`. For high optical depth compare `mueller_preconditioner = "diffusion"` (GMRES or BiCGSTAB) with `mueller_preconditioner = "isotropic"`. With exact zero scattering in part of the grid, GMRES also supports `mueller_active_cells` to reduce basis storage. [Mueller solver controls](scattering_scalability.md#mueller-solver-controls)
 
+For one view with localized scattering, add `mueller_camera_only = true` alongside `mueller_active_cells`. This keeps the configured camera products and skips the full angular output. Use GMRES with diagonal or isotropic preconditioning, no angular rank and no illumination-driven line excitation. [Worked example](tutorials/tabulated-mueller.md#8-render-one-view-of-a-scattering-core)
+
 To try the short recurrence on an existing configuration, use `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`.
 
 ### Tabulated polarized scattering

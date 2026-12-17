@@ -17,9 +17,10 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 
 在 `resources/parity.json` 核对四幅 Stokes 图和所选梯度后，再比较 `resources/` 下同名 JSON 的耗时与内存。各组运行五次同步热计时，包含正向成图和标量信号的梯度。应分别报告编译时间、热运行中位数、设备分配器实测峰值和编译器临时缓冲区估计。角度基缩减后仍会保留完整角度解，基向量的缩减倍数不能直接当做显存节省倍数。
 
-- 两档均对照 CPU 和 CUDA。8³ 散射核看 `core-8-full-*` 与 `core-8-restricted-*`。8³ 稠密云比较 `mueller-8-sweep-*` 和 `rank-8-*`，保持八个方向和 GMRES 重启长度 24，仅将完整角度基改成九个模态。
+- 两档均对照 CPU 和 CUDA。8³ 散射核用 `core-8-full-*` 分别核对 `core-8-restricted-*` 和 `core-8-camera-*`。后两者的散射体素数上限相同，只有 `camera` 的 `mueller_camera_only` 为真。比较后两组的耗时与实测显存，可单独判断仅输出相机结果的效果。
+- 8³ 稠密云比较 `mueller-8-sweep-*` 和 `rank-8-*`，保持八个方向和 GMRES 重启长度 24，仅将完整角度基改成九个模态。
 - 两档均在 12³ 高光深云上比较 `thick-12-isotropic-*` 与 `thick-12-diffusion-*`。采用六个轴向、重启长度 8、偏振入射，沿 y 的单格光深为 4–8，反照率约为 0.9999。该测试考察固定离散下的迭代效率，角度和空间分辨率的收敛性需要另行验证。
-- `large` 追加 20³、32 方向的 CUDA 对照。除 `core-20-*` 散射核外，稠密云用 `dense-20-cuda` 作基线，`rank-20-cuda` 只改角度模态数为 9，`short-20-cuda` 只改重启长度为 4。分别记录省显存的效果与耗时变化。
+- `large` 追加 20³、32 方向的 CUDA 对照。散射核重复 `core-20-{full,restricted,camera}-cuda` 三组。稠密云用 `dense-20-cuda` 作基线，`rank-20-cuda` 只改角度模态数为 9，`short-20-cuda` 只改重启长度为 4。分别记录显存与耗时变化。
 
 [脚本](cuda_followup.sh)从启动时的本地提交创建独立快照，不包含未提交的修改。运行中可继续更新原仓库。回传的压缩包名为 `jaxpolrt-cuda-<档位>-<提交前12位>.tar.gz`。`git-head.txt` 为实际测试提交，`git-head-at-exit.txt` 为结束时原仓库的提交，`python.txt` 记录 JAX 版本和与正向工作流一致的包源码 SHA-256。
 

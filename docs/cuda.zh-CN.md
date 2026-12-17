@@ -44,12 +44,14 @@ git switch extreme && git pull --ff-only && bash benchmarks/cuda_followup.sh lar
 
 | 档位 | 场景 | 对照报告 |
 | --- | --- | --- |
-| 两档 | 8³ 散射核 | `core-8-full-*` 与 `core-8-restricted-*` 比较 GMRES 基覆盖全网格和仅覆盖散射核的情况。 |
+| 两档 | 8³ 散射核 | 分别把 `core-8-restricted-*` 和 `core-8-camera-*` 与 `core-8-full-*` 对照。 |
 | 两档 | 8³ 稠密云，八个方向 | `mueller-8-sweep-*` 与 `rank-8-*` 分别用完整角度基和九个角度模态，重启长度均为 24。 |
 | 两档 | 12³ 高光深云，六个轴向，沿 y 的单格光深为 4–8 | `thick-12-isotropic-*` 与 `thick-12-diffusion-*` 比较局部和空间扩散预条件，重启长度均为 8。 |
-| `large` | 20³，32 个方向，仅 CUDA | 散射核比较 `core-20-full-cuda` 与 `core-20-restricted-cuda`。稠密云比较重启长度为 24 的 `dense-20-cuda` 和 `rank-20-cuda`，另用 `short-20-cuda` 测试完整角度基、重启长度为 4 的情况。 |
+| `large` | 20³，32 个方向，仅 CUDA | 散射核重复三种设置，报告为 `core-20-{full,restricted,camera}-cuda`。稠密云比较重启长度为 24 的 `dense-20-cuda` 和 `rank-20-cuda`，另用 `short-20-cuda` 测试完整角度基、重启长度为 4 的情况。 |
 
-资源测试对图像和梯度一起计时，分别记录编译耗时和五次同步热运行的耗时中位数。Mueller 对照覆盖四幅 Stokes 图和一个标量信号对吸收、散射、热辐射三个全局对数缩放量的导数。缩减 GMRES 基后仍需保留完整角度解。请同时查看目标显卡的分配器实测峰值和编译器的临时缓冲区估计。
+散射核算例中，`full` 在全网格求解。`restricted` 和 `camera` 的 `mueller_active_cells` 都等于实际参与散射的体素数，只有 `camera` 将 `mueller_camera_only` 设为真。对比后两组可衡量散射区域相同时，仅输出相机结果对显存的影响。外围体素仍参与吸收和发射。
+
+资源测试对图像和梯度一起计时，分别记录编译耗时和五次同步热运行的耗时中位数。Mueller 对照覆盖四幅 Stokes 图和一个标量信号对吸收、散射、热辐射三个全局对数缩放量的导数。仅缩减 GMRES 基仍需保留完整角度解。请同时查看目标显卡的分配器实测峰值和编译器的临时缓冲区估计。
 
 压缩包名带有测试档位和提交 SHA 前 12 位，分享前可自行检查，脚本不会自动上传。查看 `status.tsv` 获取命令退出码，查看 `resources/parity.json` 获取数值对照结果。CUDA 探针失败会停止设备测试。其他任务失败后，独立任务继续执行。测试不完整或失败时，脚本最终返回非零退出码。[详细复测说明](../benchmarks/cuda_handoff.md)
 

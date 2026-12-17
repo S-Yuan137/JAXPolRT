@@ -101,3 +101,42 @@ done
 measure short-gradient --geometry sweep --size 20 --polar 4 --azimuth 8 --operation gradient \
   --repeats 3 --krylov-restart 4
 ```
+
+## Single-view sparse camera
+
+[CPU measurements, full comparisons and hashes](results/extreme_mueller_camera_report.json) · [Equations and scope](../docs/scattering_scalability.md#one-camera-with-localized-scattering) · [Tutorial](../docs/tutorials/tabulated-mueller.md#8-render-one-view-of-a-scattering-core)
+
+The three modes solve the same finite-depth scattering core in an emitting and absorbing envelope. `full` uses the complete grid, `restricted` limits only the Arnoldi basis, and `camera` also eliminates the passive cells from the persistent angular state. All use FP64 GMRES with restart 24, up to 32 cycles and tolerance $10^{-10}$. The 20³ case has 912 scattering cells, 32 directions and peak camera depth 1.90. The angular iterate shrinks from 8.192 to 0.934 MB and the 24-vector basis from 196.61 to 22.41 MB. The 8³ case uses eight directions. Timings include the oblique 10×10 Stokes camera. Gradients are for global absorption, scattering and thermal intensity log scales.
+
+| Grid | Operation | Mode | Compile (s) | Warm median (s) | XLA temporaries (MB) | Peak RSS (MB) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 8³ | `gradient` | `full` | 11.19 | 0.0342 | 4.98 | 629.2 |
+| 8³ | `gradient` | `restricted` | 14.63 | 0.0391 | 2.76 | 694.9 |
+| 8³ | `gradient` | `camera` | 12.02 | 0.0368 | 1.11 | 747.2 |
+| 20³ | `forward` | `full` | 4.38 | 2.7962 | 287.43 | 797.6 |
+| 20³ | `forward` | `restricted` | 6.85 | 2.3429 | 149.05 | 695.1 |
+| 20³ | `forward` | `camera` | 5.13 | 2.6707 | 31.83 | 583.7 |
+| 20³ | `gradient` | `full` | 10.96 | 7.7901 | 297.67 | 946.5 |
+| 20³ | `gradient` | `restricted` | 12.53 | 7.1971 | 159.29 | 839.5 |
+| 20³ | `gradient` | `camera` | 10.05 | 9.9861 | 35.78 | 778.9 |
+
+Each row used a fresh pinned process on the shared CPU host, with other tests running concurrently. Timings use three synchronized warm runs at 20³ and five at 8³. Compared with `restricted`, `camera` reduced estimated gradient temporaries by 77.5% at 20³. The extra sweeps cost 39% more time. At 8³ it increased peak RSS. These process measurements include JAX compilation. GPU memory and timings require separate hardware measurements.
+
+At 20³ the maximum camera difference relative to peak I was $1.62\times10^{-12}$ or less and the maximum gradient difference was below $1.15\times10^{-12}$ of its peak. The timing scene has zero V. The [independent two-star reference](mueller_cartesian.py) has peak V of 0.00400. It checks both explicit paths and oblique sweeps against brute-force intersections and a dense solution. For an additive scattering perturbation in a passive cell, a fourth-order one-sided derivative at step 0.002 m⁻¹ checks the complete camera response. Three of four camera rays miss that cell. On those rays the relative JVP error for each Stokes component was below $6.48\times10^{-10}$. The [ten-direction test](../tests/test_scattering_integrity.py) covers the last partial angular block, vacuum, spare capacity, insufficient capacity and an exhausted iteration budget.
+
+Reproduce from the repository root. For the smaller resource case use `--size 8 --polar 2 --azimuth 4 --operation gradient --repeats 5`.
+
+```sh
+export OPENBLAS_NUM_THREADS=1 JAX_ENABLE_COMPILATION_CACHE=0
+python -m benchmarks.mueller_cartesian --restricted --camera-only --oblique-sweep \
+  --report /tmp/mueller-camera.json
+python -m benchmarks.mueller_cartesian --restricted --camera-only \
+  --report /tmp/mueller-camera-explicit.json
+for mode in full restricted camera; do
+  for op in forward gradient; do
+    python benchmarks/solver_resources.py --fixture mueller-cartesian --geometry sweep \
+      --size 20 --polar 4 --azimuth 8 --operation "$op" --repeats 3 \
+      --scattering-core "$mode" --report "/tmp/mueller-core-$mode-$op.json"
+  done
+done
+```

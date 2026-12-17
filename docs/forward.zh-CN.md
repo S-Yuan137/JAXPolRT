@@ -342,6 +342,8 @@ jaxpolrt forward --config forward.toml \
 
 对稠密网格的表格 Mueller 模型，GMRES 可用 `mueller_angular_rank` 压缩角度基。高光深时可比较 `mueller_preconditioner = "diffusion"`（GMRES 或 BiCGSTAB）和 `mueller_preconditioner = "isotropic"` 的收敛速度。若部分网格的散射系数严格为零，GMRES 还可用 `mueller_active_cells` 限制迭代基的大小。 [Mueller 求解参数](scattering_scalability.zh-CN.md#mueller-求解参数)
 
+若只有一个视角且散射集中在部分体素，设置 `mueller_active_cells` 后可加 `mueller_camera_only = true`。保留配置的相机输出，省去完整方向场的输出。仅支持 GMRES 搭配对角或各向同性预条件，不能同时设置角度秩或以光照驱动谱线激发。[操作示例](tutorials/tabulated-mueller.zh-CN.md#8-为局部散射云体生成单视角图像)
+
 已有配置可直接试用短递推算法，运行 `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`。
 
 <a id="tabulated-polarized-scattering"></a>

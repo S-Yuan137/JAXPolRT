@@ -291,3 +291,31 @@ Both bands converged on CPU in FP64. The diffuse image changed by $1.66\times10^
 * If memory is tight, try `krylov_restart = 4` first. If a short restart stalls, restore the original restart and try `mueller_angular_rank = 9`. With six directions this stores 9 of 24 coefficients per cell in each GMRES vector. The solution still returns all six IQUV directions.
 * For a high-albedo, optically thick cloud, compare `"diffusion"` with `"isotropic"` using the same iteration budget. The diffusion correction couples adjacent cells. It can add overhead in transparent regions.
 * Keep the tolerance fixed. If the full residual fails, raise the rank or omit it and recheck the reference. Check each weak polarization component and the gradients you intend to use. [Solver equations and limitations](../scattering_scalability.md#dense-angular-fields-and-high-optical-depth)
+
+## 8. Render one view of a scattering core
+
+Complete step 6 first to create `masked.npz` and `full.npz`. This example has 18 scatterers in a grid of 27 cells. For your own scene count cells with nonzero `density * kappa_sca_m2_kg` per band, including weak scatterers. Use the largest count across bands. Keep all original absorbing and emitting cells in the file.
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set illumination.mueller_active_cells=18 \
+  --set illumination.mueller_camera_only=true \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set 'run.output="../build/mueller_scattering/camera.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "camera"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as d:
+        assert d["illumination_converged"].all() and d["illumination_camera_valid"].all()
+        print(name, d["illumination_relative_residual"])
+        images.append(d["illumination_diffuse_iquv"])
+print(np.max(abs(images[1] - images[0])) / np.max(abs(images[0])))
+PY
+```
+
+The peak-relative difference in this FP64 CPU example was about $4.63\times10^{-12}$. The compact result checks the residual on selected cells. The full result uses the entire angular grid, so the reported residuals can differ. Both must converge. The direct stellar image and boundary treatment are unchanged.
+
+Use this mode with GMRES and one viewing direction when the scattering volume is small. Omit `mueller_angular_rank` and choose `"diagonal"` or `"isotropic"`. If you need a diffuse mean intensity for excitation, several views, or higher derivatives across changes in scattering support, remove `mueller_camera_only`. A new scatterer can exceed the declared capacity even if its opacity is tiny. Increase the capacity before changing the scene. [How first derivatives at zero scattering are preserved](../scattering_scalability.md#one-camera-with-localized-scattering)

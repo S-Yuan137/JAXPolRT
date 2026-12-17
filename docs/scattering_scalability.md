@@ -88,6 +88,28 @@ Only the numerical correction clips $g$ to $[0,1]$ and disables the coupling at 
 
 The correction and projection above are implementation choices inspired by [diffusion acceleration, Larsen 1984](https://doi.org/10.1080/00411458408211656), [Chebyshev iteration, Barrett et al. section 2.3.9](https://www.netlib.org/templates/templates.pdf), [low-rank approximation, Eckart & Young 1936](https://doi.org/10.1007/BF02288367) and [GMRES, Saad & Schultz 1986](https://doi.org/10.1137/0907058). [Worked example](tutorials/tabulated-mueller.md) · [Measurements](../benchmarks/extreme_mueller.md)
 
+### One camera with localized scattering
+
+Enable `mueller_camera_only = true` with `mueller_active_cells = K` for a single Mueller view. Use GMRES with `"diagonal"` or `"isotropic"` preconditioning and omit `mueller_angular_rank`. The ordinary solve remains the default for dense clouds, multiple views, or line excitation using the diffuse mean intensity. Unsupported combinations raise a configuration error. The compact path is most useful for $K\ll N$ and many directions.
+
+Write the discrete scattering response as $T=\Lambda\sigma P$, including the angular weights in $P$. Let $b$ contain boundary, thermal and direct-illumination terms. $R$ gathers the selected cells, $E=R^T$ and $Q=I-ER$. Because every omitted cell has exactly zero scattering, $TQ=0$. The [block elimination](https://doi.org/10.1007/b105056) is exact at fixed sampling,
+
+$$
+B=I-RTE,\quad By=Rb,\quad z=Q(b+TEy),\quad I_{\rm diff}=Ey+z.
+$$
+
+Each GMRES vector, iterate and right-hand side contains $4AK$ entries. For one outgoing camera direction, stream the remaining ordinates through the camera phase matrix and check the Stokes cone across the entire grid. The selected relative residual uses $\|Rb-By\|/\|Rb\|$, with zero for a solved zero RHS. The omitted equations are satisfied by reconstruction, so this bounds the full relative residual in exact arithmetic. The API returns a $4N$ emissivity and diagnostics. Input boundary maps, explicit ray tables, scalar local feedback, the angular phase matrix and compiler buffers still consume memory. Use streamed paths or sweeps for large open grids.
+
+**A zero scattering coefficient can have a nonzero derivative.** A perturbation in a previously passive cell changes the light reaching selected cells. The exact first variation includes a third contribution,
+
+$$
+B\,\delta y=R\,\delta b+R\,\delta T\,E y+R\Lambda\,\delta\sigma\,P z.
+$$
+
+The implicit operator includes $R T Q(h b+T E y)$ as feedback, with a separate identity equation $h=1$. This keeps the operator linear in $(y,h)$. The feedback vanishes at the evaluation point. Its differential supplies the last term above. Forward, tangent and transpose GMRES therefore only iterate on $B$ or $B^T$ with their own residual checks. The derivative rebuilds passive radiation in blocks of at most eight incoming ordinates and repeats outgoing sweeps. In the camera source the passive intensity is held fixed inside the product with $\sigma=0$, preserving $\delta\sigma$ times that intensity. This optimization can increase derivative runtime.
+
+Use the full solver for higher derivatives across support changes. Recount nonzero cells before a finite change in the cloud. A perturbation that actually activates a cell may require a larger bound. Dropping weak positive scatterers changes the physical problem. [JAX implicit differentiation](https://docs.jax.dev/en/latest/_autosummary/jax.lax.custom_linear_solve.html) · [Independent camera and off-ray derivative tests](../benchmarks/mueller_cartesian.py) · [Measurements](../benchmarks/extreme_mueller.md#single-view-sparse-camera)
+
 ## Accuracy beyond equation convergence
 
 An accepted equation residual measures the accuracy of the assembled linear problem. The accuracy of a small physical derivative also depends on cancellation when assembling $\delta b-\delta A\,x$ and on the conditioning of the operator.
