@@ -25,7 +25,9 @@ from jaxpolrt import (
     prepare_oblique_camera,
     render_forward,
     render_mueller_cartesian,
+    render_mueller_emissivity,
     render_rayleigh_cartesian,
+    solve_mueller_camera,
     solve_mueller_cartesian,
     solve_nonlocal_slab,
     solve_rayleigh_cartesian,
@@ -234,11 +236,11 @@ def _cartesian_objective(args):
     alpha = (0.5 + 0.3 * x + 0.2 * z) * 1e-14
     sigma = (0.9 + 0.3 * y + 0.6 * z) * 1e-14
     active_cells = None
+    camera_only = args.scattering_core == "camera"
     if args.scattering_core:
-        # The envelope still emits and absorbs. The two runs have the
-        # identical physical scene, including exactly zero scattering there.
+        # Keep the same emitting, absorbing envelope in all three runs.
         sigma *= (x - .5)**2 + (y - .5)**2 + (z - .5)**2 < .30**2
-        if args.scattering_core == "restricted":
+        if args.scattering_core in ("restricted", "camera"):
             active_cells = int(np.count_nonzero(sigma))
     unit_intensity = 1e-16
     thermal = (0.8 + 0.4 * x + 0.7 * z) * unit_intensity
@@ -247,6 +249,11 @@ def _cartesian_objective(args):
     unpolarized = np.array([1., 0., 0., 0.])
     table_is_mueller = args.fixture == "mueller-cartesian"
     if table_is_mueller:
+        solve_mueller = solve_mueller_camera if camera_only else solve_mueller_cartesian
+        solver_options = (
+            {"direction": camera_direction, "sky_x": camera.basis[0]} if camera_only else
+            {"mueller_angular_rank": args.mueller_angular_rank}
+        )
         cosine = np.linspace(-1., 1., 41)
         jones = np.zeros((cosine.size, 2, 2))
         jones[:, 0, 0], jones[:, 1, 1] = 1, cosine
@@ -276,18 +283,23 @@ def _cartesian_objective(args):
             field * jnp.exp(scale) for field, scale in zip((alpha, sigma, thermal), parameters, strict=True)
         )
         if table_is_mueller:
-            solution = solve_mueller_cartesian(
+            solution = solve_mueller(
                 absorption, scattering, source, directions, weights, scattering_cosine=cosine,
                 mueller_matrix=matrix, incident_stokes=incident[:, None] * boundary,
-                mueller_active_cells=active_cells, mueller_angular_rank=args.mueller_angular_rank,
-                mueller_preconditioner=args.mueller_preconditioner,
-                krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **geometry,
+                mueller_active_cells=active_cells, mueller_preconditioner=args.mueller_preconditioner,
+                krylov_restart=args.krylov_restart, linear_solver=args.linear_solver, **solver_options, **geometry,
             )
-            image = render_mueller_cartesian(
-                absorption, scattering, source, solution.intensity, directions, weights,
-                camera_direction, camera.paths, cosine, matrix,
-                incident_stokes=camera_incident * unpolarized, sky_x=camera.basis[0],
-            )
+            if camera_only:
+                image = render_mueller_emissivity(
+                    absorption + scattering, solution.emissivity, camera.paths,
+                    incident_stokes=camera_incident * unpolarized,
+                )
+            else:
+                image = render_mueller_cartesian(
+                    absorption, scattering, source, solution.intensity, directions, weights,
+                    camera_direction, camera.paths, cosine, matrix,
+                    incident_stokes=camera_incident * unpolarized, sky_x=camera.basis[0],
+                )
         else:
             solution = solve_rayleigh_cartesian(
                 absorption, scattering, source, directions, weights, incident_intensity=incident,
@@ -325,6 +337,7 @@ def _cartesian_objective(args):
         fixture["fixture"] += ", scattering confined to a spherical core"
         fixture["nonzero_scattering_cells"] = int(np.count_nonzero(sigma))
         fixture["mueller_active_cells"] = active_cells
+        fixture["mueller_camera_only"] = camera_only
     return objective, fixture
 
 
@@ -613,8 +626,8 @@ def main():
                         help="Nearly conservative Mueller cloud, six signed axes and polarized illumination")
     parser.add_argument("--mueller-angular-rank", type=int, help="Number of GMRES angular modes per cell")
     parser.add_argument("--mueller-preconditioner", choices=("diagonal", "isotropic", "diffusion"), default="diagonal")
-    parser.add_argument("--scattering-core", choices=("full", "restricted"),
-                        help="Mueller GMRES with a scattering core and a purely absorbing, radiating envelope")
+    parser.add_argument("--scattering-core", choices=("full", "restricted", "camera"),
+                        help="Mueller scattering core with full GMRES, a restricted basis or a camera-only solve")
     parser.add_argument("--cartesian-axes", action="store_true", help="Use the six signed Cartesian axes")
     parser.add_argument(
         "--scalar-polarized-oblique", action="store_true", help="Use polarized incidence and an oblique scalar CO camera",
@@ -660,6 +673,10 @@ def main():
         parser.error("--mueller-preconditioner requires mueller-cartesian")
     if args.scattering_core and (args.fixture != "mueller-cartesian" or args.linear_solver != "gmres" or args.size < 3):
         parser.error("--scattering-core requires mueller-cartesian, gmres and --size >= 3")
+    if args.scattering_core == "camera" and (
+        args.mueller_angular_rank is not None or args.mueller_preconditioner == "diffusion"
+    ):
+        parser.error("--scattering-core camera requires no angular rank and diagonal or isotropic preconditioning")
     if args.geometry != "explicit" and args.fixture not in _CARTESIAN:
         parser.error("--geometry streamed, sweep or compare requires a Cartesian fixture")
     if args.linear_solver != "gmres" and args.fixture not in _CARTESIAN:

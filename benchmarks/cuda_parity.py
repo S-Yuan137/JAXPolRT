@@ -42,10 +42,13 @@ def compare(directory, *, large):
             if result["mueller_preconditioner"] != pre or result["krylov_restart"] != 8:
                 raise ValueError(f"{name} has an unexpected preconditioner or restart")
         if name.startswith("core-"):
+            mode = name.split("-")[2]
             count = result["nonzero_scattering_cells"]
-            bound = count if "-restricted-" in name else None
+            bound = None if mode == "full" else count
             if not 0 < count < np.prod(result["grid_shape"]) or result["mueller_active_cells"] != bound:
                 raise ValueError(f"{name} has an unexpected scattering support or bound")
+            if result["mueller_camera_only"] is not (mode == "camera"):
+                raise ValueError(f"{name} has an unexpected camera-only setting")
         return result
 
     def pair(label, left, right, geometry=None, right_geometry=None):
@@ -77,7 +80,7 @@ def compare(directory, *, large):
         for geometry in ("explicit", "streamed"):
             pair(f"{label}-{geometry}", f"{case}-cpu", f"{case}-cuda", geometry)
     pair("mueller-sweep", "mueller-8-sweep-cpu", "mueller-8-sweep-cuda", "sweep")
-    for mode in ("full", "restricted"):
+    for mode in ("full", "restricted", "camera"):
         pair(f"core-8-{mode}", f"core-8-{mode}-cpu", f"core-8-{mode}-cuda", "sweep")
     pair("rank-8", "rank-8-cpu", "rank-8-cuda", "sweep")
     for pre in ("isotropic", "diffusion"):
@@ -86,6 +89,7 @@ def compare(directory, *, large):
         pair(f"rank-8-{backend}", f"mueller-8-sweep-{backend}", f"rank-8-{backend}", "sweep")
         pair(f"thick-12-{backend}", f"thick-12-isotropic-{backend}", f"thick-12-diffusion-{backend}", "streamed")
         pair(f"core-8-{backend}", f"core-8-full-{backend}", f"core-8-restricted-{backend}", "sweep")
+        pair(f"core-8-camera-{backend}", f"core-8-full-{backend}", f"core-8-camera-{backend}", "sweep")
         pair(f"mueller-sweep-{backend}", f"mueller-8-oblique-{backend}", f"mueller-8-sweep-{backend}",
              "streamed", "sweep")
     pair("rayleigh-repeat-12", "rayleigh-cartesian-12-cuda", "rayleigh-repeat-12", "streamed")
@@ -93,6 +97,7 @@ def compare(directory, *, large):
         for mode in ("rank", "short"):
             pair(f"{mode}-20-cuda", "dense-20-cuda", f"{mode}-20-cuda", "sweep")
         pair("core-20-cuda", "core-20-full-cuda", "core-20-restricted-cuda", "sweep")
+        pair("core-20-camera-cuda", "core-20-full-cuda", "core-20-camera-cuda", "sweep")
         pair("scalar-camera", "scalar-cpu", "scalar-cuda")
         pair("mueller-14-sweep", "mueller-14-gmres", "mueller-14-sweep", "streamed", "sweep")
         for side in (14, 24, 32):

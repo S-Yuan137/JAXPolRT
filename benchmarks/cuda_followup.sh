@@ -130,7 +130,7 @@ for platform in cpu cuda; do
     measure "thick-12-$pre-$platform" "$platform" --fixture mueller-cartesian --geometry streamed \
       --size 12 --thick-cloud --cartesian-axes --krylov-restart 8 --mueller-preconditioner "$pre" || :
   done
-  for mode in full restricted; do
+  for mode in full restricted camera; do
     measure "core-8-$mode-$platform" "$platform" --geometry sweep "${oblique[@]}" --scattering-core "$mode" || :
   done
 done
@@ -153,7 +153,7 @@ if [[ "$profile" == large ]]; then
   fi
   measure mueller-14-sweep cuda --fixture mueller-cartesian --geometry sweep \
     --size 14 --polar 4 --azimuth 8 --linear-solver gmres || :
-  for mode in full restricted; do
+  for mode in full restricted camera; do
     measure "core-20-$mode-cuda" cuda --fixture mueller-cartesian --geometry sweep \
       --size 20 --polar 4 --azimuth 8 --scattering-core "$mode" || :
   done

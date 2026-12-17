@@ -80,6 +80,8 @@ def main():
          "--report", report / "mueller-sweep.json"),
         ("Restricted Mueller GMRES", "-m", "benchmarks.mueller_cartesian", "--restricted", "--oblique-sweep",
          "--report", report / "mueller-restricted.json"),
+        ("Sparse Mueller camera", "-m", "benchmarks.mueller_cartesian", "--camera-only", "--restricted",
+         "--oblique-sweep", "--report", report / "mueller-camera.json"),
         ("Mueller angular correction", "-m", "benchmarks.mueller_cartesian", "--angular-rank", "9", "--oblique-sweep",
          "--report", report / "mueller-angular.json"),
         ("Mueller high optical depth", "benchmarks/mueller_thick.py", "--strict",
