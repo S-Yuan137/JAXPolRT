@@ -11,7 +11,9 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 JAX_DEFAULT_MATMUL_PRECISION=highest \
   jaxpolrt forward --config examples/cats_forward.toml
 ```
 
-`JAX_PLATFORMS=cuda` 要求 CUDA 初始化成功。CPU 与 CUDA 共用同一套 TOML 和 Python 接口。连续物理场可以保留在 CUDA 设备上，目录读取、固定相机准备和 NPZ 文件读写在主机完成。正向工作流默认使用 FP64。CUDA 回归也设定 `JAX_DEFAULT_MATMUL_PRECISION=highest`，包括其中使用 FP32 的案例。[TOML 设置与 Python 接口](forward.zh-CN.md)
+`JAX_PLATFORMS=cuda` 要求 CUDA 初始化成功。CPU 与 CUDA 共用同一套 TOML 和 Python 接口。连续物理场可以保留在 CUDA 设备上，目录读取、固定相机准备和 NPZ 文件读写在主机完成。正向工作流默认使用 FP64。主回归套件使用 `JAX_DEFAULT_MATMUL_PRECISION=highest`。[TOML 设置与 Python 接口](forward.zh-CN.md)
+
+CUDA 回归另起进程，关闭 x64 并清除全局矩阵精度覆盖，检验 FP32 路径。其余科学对照仍以 FP64 运行。
 
 ## 在显卡上验证
 

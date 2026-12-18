@@ -28,7 +28,7 @@ jaxpolrt forward --help
 | `[input]` | Python 中选择 `arrays`，文件输入选择 `npz` 或 `corefinder` 并提供路径。数据未包含网格间距或需要覆盖几何时，指定 `cell_size_m`。单位换算系数和掩膜设置适用于 CoreFinder 输入。 |
 | `[dust]` | 设置 `temperature_k`、标量或逐频段的 `kappa_i_m2_kg` 和 `kappa_p_m2_kg`、`alignment`、入射黑体的 `background_temperature_k`。尘埃不透明度采用输入密度对应的单位质量作为基准。 |
 | `[zeeman]` | 设置 `temperature_k`、`rest_frequency_hz`、带符号的 `coefficient_hz_per_t` 和入射黑体温度。可以直接给出高斯总速度宽度 `sigma_velocity_m_s`，也可以用 `micro_sigma_m_s` 与 `molecular_mass_kg` 计算热和微湍流展宽。指定不透明度时使用 `integrated_extinction_hz_m2_kg`。计算 LTE 不透明度时提供 `abundance_per_h2`、`einstein_a_s`、`level_energies_k`、`level_weights`、从零计数的 `upper_level` 和 `lower_level`。丰度换算取每个 H₂ 分子对应 2.8 个氢原子质量的气体。 |
-| `[lines.<name>]` | 选择谱线目录、跃迁 ID 与激发或 Zeeman 模式。各模型可覆盖共用速度网格。 |
+| `[lines.<name>]` | 选择谱线目录、跃迁 ID 与激发或 Zeeman 模式。各模型可覆盖共用速度网格。为避免与共用物理字段重名，禁用谱线组名 `dust`、`gas`、`zeeman` 和 `illumination`。 |
 | `[observation]` | 使用 `los_axis` 选取带符号的世界坐标轴，使用 `los_axes` 选取有序列表，或使用 `[observation.oblique]` 配置正交相机。视线方向从观测者指向云内部。尘埃计算需要 `dust_frequencies_hz`。原生速度网格包含 `line_velocity_min_m_s` 和 `line_velocity_max_m_s` 两端，共有 `line_channels` 个点。可配置波束或接收通道以生成观测产物。 |
 | `[run]` | 设置 `precision`、`channel_batch_size`、CLI 的 NPZ `output` 路径，以及是否用 `overwrite` 覆盖已有产物。默认精度为 `float64`。 |
 

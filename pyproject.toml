@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "JAXPolRT"
-version = "0.1.1"
+version = "0.1.2"
 description = "Differentiable polarized radiative transfer in JAX"
 dynamic = ["readme", "urls"]
 requires-python = ">=3.12"
-dependencies = ["jax==0.12.1"]
+dependencies = ["jax==0.12.1", "numpy>=2.0"]
 license = "MIT"
 license-files = ["LICENSE"]
 classifiers = [

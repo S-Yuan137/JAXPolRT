@@ -11,7 +11,9 @@ JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 JAX_DEFAULT_MATMUL_PRECISION=highest \
   jaxpolrt forward --config examples/cats_forward.toml
 ```
 
-`JAX_PLATFORMS=cuda` requires CUDA initialization. The same TOML and Python interfaces serve CPU and CUDA. The calculation can use CUDA arrays for the continuous physical fields, while catalog parsing, fixed camera preparation, and NPZ input and output use the host. FP64 is the default workflow precision. `JAX_DEFAULT_MATMUL_PRECISION=highest` is also used by the GPU regression driver, including cases that use FP32. [TOML settings and Python interfaces](forward.md)
+`JAX_PLATFORMS=cuda` requires CUDA initialization. The same TOML and Python interfaces serve CPU and CUDA. The calculation can use CUDA arrays for the continuous physical fields, while catalog parsing, fixed camera preparation, and NPZ input and output use the host. FP64 is the default workflow precision. `JAX_DEFAULT_MATMUL_PRECISION=highest` is used by the main GPU regression suite. [TOML settings and Python interfaces](forward.md)
+
+CUDA regression also runs an FP32 check in a fresh process with x64 disabled and no global matrix precision override. The scientific reference comparisons retain FP64.
 
 ## Verify a CUDA host
 

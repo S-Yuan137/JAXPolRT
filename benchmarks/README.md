@@ -37,4 +37,4 @@ See the [pinned reference revisions](scientific_review.md#reproducibility-and-re
 
 ## Continuous integration
 
-Pull requests targeting `main` run CPU regression and the full `--strict` scientific stress suite. Pushes to `main` run CPU regression. Manual runs of **Numerical regression** select CPU regression by default or stress alone with `strict_stress` enabled. Download the respective `cpu-benchmark-reports` and `scientific-stress-report` artifacts. [Workflow](../.github/workflows/numerical-regression.yml)
+Pushes to `extreme` run Ruff and FP32 checks with JAX x64 disabled and enabled. Pull requests targeting `main` run CPU regression and the full `--strict` scientific stress suite. Pushes to `main` run CPU regression. Manual runs of **Numerical regression** select CPU regression by default or stress alone with `strict_stress` enabled. Download the respective `cpu-benchmark-reports` and `scientific-stress-report` artifacts. [Workflow](../.github/workflows/numerical-regression.yml)

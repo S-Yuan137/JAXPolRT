@@ -66,6 +66,14 @@ def main():
     probe = subprocess.run([sys.executable, driver, "--probe-only", "--report-dir", report])
     if probe.returncode:
         raise SystemExit(probe.returncode)
+    # Exercise the library's own contraction policy without a global
+    # precision override. The main regression keeps its pinned FP64 setup.
+    fp32 = dict(os.environ, JAX_ENABLE_X64="0")
+    fp32.pop("JAX_DEFAULT_MATMUL_PRECISION", None)
+    failed = []
+    print("Running FP32 without x64", flush=True)
+    if subprocess.run([sys.executable, "tests/test_single_precision.py"], cwd=repo, env=fp32).returncode:
+        failed.append("FP32 without x64")
     checks = (
         ("Numerical regression suite", "-m", "pytest", "-q"),
         ("Scientific stress", "benchmarks/scientific_stress.py", "--strict",
@@ -91,7 +99,6 @@ def main():
         ("Analytic camera and visibilities", "benchmarks/analytic_observation.py",
          "--output", report / "analytic_observation_report.json"),
     )
-    failed = []
     for name, *command in checks:
         print(f"Running {name}", flush=True)
         if subprocess.run([sys.executable, *command], cwd=repo).returncode != 0:

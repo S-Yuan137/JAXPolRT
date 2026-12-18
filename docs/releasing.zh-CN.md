@@ -10,7 +10,7 @@
 
 用自己的账户登录 PyPI。首次发布时，在账户的发布设置中添加待创建项目的可信发布者。已有项目由项目所有者在该项目的设置中添加发布者。选择 GitHub Actions 并填写以下信息。[PyPI 发布设置](https://pypi.org/manage/account/publishing/) · [PyPI Trusted Publishing 指南](https://docs.pypi.org/trusted-publishers/)
 
-PyPI 上的分发文件可公开下载。访问私有 GitHub 仓库及其文档需要 GitHub 授权。启用 PyPI 发布前，由项目所有者确认分发条款。
+PyPI 上的分发文件可公开下载。确认发布说明和文档链接指向同一版本标签。启用 PyPI 发布前，由项目所有者确认分发条款。
 
 | 字段 | 值 |
 | --- | --- |
@@ -27,5 +27,5 @@ PyPI 上的分发文件可公开下载。访问私有 GitHub 仓库及其文档�
 在 GitHub Actions 中打开发布工作流，选择 `main` 并输入已发布的 GitHub 标签。也可以用 GitHub CLI 触发。工作流从该 GitHub Release 下载两个分发包，用 Twine 检查后上传这两份文件。[PyPI 发布工作流](https://github.com/S-Yuan137/JAXPolRT/actions/workflows/publish-pypi.yml)
 
 ```sh
-gh workflow run publish-pypi.yml --repo S-Yuan137/JAXPolRT --ref main -f tag=v0.1.0
+gh workflow run publish-pypi.yml --repo S-Yuan137/JAXPolRT --ref main -f tag=v0.1.2
 ```

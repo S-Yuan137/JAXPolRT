@@ -9,6 +9,14 @@ JAXPolRT uses SI at its interfaces and FP64 by default. The numerical formulatio
 - Use integrated validation cases with a matched external solver, independent integration or an analytic solution. Quote error in physical units and relative to the signal of interest, including weak Stokes components. Use an absolute scale when the reference signal is zero. Vary the spatial, angular or spectral resolution and solver tolerance while holding the physical model fixed. For a differentiable path, compare a physically meaningful directional derivative against an independent derivative or a finite-difference step-size study.
 - Report convergence and benchmark memory and synchronized runtime at a stated accuracy. Recheck observables and gradients when changing precision, batching or algorithms. Keep JAX kernels device independent and distinguish CPU validation from measured accelerator results.
 
+## Precision and differentiation at boundaries
+
+Precomputed geometry retains double precision on the host. Projection and point-source transfer cast lengths and weights to the working precision of the fields. Configured `run.precision = "float32"` keeps the floating camera products in FP32 even with x64 enabled. Key Rayleigh and Mueller contractions explicitly request JAX `HIGHEST` precision. Use FP64 for narrow lines, weak polarization and large optical depths.
+
+For positive I and zero Q and U, the linear polarization fraction is zero and the angle is undefined (NaN). The polarized amplitude has no unique gradient at the origin. AD selects a zero subgradient there and for the RMS of an exact Zeeman fit. Mask undefined pixels when constructing angle losses. [Diagnostic functions](../jaxpolrt/diagnostics.py)
+
+The oblique camera prepares the shared channel coordinates and incident spectra before batching image pixels. Boundary parameters remain differentiable. Depth scans recompute step intermediates during the reverse pass. [Oblique spectrum and boundary derivative test](../tests/test_oblique_spectra.py)
+
 ## Channel batching in a line camera
 
 Set `channel_batch_size = 8` under `[run]` in TOML or pass `--set 'run.channel_batch_size=8'` to the [CLI](forward.md). This setting caps the number of frequencies evaluated together. Keep the physical channel count and velocity limits fixed while tuning it. Reducing the cap can lower the memory needed for per-cell profiles. It leaves the returned spectrum and the number of entries in the incident boundary unchanged. The low-level `render_gaussian_spectrum` accepts the same keyword and defaults to 16.

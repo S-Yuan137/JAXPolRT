@@ -37,4 +37,4 @@ python benchmarks/scientific_stress.py --strict \
 
 ## 持续集成
 
-指向 `main` 的拉取请求自动运行 CPU 回归和完整的 `--strict` 科学压力测试。推送到 `main` 时运行 CPU 回归。手动启动 **Numerical regression** 时默认运行 CPU 回归，启用 `strict_stress` 可单独运行压力测试。可从 **Artifacts** 下载对应的 `cpu-benchmark-reports` 和 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)
+推送到 `extreme` 时执行 Ruff 检查，并分别在 JAX 关闭和启用 x64 时验证 FP32。指向 `main` 的拉取请求自动运行 CPU 回归和完整的 `--strict` 科学压力测试。推送到 `main` 时运行 CPU 回归。手动启动 **Numerical regression** 时默认运行 CPU 回归，启用 `strict_stress` 可单独运行压力测试。可从 **Artifacts** 下载对应的 `cpu-benchmark-reports` 和 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)
