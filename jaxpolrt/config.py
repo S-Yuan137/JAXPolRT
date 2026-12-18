@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import tomllib
 
+from ._constants import _LIGHT_SPEED
 from ._krylov import CARTESIAN_SOLVERS
 from .oblique import _sky_basis, _unit_vector
 
@@ -456,21 +457,24 @@ def _angular_quadrature(values, section):
 
 
 def _illumination_config(values, base):
+    def option(key):
+        return values.get(key, getattr(IlluminationConfig, key))
+
     section = "illumination"
     frequency = _vector(_required(values, section, "frequencies_hz"), f"{section}.frequencies_hz", positive=True)
     if len(frequency) != len(set(frequency)):
         raise ValueError("illumination.frequencies_hz must contain distinct frequencies")
     phase = _choice(
-        values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
+        option("phase_function"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
     )
     volume_geometry = _choice(
-        values.get("volume_geometry", "auto"), f"{section}.volume_geometry", ("auto", "explicit", "streamed", "sweep"),
+        option("volume_geometry"), f"{section}.volume_geometry", ("auto", "explicit", "streamed", "sweep"),
     )
     if phase == "aligned_dipole" and volume_geometry != "auto":
         raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")
-    solver = _choice(values.get("linear_solver", "gmres"), f"{section}.linear_solver", CARTESIAN_SOLVERS)
+    solver = _choice(option("linear_solver"), f"{section}.linear_solver", CARTESIAN_SOLVERS)
     preconditioner = _choice(
-        values.get("mueller_preconditioner", "diagonal"), f"{section}.mueller_preconditioner",
+        option("mueller_preconditioner"), f"{section}.mueller_preconditioner",
         ("diagonal", "isotropic", "diffusion"),
     )
     if phase != "mueller" and any(key.startswith("mueller_") for key in values):
@@ -523,22 +527,22 @@ def _illumination_config(values, base):
         tables.setdefault(name, {}).update(overrides)
     return IlluminationConfig(
         frequencies_hz=frequency,
-        temperature_k=_number(values.get("temperature_k", 0), f"{section}.temperature_k", minimum=0),
+        temperature_k=_number(option("temperature_k"), f"{section}.temperature_k", minimum=0),
         optical_model=optical_model,
         phase_function=phase,
-        ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
+        ray_batch_size=_integer(option("ray_batch_size"), f"{section}.ray_batch_size", minimum=1),
         volume_geometry=volume_geometry,
-        krylov_restart=_integer(values.get("krylov_restart", 24), f"{section}.krylov_restart", minimum=1),
+        krylov_restart=_integer(option("krylov_restart"), f"{section}.krylov_restart", minimum=1),
         linear_solver=solver,
         mueller_preconditioner=preconditioner,
-        mueller_camera_only=_boolean(values.get("mueller_camera_only", False), f"{section}.mueller_camera_only"),
+        mueller_camera_only=_boolean(option("mueller_camera_only"), f"{section}.mueller_camera_only"),
         **restrictions,
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
         source_model=source_model,
         sources=tuple(_point_source_config(name, source, len(frequency)) for name, source in tables.items()),
-        grid_origin_m=_xyz(values.get("grid_origin_m", (0, 0, 0)), f"{section}.grid_origin_m"),
+        grid_origin_m=_xyz(option("grid_origin_m"), f"{section}.grid_origin_m"),
         directions=directions,
         weights_sr=weights,
         **opacities,
@@ -621,7 +625,7 @@ def _velocity_sampling(values, section, *, defaults=(None, None, None), required
     count = sampling[keys[2]]
     if count is not None:
         count = _integer(count, f"{section}.{keys[2]}", minimum=2)
-    if (any(value is not None and abs(value) >= 299_792_458 for value in (lower, upper))
+    if (any(value is not None and abs(value) >= _LIGHT_SPEED for value in (lower, upper))
             or (lower is not None and upper is not None and lower >= upper)):
         raise ValueError(f"{section} line limits must be increasing and between -c and +c")
     return lower, upper, count
@@ -736,7 +740,7 @@ def _observation_config(values, dust, zeeman, named_lines):
         receiver = _vector(receiver, "observation.receiver_velocity_edges_m_s")
         if len(receiver) < 2 or not all(a < b for a, b in zip(receiver, receiver[1:])):
             raise ValueError("observation.receiver_velocity_edges_m_s must contain at least two increasing edges")
-        if max(abs(receiver[0]), abs(receiver[-1])) >= 299_792_458:
+        if max(abs(receiver[0]), abs(receiver[-1])) >= _LIGHT_SPEED:
             raise ValueError("observation.receiver_velocity_edges_m_s must be between -c and +c")
     return ObservationConfig(
         view, dust_frequencies, lower, upper, channels, los_axes, beam,
@@ -749,7 +753,7 @@ def _observation_config(values, dust, zeeman, named_lines):
 def _validate_line_name(name):
     if not _LINE_NAME.fullmatch(name):
         raise ValueError(f"invalid line name {name!r}. Use an ASCII letter followed by letters, digits or underscores")
-    if name in ("dust", "gas", "zeeman"):
+    if name in ("dust", "gas", "zeeman", "illumination"):
         raise ValueError(f"line name {name!r} is reserved")
 
 
@@ -990,22 +994,15 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         result.pop("illumination")
     else:
         illumination = result["illumination"]
-        if illumination["phase_function"] == "rayleigh":
-            illumination.pop("phase_function")
-        if illumination["ray_batch_size"] == 64 and config.illumination.phase_function != "aligned_dipole":
-            illumination.pop("ray_batch_size")
-        if illumination["volume_geometry"] == "auto":
-            illumination.pop("volume_geometry")
-        if illumination["krylov_restart"] == 24:
-            illumination.pop("krylov_restart")
-        if illumination["linear_solver"] == "gmres":
-            illumination.pop("linear_solver")
-        if illumination["mueller_preconditioner"] == "diagonal":
-            illumination.pop("mueller_preconditioner")
-        if not illumination["mueller_camera_only"]:
-            illumination.pop("mueller_camera_only")
-        for key in ("mueller_active_cells", "mueller_angular_rank"):
-            if illumination[key] is None:
+        # Solver options are optional in resolved mappings. In particular,
+        # other phase functions reject even default-valued mueller_* options.
+        for key in (
+            "phase_function", "ray_batch_size", "volume_geometry", "krylov_restart", "linear_solver",
+            "mueller_preconditioner", "mueller_camera_only", "mueller_active_cells", "mueller_angular_rank",
+        ):
+            if key == "ray_batch_size" and config.illumination.phase_function == "aligned_dipole":
+                continue  # Preserve the explicit batch size in aligned-grain metadata.
+            if illumination[key] == getattr(IlluminationConfig, key):
                 illumination.pop(key)
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

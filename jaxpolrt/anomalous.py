@@ -104,6 +104,23 @@ def _project_profile(z, field, shifts, weights, width):
     ), axis=-1)
 
 
+def _valid_pattern(shifts, weights):
+    """Check the symmetry assumed by the series without assuming a component order."""
+    eps = jnp.finfo(weights.dtype).eps
+    tolerance = max(2e-10, 8 * eps)  # Catalog rounding, or working-precision roundoff.
+    valid = jnp.all(jnp.isfinite(shifts) & jnp.isfinite(weights) & (weights >= 0))
+    valid &= jnp.all(jnp.abs(weights.sum(axis=-1) - 1) <= tolerance)
+
+    # Compare the total strength at each displacement with its reflection.
+    # Degenerate components may be split differently or padded with zeros.
+    def mass(displacement, strength):
+        same = jnp.isclose(shifts[..., None], displacement[..., None, :], atol=0, rtol=8 * eps)
+        return jnp.sum(jnp.where(same, strength[..., None, :], 0), axis=-1)
+
+    reflected = mass(-shifts[:, (0, 2, 1)], weights[:, (0, 2, 1)])
+    return valid & jnp.all(jnp.abs(mass(shifts, weights) - reflected) <= tolerance)
+
+
 def _pattern_profiles(frequency, line_frequency, sigma, field, shifts, weights, damping, relative, *amplitudes):
     if field.shape[-1:] != (3,):
         raise ValueError("magnetic_field must end in (Bx, By, Bz)")
@@ -115,6 +132,13 @@ def _pattern_profiles(frequency, line_frequency, sigma, field, shifts, weights, 
         raise ValueError("line-dependent inputs must be scalar or end in the line axis")
 
     dtype = sigma.dtype
+    if not jnp.issubdtype(dtype, jnp.floating):
+        raise ValueError("Zeeman pattern inputs must be real-valued")
+    # Validate the shared line data before dividing or selecting either
+    # field regime. Keep the table check independent of the channel grid.
+    valid = _valid_pattern(shifts, weights) & jnp.isfinite(sigma) & (sigma > 0)
+    sigma = jnp.where(valid, sigma, jnp.nan)
+    damping = jnp.where(jnp.isfinite(damping) & (damping >= 0), damping, jnp.nan)
     width = jnp.sqrt(jnp.asarray(2, dtype=dtype)) * sigma
     detuning = line_frequency if relative else frequency[..., None] - line_frequency
     z = (detuning + 1j * damping) / width
@@ -171,6 +195,8 @@ def zeeman_pattern_coefficients(
     from the line center per tesla of field magnitude. Weights sum to one
     per group, allow zero padding, and the patterns must have an even π
     group and mirrored σ groups, as for isotropic sublevel populations.
+    Gaussian widths must be positive and damping nonnegative. Invalid
+    patterns or widths return NaN coefficients, including under JIT.
     For equal positive Landé factors a +z field gives positive V in the blue
     σ group. The complex Voigt profile contributes absorption through its
     real part and magneto-optical dispersion through its imaginary part.

@@ -6,7 +6,7 @@ from jax import Array, checkpoint, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .dust import _LIGHT_SPEED
+from ._constants import _LIGHT_SPEED
 
 
 def baselines_in_wavelengths(baselines_m: ArrayLike, frequency_hz: ArrayLike) -> Array:

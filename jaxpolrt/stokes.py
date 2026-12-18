@@ -184,7 +184,9 @@ def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=20):
     def step(stokes, cell):
         return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
 
-    stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
+    # Retain incoming Stokes vectors and replay the augmented exponential
+    # in reverse mode instead of taping every Padé and squaring intermediate.
+    stokes_out, _ = lax.scan(checkpoint(step), stokes_in, (K, j, ds))
     return stokes_out
 
 
@@ -353,5 +355,5 @@ def _formal_solve_lte_dichroic(
     if attenuation_minus is not None:
         attenuation_minus = jnp.asarray(attenuation_minus, dtype=eta.dtype)
         inputs += (jnp.moveaxis(jnp.broadcast_to(attenuation_minus, ray_shape), -1, 0),)
-    result, _ = lax.scan(_lte_dichroic_step, incident, inputs)
+    result, _ = lax.scan(checkpoint(_lte_dichroic_step), incident, inputs)
     return result

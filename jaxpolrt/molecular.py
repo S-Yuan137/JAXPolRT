@@ -11,7 +11,7 @@ from jax import Array, checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from .stokes import _mean_transmission
 
 

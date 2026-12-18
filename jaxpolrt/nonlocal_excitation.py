@@ -1,13 +1,17 @@
 """Non-local scalar molecular excitation in a plane-parallel slab."""
 
+from operator import index
 from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
-from .excitation import _collision_rates, _convergence_multiplier, _population_balance_error, _solve_implicit_krylov
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
+from .excitation import (
+    _collision_rates, _convergence_multiplier, _level_indices, _normalized_generator, _population_balance_error,
+    _rate_scale, _solve_implicit_krylov, _valid_material,
+)
 from .rayleigh_slab import _exponential_integrals
 from .stokes import _mean_transmission
 
@@ -95,6 +99,11 @@ def solve_nonlocal_slab(
     linear_tolerance defaulting to tolerance. Failed implicit solves
     return NaN. An unconverged or inverted slab returns NaN physical fields
     and retains the diagnostics and the channel coordinates.
+    The implicit solves use collision and background rate blocks for
+    right preconditioning. Density, collision rates and background temperature
+    must be nonnegative. Cell length, velocity dispersion and kinetic
+    temperature must be positive. Invalid inputs reject the entire slab.
+    At zero net absorption the derivative is taken from the absorbing side.
     A layer with zero molecule density and zero collision rates has zero
     populations by convention and transmits the radiation unchanged.
     """
@@ -106,6 +115,7 @@ def solve_nonlocal_slab(
     if upper.ndim != 1 or not upper.size or any(x.shape != upper.shape for x in (lower, frequency, einstein_a)):
         raise ValueError("expected matching nonempty radiative transition tables")
     n_levels = energies.size
+    upper, lower, valid_indices = _level_indices(upper, lower, n_levels)
     if down.shape[-2:] != (n_levels, n_levels):
         raise ValueError("collision_down_s must end in the two level axes")
 
@@ -120,26 +130,40 @@ def solve_nonlocal_slab(
     shape = jnp.broadcast_shapes((1,), down.shape[:-2], *(value.shape for value in cells))
     if len(shape) != 1 or not shape[0]:
         raise ValueError("material inputs must broadcast to one nonempty slab depth axis")
-    dtype = jnp.promote_types(jnp.result_type(
-        energies, weights, frequency, einstein_a, down, *cells, channels, mu, angular, bath, 0.0,
-    ), jnp.float32)
+    try:
+        max_iterations, linear_max_iterations = map(index, (max_iterations, linear_max_iterations))
+    except TypeError as error:
+        raise ValueError("iteration limits must be positive integers") from error
+    if min(max_iterations, linear_max_iterations) < 1:
+        raise ValueError("iteration limits must be positive integers")
+    inputs = (energies, weights, frequency, einstein_a, down, *cells, channels, mu, angular, bath)
+    if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer)) for x in inputs):
+        raise ValueError("physical inputs must be real-valued")
+    dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
     if tolerance is None:
         tolerance = 2e-10 if dtype == jnp.float64 else 2e-5
     if linear_tolerance is None:
         linear_tolerance = tolerance
+    if not (0 < tolerance < float("inf") and 0 < linear_tolerance < float("inf")):
+        raise ValueError("tolerances must be positive and finite")
     energies, weights, frequency, einstein_a, channels, mu, angular, bath = (
         x.astype(dtype) for x in (energies, weights, frequency, einstein_a, channels, mu, angular, bath)
     )
     density, length, width, kinetic, velocity = (jnp.broadcast_to(x.astype(dtype), shape) for x in cells)
     down = jnp.broadcast_to(down.astype(dtype), (*shape, n_levels, n_levels))
 
+    valid_inputs = valid_indices & _valid_material(
+        energies, weights, upper, lower, frequency, einstein_a, down, density, width, kinetic, bath,
+    )
+    valid_inputs &= jnp.all(jnp.isfinite(length) & (length > 0)) & jnp.all(jnp.isfinite(velocity))
+    valid_inputs &= jnp.all((mu > 0) & (mu <= 1) & (angular > 0)) & jnp.isfinite(angular.sum())
+    valid_inputs &= jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
     empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))
-    level_identity = jnp.eye(n_levels, dtype=dtype)
 
     ratios = weights[upper] / weights[lower]
     collision = _collision_rates(down, energies, weights, kinetic)
     background = _photon_background(frequency, bath)
-    rate_scale = jnp.max(collision, axis=(-2, -1)) + jnp.max(einstein_a * (1 + background))
+    rate_scale = _rate_scale(collision, einstein_a * (1 + background))
     collision = collision / rate_scale[:, None, None]
     a_rate = einstein_a / rate_scale[:, None]
 
@@ -156,6 +180,7 @@ def solve_nonlocal_slab(
 
     profile = gaussian(directions)
     coverage = jnp.sum(profile * spectral_weights, axis=-1)
+    valid_inputs &= jnp.all(jnp.isfinite(coverage) & (coverage > 0))
     weights_v = (profile * spectral_weights / jnp.where(coverage > 0, coverage, 1)[..., None])[:, None]
     weights_va = weights_v * quadrature[None, None, :, None]
     line_column = (density * length)[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
@@ -168,7 +193,10 @@ def solve_nonlocal_slab(
     def exchange(fractions):
         upper_fraction = fractions[:, upper]
         population_difference = ratios * fractions[:, lower] - upper_fraction
-        tau = path_profile * jnp.maximum(population_difference, 0)[..., None, None]
+        # Use the absorbing-side slope at equality in both the rate solve
+        # and face-on camera. maximum would give half this derivative.
+        absorption = jnp.where(population_difference >= 0, population_difference, 0)
+        tau = path_profile * absorption[..., None, None]
         mean, mean_source = _exponential_integrals(tau)
         source = path_profile * upper_fraction[..., None, None]
 
@@ -192,34 +220,34 @@ def solve_nonlocal_slab(
         rates = collision.at[:, upper, lower].add(a_rate * (escape + photons))
         return rates.at[:, lower, upper].add(a_rate * ratios * photons)
 
-    def balance_matrix(rates):
-        generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None] * level_identity
-        normalized = generator.at[:, 0, :].set(1)
-        return jnp.where(empty[:, None, None], level_identity, normalized)
+    def balance_matrix(escape, photons):
+        return _normalized_generator(transitions(escape, photons), empty)
 
     target = jnp.zeros((*shape, n_levels), dtype=dtype).at[:, 0].set(~empty)
 
     def residual(fractions):
         escape, remote, _, _ = exchange(fractions)
-        return jnp.einsum("dij,dj->di", balance_matrix(transitions(escape, remote)), fractions) - target
+        return jnp.einsum("dij,dj->di", balance_matrix(escape, remote), fractions) - target
 
     def solve(_residual, initial):
         def iterate(state):
             i, fractions, _ = state
             escape, remote, _, _ = exchange(fractions)
-            updated = jnp.linalg.solve(balance_matrix(transitions(escape, remote)), target[..., None])[..., 0]
+            updated = jnp.linalg.solve(balance_matrix(escape, remote), target[..., None])[..., 0]
             floor = jnp.finfo(dtype).eps * jnp.abs(updated).max(axis=-1, keepdims=True) + jnp.finfo(dtype).tiny
             error = jnp.max(jnp.abs(updated - fractions) / jnp.maximum(jnp.abs(updated), floor))
             return i + 1, updated, error
 
         i, solution, error = lax.while_loop(
-            lambda state: (state[0] < max_iterations) & (state[2] > tolerance),
+            lambda state: valid_inputs & (state[0] < max_iterations) & (state[2] > tolerance),
             iterate, (0, initial, jnp.asarray(jnp.inf, dtype=dtype)),
         )
         return solution, (i.astype(dtype), error)
 
     def tangent_solve(linear, rhs):
-        return _solve_implicit_krylov(linear, rhs, linear_tolerance, linear_max_iterations)
+        return _solve_implicit_krylov(
+            linear, rhs, linear_tolerance, linear_max_iterations, rate_blocks=balance_matrix(1, background),
+        )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
@@ -229,13 +257,16 @@ def solve_nonlocal_slab(
     _, _, occupation, population_difference = exchange(fractions)
     physical_rates = transitions(1, occupation)
     balance = _population_balance_error(physical_rates, fractions)
-    converged = (error <= tolerance) & jnp.all(balance <= 5 * tolerance) & jnp.all(fractions >= 0)
-    converged &= jnp.all((population_difference >= 0) | (density[:, None] == 0)) & jnp.all(coverage > 0)
-    converged &= jnp.all((mu > 0) & (mu <= 1) & (angular > 0)) & jnp.all(step > 0)
+    balance = jnp.where(valid_inputs & jnp.isfinite(balance), balance, jnp.inf)
+    converged = valid_inputs & (error <= tolerance) & jnp.all(balance <= 5 * tolerance)
+    converged &= jnp.all(jnp.isfinite(fractions) & (fractions >= 0))
+    converged &= jnp.all(jnp.abs(fractions.sum(axis=-1) - (~empty)) <= 5 * tolerance)
+    converged &= jnp.all(jnp.isfinite(occupation) & (occupation >= 0))
+    converged &= jnp.all((population_difference >= 0) | (density[:, None] == 0))
 
     # Preserve small background-subtracted signals and faint positive
     # emergent intensities with separate recurrences.
-    absorption = jnp.maximum(population_difference, 0)
+    absorption = jnp.where(population_difference >= 0, population_difference, 0)
     normal_tau = normal_profile * absorption[..., None]
     absolute_source = normal_profile * fractions[:, upper][..., None]
     contrast_source = normal_profile * (fractions[:, upper] - absorption * background)[..., None]

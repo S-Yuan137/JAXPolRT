@@ -7,9 +7,12 @@ from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from ._constants import _LIGHT_SPEED
 from .cartesian_rays import RayPaths
-from .dust import _LIGHT_SPEED
-from .excitation import _collision_rates, _convergence_multiplier, _population_balance_error, _solve_implicit_krylov
+from .excitation import (
+    _collision_rates, _convergence_multiplier, _level_indices, _normalized_generator, _population_balance_error,
+    _rate_scale, _solve_implicit_krylov, _valid_material,
+)
 from .nonlocal_excitation import _photon_background
 from .nonlocal_transport import cartesian_excitation_transport
 from .streamed_cartesian import is_cartesian_axis_rule
@@ -126,9 +129,8 @@ def solve_nonlocal_cartesian(
         raise ValueError("expected matching vectors of level energies and weights")
     if upper.ndim != 1 or not upper.size or any(x.shape != upper.shape for x in (lower, frequency, einstein_a)):
         raise ValueError("expected matching nonempty radiative transition tables")
-    if any(not jnp.issubdtype(x.dtype, jnp.integer) for x in (upper, lower)):
-        raise ValueError("level and ray cell indices must be integers")
     n_levels = energies.size
+    upper, lower, valid_indices = _level_indices(upper, lower, n_levels)
     if down.ndim < 2 or down.shape[-2:] != (n_levels, n_levels):
         raise ValueError("collision_down_s must end in the two level axes")
     if density.ndim != 3 or not density.size:
@@ -190,15 +192,10 @@ def solve_nonlocal_cartesian(
     def nonnegative(array):
         return jnp.all(jnp.isfinite(array) & (array >= 0))
 
-    material_valid = nonnegative(density) & nonnegative(down) & nonnegative(bath)
+    material_valid = valid_indices & _valid_material(
+        energies, weights, upper, lower, frequency, einstein_a, down, density, width, kinetic, bath,
+    )
     material_valid &= jnp.all(jnp.isfinite(velocity)) & (True if variance is None else nonnegative(variance))
-    material_valid &= jnp.all(jnp.isfinite(width) & (width > 0)) & jnp.all(jnp.isfinite(kinetic) & (kinetic > 0))
-    material_valid &= jnp.all(jnp.isfinite(energies)) & jnp.all(jnp.isfinite(weights) & (weights > 0))
-    material_valid &= nonnegative(einstein_a) & jnp.all(jnp.isfinite(frequency) & (frequency > 0))
-    valid_levels = (upper >= 0) & (upper < n_levels) & (lower >= 0) & (lower < n_levels) & (upper != lower)
-    material_valid &= jnp.all(valid_levels & (energies[upper] >= energies[lower]))
-    material_valid &= jnp.all((down == 0) | (energies[None, :, None] >= energies[None, None, :]))
-    material_valid &= jnp.all(jnp.diagonal(down, axis1=-2, axis2=-1) == 0)
     geometry_valid = jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
     geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
     if paths is None:
@@ -212,14 +209,10 @@ def solve_nonlocal_cartesian(
     channels_valid = jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
 
     empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))
-    level_identity = jnp.eye(n_levels, dtype=dtype)
     ratios = weights[upper] / weights[lower]
     collision = _collision_rates(down, energies, weights, kinetic)
     background = _photon_background(frequency, bath)
-    scale = collision.max(axis=(-2, -1)) + jnp.max(einstein_a * (1 + background))
-    # This common scale cancels from the steady rate balance. Hold it fixed
-    # in the derivative so its derivative does not multiply a finite residual.
-    scale = lax.stop_gradient(jnp.where(scale > 0, scale, 1))
+    scale = _rate_scale(collision, einstein_a * (1 + background))
     collision = collision / scale[:, None, None]
     a_rate = einstein_a / scale[:, None]
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
@@ -241,14 +234,9 @@ def solve_nonlocal_cartesian(
         rates = collision.at[:, upper, lower].add(a_rate * (escape + photons))
         return rates.at[:, lower, upper].add(a_rate * ratios * photons)
 
-    def normalized_generator(rates):
-        generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None, :] * level_identity
-        normalized = generator.at[:, 0, :].set(1)
-        return jnp.where(empty[:, None, None], level_identity, normalized)
-
     def balance_matrix(fractions):
         escape, remote = exchange(*populations(fractions))
-        return normalized_generator(transitions(escape, remote))
+        return _normalized_generator(transitions(escape, remote), empty)
 
     target = jnp.zeros((density.size, n_levels), dtype=dtype).at[:, 0].set(~empty)
 
@@ -275,7 +263,7 @@ def solve_nonlocal_cartesian(
         # derivative remains in both the operator and the residual check.
         return _solve_implicit_krylov(
             linear, rhs, linear_tolerance, linear_max_iterations,
-            rate_blocks=normalized_generator(transitions(1, background)),
+            rate_blocks=_normalized_generator(transitions(1, background), empty),
         )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
