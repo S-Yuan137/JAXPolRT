@@ -207,5 +207,5 @@ def load_corefinder(
         temperature = _field(extra["temperature_k"], "temperature_k", shape)[region]
         if np.any(temperature <= 0):
             raise ValueError("CoreCube temperature_k must be positive")
-        result["temperature_k"] = temperature
+        result["temperature_k"] = temperature.astype(np.float64, copy=False)
     return result

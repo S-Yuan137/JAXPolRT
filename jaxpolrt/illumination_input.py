@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import NamedTuple
 
+import jax.numpy as jnp
 import numpy as np
 
 from .aligned_optics import _relative_phase
@@ -51,10 +52,14 @@ def illumination_file_paths(config: IlluminationConfig | None) -> tuple[Path, ..
     return tuple(dict.fromkeys(path for path in entries if path is not None))
 
 
+def _is_real_dtype(dtype):
+    return jnp.issubdtype(dtype, jnp.floating) or jnp.issubdtype(dtype, jnp.integer)
+
+
 def _real_array(raw, name, *, nonnegative=False):
     raw = np.asarray(raw)
     if (
-        raw.dtype.kind not in "fiu" or not np.all(np.isfinite(raw))
+        not _is_real_dtype(raw.dtype) or not np.all(np.isfinite(raw))
         or (nonnegative and np.any(raw < 0))
     ):
         expectation = "nonnegative finite real" if nonnegative else "finite real"
@@ -215,7 +220,7 @@ def broadcast_aligned_optics(optics, bands, grid_shape, *, xp=np):
         )
         if band not in (1, bands) or not spatial:
             raise ValueError(f"illumination_{key} expects optional frequency and XYZ axes before its tensor axes")
-        if value.dtype.kind not in "fiu":
+        if not _is_real_dtype(value.dtype):
             raise ValueError(f"illumination_{key} must be real-valued")
         normalized.append(xp.broadcast_to(value, (bands, *value.shape[1:])))
     if normalized[2].shape[-3] != normalized[3].shape[-3]:
@@ -233,7 +238,7 @@ def aligned_grain_frame(frame, grid_shape, *, xp=np):
         spatial, grid_shape, strict=True,
     ))):
         raise ValueError(f"{key} must have shape (3, 3) or shape (nx, ny, nz, 3, 3)")
-    if value.dtype.kind not in "fiu":
+    if not _is_real_dtype(value.dtype):
         raise ValueError(f"{key} must be real-valued")
     return value
 

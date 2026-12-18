@@ -164,7 +164,7 @@ def _blocked_point_source_evaluator(
     batch = min(index(ray_batch_size), cells)
     if batch < 1:
         raise ValueError("ray_batch_size must be positive")
-    dtype = jnp.result_type(extinction, luminosity, 0.0)
+    dtype = jnp.promote_types(jnp.result_type(extinction, luminosity, 0.0), jnp.float32)
     field = extinction.reshape(-1).astype(dtype)
     starts = jnp.arange(0, cells, batch)
 
@@ -218,10 +218,11 @@ def point_source_mean_intensity(
 
 def _point_source_field(spectral_luminosity_w_hz, extinction_m_inv, paths, *, sum_sources):
     indices = jnp.asarray(paths.cell_index)
-    length = jnp.asarray(paths.length)
-    distance = jnp.asarray(paths.distance_m)
     luminosity = jnp.asarray(spectral_luminosity_w_hz)
     extinction = jnp.asarray(extinction_m_inv)
+    dtype = jnp.promote_types(jnp.result_type(extinction, luminosity, 0.0), jnp.float32)
+    length = jnp.asarray(paths.length, dtype=dtype)
+    distance = jnp.asarray(paths.distance_m, dtype=dtype)
     if luminosity.ndim != 2 or luminosity.shape[0] == 0 or luminosity.shape[1] != distance.shape[0]:
         raise ValueError("spectral_luminosity_w_hz must have shape (n_frequencies, n_sources)")
 

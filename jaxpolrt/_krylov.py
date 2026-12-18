@@ -194,12 +194,14 @@ def _solve_scattering_linear(
         scale = jnp.max(jnp.abs(vector))
 
         def apply_inverse(value):
+            if inverse is None:
+                return value
             if callable(inverse):
                 return inverse(value, transpose)
             if inverse.ndim == rhs.ndim:
                 return inverse * value
             blocks = inverse.swapaxes(-1, -2) if transpose else inverse
-            return jnp.einsum("dij,dj->di", blocks, value)
+            return jnp.einsum("dij,dj->di", blocks, value, precision=lax.Precision.HIGHEST)
 
         def nonzero(value):
             normalized = value / scale

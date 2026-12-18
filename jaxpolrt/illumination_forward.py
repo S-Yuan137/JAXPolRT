@@ -35,6 +35,7 @@ from .illumination_camera import prepare_stellar_camera, render_stellar_camera
 from .illumination_input import (
     ALIGNED_OPTICAL_FIELDS,
     AlignedOpticalInputs,
+    _is_real_dtype,
     aligned_grain_frame,
     broadcast_aligned_optics,
     load_illumination_inputs,
@@ -220,7 +221,7 @@ def _mueller_inputs(prepared, fields, dtype):
     if np.any(np.diff(nodes) <= 0):
         raise ValueError("scattering cosine nodes must remain distinct in the run precision. Use float64.")
     tables = jnp.asarray(fields.get("illumination_mueller_matrix", prepared.mueller_matrix))
-    if not (jnp.issubdtype(tables.dtype, jnp.floating) or jnp.issubdtype(tables.dtype, jnp.integer)):
+    if not _is_real_dtype(tables.dtype):
         raise ValueError("illumination_mueller_matrix must be real-valued")
     if tables.ndim not in (3, 4) or tables.shape[-3:] != (nodes.size, 4, 4):
         raise ValueError("illumination_mueller_matrix must end in (scattering_cosine, 4, 4)")
@@ -270,9 +271,9 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
         traced = isinstance(retardance, (Array, Tracer))
         xp = jnp if traced else np
         retardance = xp.asarray(retardance)
-        if retardance.shape[-2:] != (3, 3) or retardance.dtype.kind not in "fiu":
+        if retardance.shape[-2:] != (3, 3) or not _is_real_dtype(retardance.dtype):
             raise ValueError("illumination_retardance_tensor_rad_m2_kg must be real-valued and end in (3, 3)")
-        dtype = jnp.result_type(retardance, 0.0) if traced else np.float64
+        dtype = jnp.promote_types(jnp.result_type(retardance, 0.0), jnp.float32) if traced else np.float64
         optics = optics._replace(retardance_tensor_rad_m2_kg=_relative_phase(retardance.astype(dtype), xp=xp))
     dtype = density.dtype
     optics = broadcast_aligned_optics(optics, len(model.frequencies_hz), density.shape, xp=jnp)
@@ -486,7 +487,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
             diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_stellar_camera(
                 power[None], extinction, view.stars,
-            )[0].astype(dtype)
+            )[0]
             views.append(_continuum_camera_products(diffuse, contrast, direct, incident))
         return direct_mean, mean_intensity, solution.relative_residual, solution.converged, angular_error, tuple(views)
 

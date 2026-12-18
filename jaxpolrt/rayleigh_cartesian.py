@@ -8,7 +8,8 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from ._krylov import _solve_scattering_linear
-from .rayleigh_slab import _exponential_integrals
+from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
+from .stokes import _multiply
 from .streamed_cartesian import (
     is_cartesian_axis_rule,
     scalar_sweep_axis,
@@ -48,6 +49,23 @@ def _pack(matrix):
         ),
         axis=-1,
     )
+
+
+def _angular_rule(directions, weights):
+    if directions.ndim != 2 or directions.shape[-1] != 3 or not directions.shape[0]:
+        raise ValueError("directions must have nonempty shape (n_angles, 3)")
+    if weights.shape != directions.shape[:1]:
+        raise ValueError("weights must contain one value per direction")
+
+
+def _direction_valid(directions, dtype):
+    tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
+    return jnp.all(jnp.abs(jnp.sum(directions**2, axis=-1) - 1) <= tolerance)
+
+
+def _volume_paths_valid(indices, lengths, cells):
+    # Zero-length padding may carry arbitrary sentinel indices.
+    return _nonnegative(lengths) & jnp.all((lengths == 0) | ((indices >= 0) & (indices < cells)))
 
 
 def _material_fields(absorption, scattering, thermal_intensity, *auxiliary):
@@ -164,7 +182,7 @@ def rayleigh_point_source_moments(flux: ArrayLike, directions: ArrayLike) -> Arr
         raise ValueError("requires flux (..., source, x, y, z) and directions (source, x, y, z, 3)")
     x, y, z = jnp.moveaxis(directions, -1, 0)
     projector = jnp.stack((y * y + z * z, x * x + z * z, x * x + y * y, -x * y, -x * z, -y * z), axis=-1)
-    return jnp.einsum("...sxyz,sxyzc->...xyzc", flux / (8 * jnp.pi), projector)
+    return jnp.einsum("...sxyz,sxyzc->...xyzc", flux / (8 * jnp.pi), projector, precision=lax.Precision.HIGHEST)
 
 
 def solve_rayleigh_cartesian(
@@ -192,7 +210,8 @@ def solve_rayleigh_cartesian(
     Absorption and scattering are nonnegative rates in inverse metres.
     Thermal intensity is the unpolarized LTE Planck specific intensity.
     Directions are unit propagation vectors of shape (n_directions, 3).
-    The solid-angle weights in steradians integrate over 4*pi.
+    Positive solid-angle weights in steradians integrate over 4*pi.
+    Invalid material, quadrature or path data give NaN moments and infinite residual.
 
     paths.cell_index and paths.length have shape (n_directions, n_cells,
     n_segments) with C-order flattened XYZ indices and lengths in metres.
@@ -245,13 +264,16 @@ def solve_rayleigh_cartesian(
     )
     if tol is None:
         tol = 1e-10 if dtype == jnp.float64 else 1e-6
+    if not jnp.issubdtype(dtype, jnp.floating):
+        raise ValueError("Rayleigh transport requires real inputs")
+    if not 0 < tol < float("inf") or index(maxiter) < 0:
+        raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     shape, cells = absorption.shape, absorption.size
-    if directions.ndim != 2 or directions.shape[1] != 3 or directions.shape[0] == 0:
-        raise ValueError("directions must have nonempty shape (n_directions, 3)")
-    if angular_weights.shape != directions.shape[:1]:
-        raise ValueError("one solid-angle weight is required per direction")
-    if lengths is not None and (lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells)):
-        raise ValueError("paths must contain one ray per voxel and direction")
+    _angular_rule(directions, angular_weights)
+    if lengths is not None and (
+        lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells) or not lengths.shape[-1]
+    ):
+        raise ValueError("paths must contain one ray per voxel and direction, with a nonempty segment axis")
 
     extinction = (absorption + scattering).ravel()
     geometry_directions = directions
@@ -260,7 +282,7 @@ def solve_rayleigh_cartesian(
     projectors = jnp.eye(3, dtype=dtype) - directions[:, :, None] * directions[:, None, :]
     # A single six-component linear transform per angle represents P M P.
     symmetric_basis = _unpack(jnp.eye(6, dtype=dtype))
-    projection = _pack(projectors[:, None] @ symmetric_basis @ projectors[:, None])
+    projection = _pack(_multiply(_multiply(projectors[:, None], symmetric_basis), projectors[:, None]))
     projection *= (1.5 * angular_weights)[:, None, None]
     if axis_rule:
         # Signed-axis projectors are diagonal, as is P M P in the packed basis.
@@ -277,7 +299,10 @@ def solve_rayleigh_cartesian(
             raise ValueError("spatial incident_intensity must have shape (n_directions, n_cells)")
         incident = incident[..., None]
 
-    geometry_valid = True
+    valid = _nonnegative(absorption) & _nonnegative(scattering) & _nonnegative(thermal)
+    valid &= _direction_valid(directions, dtype) & _normalized_weights(angular_weights)
+    if incident is not None:
+        valid &= _nonnegative(incident)
     if paths is None:
         geometry, transport, geometry_valid = _compact_volume_transport(
             shape, cell_size_m, geometry_directions, extinction, ray_batch_size,
@@ -285,9 +310,11 @@ def solve_rayleigh_cartesian(
         )
     else:
         lengths = lengths.astype(dtype)
+        cell_index = jnp.asarray(paths.cell_index)
         geometry, local_paths, local_length = _prepare_volume_paths(
-            paths.cell_index, lengths, extinction, include_boundary=incident is not None,
+            cell_index, lengths, extinction, include_boundary=incident is not None,
         )
+        geometry_valid = _volume_paths_valid(cell_index, lengths, cells)
 
         def transport(path, source, incoming=None):
             indices, integrals, depth = path
@@ -300,7 +327,7 @@ def solve_rayleigh_cartesian(
         def direction(total, data):
             path, factor, incoming = data
             result = transport(path, source, incoming)
-            return total + (result * factor if thermal or axis_rule else result @ factor), None
+            return total + (result * factor if thermal or axis_rule else _multiply(result, factor)), None
 
         # Rematerialize the gathered source for one ordinate. Keeping all
         # source vectors on all segments would dominate the reverse pass.
@@ -310,7 +337,12 @@ def solve_rayleigh_cartesian(
     if direct is not None:
         if direct.shape[-1:] != (6,):
             raise ValueError("direct_moments must have six packed coherency components")
-        rhs += jnp.broadcast_to(direct.astype(dtype), (*shape, 6)).reshape(cells, 6)
+        direct = direct.astype(dtype)
+        # Test positivity in relative units, before adding any diffuse light.
+        norm = jnp.max(jnp.abs(direct), axis=-1, keepdims=True)
+        unit = lax.stop_gradient(direct / jnp.where(norm > 0, norm, 1))
+        valid &= jnp.all(jnp.linalg.eigvalsh(_unpack(unit)) >= -32 * jnp.finfo(dtype).eps)
+        rhs += jnp.broadcast_to(direct, (*shape, 6)).reshape(cells, 6)
 
     def operator(moments):
         return moments - gather(scattering * moments, projection, None, thermal=False)
@@ -332,8 +364,8 @@ def solve_rayleigh_cartesian(
             local_loss = _escape_or_absorption(tau, absorption_fraction)
             mean, _ = _exponential_integrals(tau)
             return (
-                loss + jnp.einsum("c,...->c...", local_loss, weight),
-                response + jnp.einsum("c,...->c...", length * mean, factor),
+                loss + jnp.einsum("c,...->c...", local_loss, weight, precision=lax.Precision.HIGHEST),
+                response + jnp.einsum("c,...->c...", length * mean, factor, precision=lax.Precision.HIGHEST),
             ), None
 
         initial = tuple(jnp.zeros((cells, *factors.shape[1:]), dtype=dtype) for factors in (
@@ -345,7 +377,7 @@ def solve_rayleigh_cartesian(
     else:
         loss = _escape_or_absorption(extinction * local_length, absorption_fraction)
         projected_loss = jnp.einsum("ac,aij->cij", loss, weighted_projectors, precision=lax.Precision.HIGHEST)
-        local_response = jnp.einsum("dn,dij->nij", local_paths, projection)
+        local_response = jnp.einsum("dn,dij->nij", local_paths, projection, precision=lax.Precision.HIGHEST)
     loss = angular_defect + projected_loss
     if axis_rule:
         loss = lax.stop_gradient(loss)
@@ -363,7 +395,7 @@ def solve_rayleigh_cartesian(
 
     # The linear solver rejects a nonfinite right-hand side before iterating,
     # and already invalidates derivatives of a rejected primal solve.
-    rhs *= jnp.where(resolved & geometry_valid, 1, jnp.nan)
+    rhs *= jnp.where(valid & resolved & geometry_valid, 1, jnp.nan)
     moments, residual = _solve_scattering_linear(
         operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
     )
@@ -433,7 +465,7 @@ def render_rayleigh_cartesian(
         first = jnp.cross(jnp.cross(direction, sky_x), direction)
     first /= jnp.linalg.norm(first)
     basis = jnp.stack((first, jnp.cross(direction, first)), axis=-1)
-    camera = basis.T @ coherency @ basis
+    camera = _multiply(_multiply(basis.T, coherency), basis)
     intensity = camera[..., 0, 0] + camera[..., 1, 1] + thermal_intensity
     q = camera[..., 0, 0] - camera[..., 1, 1]
     u = camera[..., 0, 1] + camera[..., 1, 0]

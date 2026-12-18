@@ -12,7 +12,6 @@ import numpy as np
 from .aligned_optics import (
     AlignedMaterial,
     aligned_sky_basis,
-    directional_coefficients,
     pack_coherency,
     propagation_coefficients,
     scattering_coherency,
@@ -21,8 +20,9 @@ from .aligned_optics import (
     world_to_stokes,
 )
 from .dispersive import _dispersive_step
-from .mueller_cartesian import _angular_rule, _direction_valid, _positive_stokes
-from .rayleigh_cartesian import _escape_or_absorption, _resolved_local_loss
+from .mueller_cartesian import _positive_stokes
+from .rayleigh_cartesian import _angular_rule, _direction_valid, _escape_or_absorption, _resolved_local_loss
+from .rayleigh_slab import _nonnegative, _normalized_weights
 from ._krylov import _solve_scattering_linear
 from .stokes import (
     _SEGMENT_MAX_DOUBLINGS,
@@ -364,24 +364,25 @@ def solve_aligned_cartesian(
     weighted_projectors = (1.5 * weights)[:, None, None] * projectors
     defect = identity - weighted_projectors.sum(axis=0)
     resolved = _resolved_aligned_loss(material, cell_size, directions, weighted_projectors, defect)
-    rhs *= jnp.where(resolved, 1, jnp.nan)
-    inverse = jnp.broadcast_to(jnp.ones((1, 1), dtype=dtype), (n_cells * 9, 1, 1))
-    solution, residual = _solve_scattering_linear(
-        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
-    )
-    moments = unpack_coherency(solution.reshape(*shape, 9))
     angular_error = lax.stop_gradient(jnp.max(jnp.abs(defect)))
-    weight_tol = max(1e-10, 32 * jnp.finfo(dtype).eps)
-    valid = _direction_valid(directions, dtype) & jnp.all(weights > 0) & (jnp.abs(weights.sum() - 1) <= weight_tol)
+    valid = _direction_valid(directions, dtype) & _normalized_weights(weights)
     valid &= angular_error <= max(1e-6, 32 * jnp.finfo(dtype).eps)
-    valid &= jnp.all(jnp.isfinite(thermal) & (thermal >= 0))
-    valid &= jnp.all(material.density >= 0) & jnp.all(jnp.stack(tuple(jnp.isfinite(a).all() for a in material)))
+    valid &= _nonnegative(thermal) & jnp.all(material.density >= 0)
+    valid &= jnp.all(jnp.stack(tuple(jnp.isfinite(a).all() for a in material)))
     if incident is not None:
         valid &= _positive_stokes(incident)
     if direct_moments is not None:
         valid &= _physical_moments(direct_moments, tol)
-    valid &= _physical_moments(moments, tol)
-    return AlignedCartesianResult(moments * jnp.where(valid, 1, jnp.nan), residual, angular_error)
+    # A nonfinite RHS stops all Krylov methods before their first iteration.
+    rhs *= jnp.where(valid & resolved, 1, jnp.nan)
+    solution, residual = _solve_scattering_linear(
+        operator, rhs.reshape(-1, 1), None, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+    )
+    moments = unpack_coherency(solution.reshape(*shape, 9))
+    return AlignedCartesianResult(
+        moments * jnp.where(valid & _physical_moments(moments, tol), 1, jnp.nan),
+        jnp.where(valid, residual, jnp.inf), angular_error,
+    )
 
 
 def _direct_rays(material, basis, paths, intensity):

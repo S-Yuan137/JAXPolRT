@@ -170,7 +170,9 @@ def project_column(field: ArrayLike, projection: ConservativeProjection) -> Arra
     closed over by the traced function.
     """
     field = jnp.broadcast_to(jnp.asarray(field), projection.grid_shape).reshape(-1)
-    weights = jnp.asarray(projection.weights_m)
+    # Keep intersections in host FP64 until the field sets the working precision.
+    dtype = jnp.promote_types(jnp.result_type(field, 0.0), jnp.float32)
+    weights = jnp.asarray(projection.weights_m, dtype=dtype)
     contribution = field[projection.cell_index] * weights
     image = jnp.zeros(prod(projection.image_shape), dtype=contribution.dtype)
     return image.at[projection.pixel_index].add(contribution).reshape(projection.image_shape)

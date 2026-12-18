@@ -10,12 +10,13 @@ from jax.typing import ArrayLike
 
 from .mueller_phase import mueller_phase_matrix, mueller_unpolarized_phase
 from .rayleigh_cartesian import (
-    _compact_volume_transport, _integrate, _material_fields, _path_integrals, _prepare_volume_paths,
+    _angular_rule, _compact_volume_transport, _direction_valid, _integrate, _material_fields, _path_integrals,
+    _prepare_volume_paths, _volume_paths_valid,
 )
 from ._mueller_camera import MuellerCameraResult, _solve_camera_sources
 from ._diffusion import _diffusion_inverse
 from ._krylov import _solve_scattering_linear
-from .rayleigh_slab import _exponential_integrals
+from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
 from .streamed_cartesian import is_cartesian_axis_rule
 
 
@@ -30,13 +31,6 @@ class MuellerCartesianResult(NamedTuple):
     def converged(self):
         """Whether the implicit solve returned usable Stokes ordinates."""
         return jnp.all(jnp.isfinite(self.intensity))
-
-
-def _angular_rule(directions, weights):
-    if directions.ndim != 2 or directions.shape[-1] != 3 or not directions.shape[0]:
-        raise ValueError("directions must have nonempty shape (n_angles, 3)")
-    if weights.shape != directions.shape[:1]:
-        raise ValueError("weights must contain one value per direction")
 
 
 def _point_inputs(flux, directions, grid_shape, dtype):
@@ -63,11 +57,6 @@ def _beam_source(points, outgoing, cosine, matrix, output, sky_x=None):
 
     result, _ = lax.scan(checkpoint(accumulate), output, points)
     return result
-
-
-def _direction_valid(directions, dtype):
-    tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
-    return jnp.all(jnp.abs(jnp.sum(directions**2, axis=-1) - 1) <= tolerance)
 
 
 def _positive_stokes(stokes, solve_tolerance=0):
@@ -160,7 +149,7 @@ def _mueller_restriction(phase, scattering, count, rank, geometry, integrate_ang
                 source = jnp.einsum("ir,rc->ci", row, coefficients, precision=lax.Precision.HIGHEST)
                 return integrate_angle(path, scattering * source)
 
-            return vector - pack(lax.map(transport, (emission, geometry)))
+            return vector - pack(lax.map(checkpoint(transport), (emission, geometry)))
 
         adjoint = linear_transpose(reduced, jnp.zeros((rank * size, 1), phase.dtype))
         projected = (reduced, lambda vector: adjoint(vector)[0])
@@ -353,9 +342,6 @@ def _solve_mueller(
     points = _point_inputs(direct_flux, direct_directions, absorption.shape, dtype)
     extinction = (absorption + scattering).ravel()
 
-    def nonnegative(value):
-        return jnp.all(jnp.isfinite(value) & (value >= 0))
-
     if paths is None:
         geometry, integrate_angle, geometry_valid = _compact_volume_transport(
             absorption.shape, cell_size_m, directions, extinction, ray_batch_size,
@@ -372,7 +358,7 @@ def _solve_mueller(
         geometry, local, _ = _prepare_volume_paths(
             cell_index, lengths, extinction, include_boundary=incident is not None,
         )
-        geometry_valid = nonnegative(lengths) & jnp.all((lengths == 0) | ((cell_index >= 0) & (cell_index < n_cells)))
+        geometry_valid = _volume_paths_valid(cell_index, lengths, n_cells)
 
         def integrate_angle(angle_geometry, source, boundary=None):
             ids, integrals, depth = angle_geometry
@@ -381,7 +367,7 @@ def _solve_mueller(
 
     phase = mueller_phase_matrix(directions[None, :, :], directions[:, None, :], cosine, matrix)
     angular_weights = weights / (4 * jnp.pi)
-    outgoing = jnp.einsum("a,aij->ij", angular_weights, phase[:, :, 0, :])
+    outgoing = jnp.einsum("a,aij->ij", angular_weights, phase[:, :, 0, :], precision=lax.Precision.HIGHEST)
     unpolarized = jnp.array([1, 0, 0, 0], dtype=dtype)
     angular_error = lax.stop_gradient(jnp.max(jnp.abs(outgoing - unpolarized)))
     phase *= angular_weights[None, :, None, None]
@@ -418,7 +404,9 @@ def _solve_mueller(
 
         def transport(angle_data):
             row, angle_geometry = angle_data
-            source = row if oblique_sweep else jnp.einsum("bij,bcj->ci", row, intensity)
+            source = row if oblique_sweep else jnp.einsum(
+                "bij,bcj->ci", row, intensity, precision=lax.Precision.HIGHEST,
+            )
             return integrate_angle(angle_geometry, scattering * source)
 
         diffuse = lax.map(checkpoint(transport), (angular, geometry))
@@ -429,12 +417,11 @@ def _solve_mueller(
     # Store one inverse per component and ordinate, not dense local blocks.
     diagonal = jnp.diagonal(phase[jnp.arange(n_angles), jnp.arange(n_angles)], axis1=-2, axis2=-1)
     feedback = scattering[:, 0] * local
-    valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & geometry_valid
+    valid = _nonnegative(absorption) & _nonnegative(scattering) & _nonnegative(thermal) & geometry_valid
     valid &= _direction_valid(directions, dtype) & incident_valid & jnp.all(jnp.isfinite(phase))
-    weight_tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
-    valid &= jnp.all(weights > 0) & (jnp.abs(angular_weights.sum() - 1) <= weight_tolerance)
+    valid &= _normalized_weights(angular_weights)
     if points is not None:
-        valid &= nonnegative(points[0]) & _direction_valid(points[1], dtype)
+        valid &= _nonnegative(points[0]) & _direction_valid(points[1], dtype)
     # In a nearly conservative cell the angular mean is a trapped mode
     # even when every individual same-angle diagonal is small. Once all
     # local losses fall below sqrt(eps), roundoff in I - T can consume
@@ -533,7 +520,10 @@ def mueller_cartesian_emissivity(
     sky_x = None if sky_x is None else jnp.asarray(sky_x, dtype=dtype)
     projection = mueller_phase_matrix(directions, direction, cosine, matrix, outgoing_sky_x=sky_x)
     projection *= (weights / (4 * jnp.pi))[:, None, None]
-    diffuse = jnp.einsum("aij,acj->ci", projection, intensity.astype(dtype).reshape(directions.shape[0], -1, 4))
+    diffuse = jnp.einsum(
+        "aij,acj->ci", projection, intensity.astype(dtype).reshape(directions.shape[0], -1, 4),
+        precision=lax.Precision.HIGHEST,
+    )
     angular_source = _beam_source(points, direction, cosine, matrix, diffuse, sky_x)
     source = scattering[..., None] * angular_source.reshape(*absorption.shape, 4)
     return source.at[..., 0].add(absorption * thermal)
