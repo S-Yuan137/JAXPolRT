@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Choose a configuration by data source, physical model and output. Run the commands from the repository root after `python -m pip install -e .`. Generated input and output files go under `build/` for the ready-to-run workflows.
+Choose a configuration by data source, physical model and output. [Install JAXPolRT and fetch the matching examples](../README.md#quick-start), then run the commands from the repository root. Generated input and output files go under `build/` for the ready-to-run workflows.
 
 | Case | Prepare the input | Run or adapt the configuration | Walkthrough |
 | --- | --- | --- | --- |

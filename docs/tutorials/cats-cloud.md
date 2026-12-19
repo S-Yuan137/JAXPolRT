@@ -6,10 +6,9 @@ This tutorial uses the bundled $16^3$ crop of the CATS Cho–ENO MHD simulation 
 
 ## Run from a checkout
 
-From the repository root, install JAXPolRT and convert the crop from simulation code units to SI. The converter uses the same density, velocity, magnetic-field and length scales as the CATS benchmarks.
+[Install JAXPolRT and fetch the matching examples](../../README.md#quick-start), then run from the repository root. The converter uses the same density, velocity, magnetic-field and length scales as the CATS benchmarks to convert the crop to SI.
 
 ```sh
-python -m pip install -e .
 python -m examples.cats_scene
 jaxpolrt forward --config examples/cats_forward.toml
 ```

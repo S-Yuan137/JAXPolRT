@@ -5,7 +5,13 @@
 在有 NVIDIA GPU 的 Linux 机器上，按显卡和驱动支持的版本选择 CUDA 可选依赖。在运行 JAXPolRT 的 Python 环境里安装 `cuda12` 或 `cuda13`。两个选项都使用 JAX 0.12.1。[JAX 显卡与驱动要求](https://docs.jax.dev/en/latest/installation.html#nvidia-gpu)
 
 ```sh
-python -m pip install -e '.[cuda12]'
+python -m pip install 'JAXPolRT[cuda12]'
+JAX_PLATFORMS=cuda python -c 'import jax; print(jax.devices())'
+```
+
+使用 CUDA 13 时将包名改为 `JAXPolRT[cuda13]`。要计算 CATS 裁剪块，请先[获取与安装版本对应的示例](../README.zh-CN.md#获取示例)，再从仓库根目录运行。
+
+```sh
 python -m examples.cats_scene
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 JAX_DEFAULT_MATMUL_PRECISION=highest \
   jaxpolrt forward --config examples/cats_forward.toml

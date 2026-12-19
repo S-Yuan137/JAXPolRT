@@ -6,10 +6,10 @@
 
 ## 1. 下载并计算快照
 
-请在仓库根目录运行。绘图脚本使用 `prototype` 额外依赖中的 Matplotlib。固定版本快照为 $135\times189\times90$ 网格，间距为 0.005 pc。[CoreFinder 快照](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle)
+[安装 JAXPolRT 并获取配套示例](../../README.zh-CN.md#快速上手)后，在仓库根目录运行下列命令。绘图脚本使用 `prototype` 额外依赖中的 Matplotlib。固定版本快照为 $135\times189\times90$ 网格，间距为 0.005 pc。[CoreFinder 快照](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle)
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
   https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
 echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -

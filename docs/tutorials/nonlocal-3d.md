@@ -6,12 +6,9 @@ This tutorial solves molecular level populations in a moving three-dimensional c
 
 ## 1. Run the example
 
-From the repository root, install the checkout in a Python 3.12 or later environment. The example uses the project's pinned JAX version. The base installation suffices for the CLI and NumPy inspection. [Example configuration](../../examples/nonlocal_cartesian.toml) · [Scene generator](../../examples/nonlocal_cartesian_scene.py)
+[Install JAXPolRT and fetch the matching examples](../../README.md#quick-start), then run from the repository root. The base installation suffices for the CLI and NumPy inspection. [Example configuration](../../examples/nonlocal_cartesian.toml) · [Scene generator](../../examples/nonlocal_cartesian_scene.py)
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
 python examples/nonlocal_cartesian_scene.py
 jaxpolrt forward --config examples/nonlocal_cartesian.toml --print-config
 jaxpolrt forward --config examples/nonlocal_cartesian.toml

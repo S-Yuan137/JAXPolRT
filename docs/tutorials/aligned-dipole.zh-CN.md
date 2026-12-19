@@ -6,10 +6,9 @@
 
 ## 生成场景并运行
 
-使用 Python 3.12 或更高版本。若当前环境尚未安装 JAXPolRT，请从仓库根目录安装。JAXPolRT 使用 JAX 0.12.1。
+[安装 JAXPolRT 并获取配套示例](../../README.zh-CN.md#快速上手)后，在仓库根目录运行下列命令。
 
 ```sh
-python -m pip install -e .
 python examples/aligned_dipole_scene.py
 jaxpolrt forward --config examples/aligned_dipole.toml --print-config
 jaxpolrt forward --config examples/aligned_dipole.toml
@@ -77,7 +76,7 @@ PY
 要快速查看有符号偏振，可以用同一个色标绘制第二个频段的漫射 Q、U 和 V。图像数组先存储 x 轴，绘图时将每幅图转置，使相机 x 轴为横轴。安装 Matplotlib 后运行以下命令。
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 python - <<'PY'
 import matplotlib.pyplot as plt
 import numpy as np

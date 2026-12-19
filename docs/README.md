@@ -2,6 +2,8 @@
 
 English · [简体中文](README.zh-CN.md)
 
+Follow the [quick start](../README.md#quick-start) to install from PyPI and get matching examples. To develop JAXPolRT, run `python -m pip install -e '.[test,prototype]'` from your working tree so edits take effect in the same environment.
+
 Use the forward workflow for a complete scene calculation. Use the array APIs to supply your own coefficients or differentiate a selected part of the model.
 
 | Reference | What it covers |

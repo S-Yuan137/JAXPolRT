@@ -2,6 +2,8 @@
 
 [English](README.md) · 简体中文
 
+请按[快速上手](../README.zh-CN.md#快速上手)从 PyPI 安装并获取配套示例。开发 JAXPolRT 时，可在工作目录根部运行 `python -m pip install -e '.[test,prototype]'`，让源码修改直接在当前环境生效。
+
 完整场景计算可使用正向工作流。若需输入自定义系数或对模型中的某个环节求导，可直接调用数组接口。
 
 | 参考文档 | 内容 |
