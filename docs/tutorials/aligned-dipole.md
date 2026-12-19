@@ -6,10 +6,9 @@ This example propagates two continuum bands through a cloud with a grain frame t
 
 ## Generate and run a scene
 
-Use Python 3.12 or later. From the repository root, install the package if it is new to your environment. JAXPolRT uses JAX 0.12.1.
+[Install JAXPolRT and fetch the matching examples](../../README.md#quick-start), then run from the repository root.
 
 ```sh
-python -m pip install -e .
 python examples/aligned_dipole_scene.py
 jaxpolrt forward --config examples/aligned_dipole.toml --print-config
 jaxpolrt forward --config examples/aligned_dipole.toml
@@ -77,7 +76,7 @@ With the six-axis rule, the two example bands have peak diffuse linear fractions
 For a quick view of signed polarization, plot the second band's diffuse Q, U and V using the same color scale. The image stores x first, so transpose each map to put camera x along the horizontal axis. With Matplotlib installed, run
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 python - <<'PY'
 import matplotlib.pyplot as plt
 import numpy as np

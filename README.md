@@ -8,10 +8,28 @@ JAXPolRT is a differentiable polarized radiative transfer prototype for astrophy
 
 ## Quick start
 
-Use Python 3.12 or later. From the repository root, install the package and run a synthetic cloud that needs no external data. The example computes a dust Stokes map, a Zeeman spectral cube and derivatives with respect to density and magnetic field scales.
+Install the Python API and command-line tool from [PyPI](https://pypi.org/project/JAXPolRT/) with Python 3.12 or later. For NVIDIA GPUs, see the [CUDA instructions](docs/cuda.md).
 
 ```sh
-python -m pip install -e .
+python -m pip install JAXPolRT
+jaxpolrt forward --help
+```
+
+### Get the examples
+
+The repository includes the example scripts, TOML files and CATS data. To try them with your installed package, fetch the matching Git tag in a new directory.
+
+```sh
+version=$(python -c 'from importlib.metadata import version; print(version("JAXPolRT"))')
+git clone --depth 1 --branch "v$version" https://github.com/S-Yuan137/JAXPolRT.git
+cd JAXPolRT
+```
+
+### Run the examples
+
+From the repository root, run a synthetic cloud calculation to obtain a dust Stokes map, a Zeeman spectral cube and derivatives with respect to density and magnetic field scales.
+
+```sh
 JAX_ENABLE_X64=1 python examples/molecular_cloud.py
 ```
 

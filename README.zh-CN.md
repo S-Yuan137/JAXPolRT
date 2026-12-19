@@ -8,10 +8,28 @@ JAXPolRT 是面向天体物理的可微偏振辐射转移原型。它计算模�
 
 ## 快速上手
 
-使用 Python 3.12 或更高版本。在仓库根目录安装软件并运行一个无需外部数据的合成云。示例计算尘埃 Stokes 图、Zeeman 光谱立方体，以及对密度和磁场缩放因子的导数。
+使用 Python 3.12 或更高版本，从 [PyPI](https://pypi.org/project/JAXPolRT/) 安装 Python 接口和命令行工具。使用 NVIDIA GPU 时请参阅 [CUDA 安装说明](docs/cuda.zh-CN.md)。
 
 ```sh
-python -m pip install -e .
+python -m pip install JAXPolRT
+jaxpolrt forward --help
+```
+
+### 获取示例
+
+示例脚本、TOML 配置和 CATS 数据随仓库分发。要运行与已安装软件包配套的示例，可按版本标签将仓库克隆到新目录。
+
+```sh
+version=$(python -c 'from importlib.metadata import version; print(version("JAXPolRT"))')
+git clone --depth 1 --branch "v$version" https://github.com/S-Yuan137/JAXPolRT.git
+cd JAXPolRT
+```
+
+### 运行示例
+
+在仓库根目录运行合成云算例，计算尘埃 Stokes 图、Zeeman 光谱立方体，以及对密度和磁场缩放因子的导数。
+
+```sh
 JAX_ENABLE_X64=1 python examples/molecular_cloud.py
 ```
 

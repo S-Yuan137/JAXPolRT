@@ -6,10 +6,10 @@ This walkthrough renders thermal dust at 450 and 850 μm and the LTE OH line at 
 
 ## 1. Download and render the snapshot
 
-Run from the repository root. The plot script uses Matplotlib, which is included in the `prototype` extra. The pinned snapshot is a $135\times189\times90$ grid with 0.005 pc cells. [CoreFinder snapshot](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle)
+[Install JAXPolRT and fetch the matching examples](../../README.md#quick-start), then run from the repository root. The plot script uses Matplotlib, which is included in the `prototype` extra. The pinned snapshot is a $135\times189\times90$ grid with 0.005 pc cells. [CoreFinder snapshot](https://github.com/S-Yuan137/CoreFinder/blob/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle)
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 curl -fL --create-dirs -o examples/data/core_snap042id001.pickle \
   https://raw.githubusercontent.com/S-Yuan137/CoreFinder/e28ef77c03b624b548e5e9427e202e055755042a/tests/core_snap042id001.pickle
 echo 'cdf19d42f962c032ca03e00bc0194311f5e5835f1907d1003a34e1aea642e1ef  examples/data/core_snap042id001.pickle' | sha256sum -c -

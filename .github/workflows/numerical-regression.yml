@@ -78,3 +78,104 @@ jobs:
         with:
           name: scientific-stress-report
           path: benchmarks/results/local/scientific_stress_report.json
+
+  distributions:
+    needs: [cpu-regression, precision-and-lint]
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      checksum: ${{ steps.build.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compare the project version with published releases
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/stable-tags"
+          python .github/scripts/distribution.py "$RUNNER_TEMP/stable-tags" >> "$GITHUB_OUTPUT"
+      - name: Record an existing version
+        if: github.event_name == 'push' && steps.plan.outputs.new == 'false'
+        run: echo 'v${{ steps.plan.outputs.version }} is already published. No release needed.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Build from source and test the installed wheel
+        id: build
+        if: github.event_name == 'pull_request' || steps.plan.outputs.new == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          JAX_ENABLE_X64: '1'
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          python .github/scripts/distribution.py check
+          cd dist
+          wheel="jaxpolrt-$VERSION-py3-none-any.whl"
+          python -m pip install "./$wheel"
+          sha256sum "$wheel" "jaxpolrt-$VERSION.tar.gz" > SHA256SUMS
+          echo "checksum=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cd "$RUNNER_TEMP"
+          jaxpolrt forward --config "$GITHUB_WORKSPACE/examples/cats_forward.toml" --print-config
+          python -I "$GITHUB_WORKSPACE/examples/molecular_cloud.py"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: github.event_name == 'push' && steps.plan.outputs.new == 'true'
+        with:
+          name: distributions-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  github-release:
+    needs: distributions
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.distributions.outputs.artifact != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: github-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          artifact-ids: ${{ needs.distributions.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+      - name: Publish verified files from the tested main commit
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.distributions.outputs.version }}
+          CHECKSUM: ${{ needs.distributions.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          wheel="jaxpolrt-$VERSION-py3-none-any.whl"
+          sdist="jaxpolrt-$VERSION.tar.gz"
+          echo "$CHECKSUM  SHA256SUMS" | sha256sum -c -
+          sha256sum "$wheel" "$sdist" | diff - SHA256SUMS
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$repo/branches/main" --jq .commit.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit will run its own release check." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          releases=$(gh api --paginate "$repo/releases?per_page=100" --jq '.[] | [.tag_name, .draft] | @tsv')
+          if grep -Fxq "$tag"$'\t'false <<< "$releases"; then
+            echo "$tag is already published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          refs=$(gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs" || grep -Fxq "$tag"$'\t'true <<< "$releases"; then
+            echo "::error::Unpublished tag or draft for $tag already exists. See docs/releasing.md."
+            exit 1
+          fi
+          gh release create "$tag" "$wheel" "$sdist" SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "JAXPolRT $VERSION" --generate-notes

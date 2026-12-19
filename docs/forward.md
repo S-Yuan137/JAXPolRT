@@ -2,12 +2,12 @@
 
 English · [简体中文](forward.zh-CN.md)
 
-Install JAXPolRT from a checkout with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids. [Scientific references](references/README.md)
+Install [JAXPolRT from PyPI](https://pypi.org/project/JAXPolRT/) with Python 3.12 or later. The installed `jaxpolrt forward` command and the Python API share a validated TOML configuration. Render finite-depth thermal dust, scalar molecular lines, normal Zeeman triplets and overlapping Zeeman patterns on regular Cartesian grids. [Scientific references](references/README.md)
 
 The native output is the emergent Stokes radiation at the model boundary. The ideal camera selects directions and samples the image plane. Physical illumination and background radiation enter the transfer equation. Native Stokes and direct background contrast are the observables used to validate the physics. Optional beam and receiver products are post-processing.
 
 ```sh
-python -m pip install -e .
+python -m pip install JAXPolRT
 jaxpolrt forward --help
 ```
 

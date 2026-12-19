@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Published GitHub release tag, such as v0.1.0
+        description: Published GitHub release tag (vX.Y.Z)
         required: true
         type: string
 
@@ -37,10 +37,11 @@ jobs:
           wheel="jaxpolrt-${version}-py3-none-any.whl"
           sdist="jaxpolrt-${version}.tar.gz"
           mkdir -p dist
+          cd dist
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern "$wheel" --pattern "$sdist" --dir dist
-          test -f "dist/$wheel"
-          test -f "dist/$sdist"
+            --pattern "$wheel" --pattern "$sdist" --pattern SHA256SUMS
+          sha256sum "$wheel" "$sdist" | diff - SHA256SUMS
+          mv SHA256SUMS "$RUNNER_TEMP/"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

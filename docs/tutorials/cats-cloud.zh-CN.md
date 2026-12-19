@@ -6,10 +6,9 @@
 
 ## 从仓库运行
 
-在仓库根目录安装 JAXPolRT，再将裁剪块从模拟代码单位转换为 SI。转换采用与 CATS 基准相同的密度、速度、磁场和长度标度。
+[安装 JAXPolRT 并获取配套示例](../../README.zh-CN.md#快速上手)后，在仓库根目录运行下列命令。转换脚本采用与 CATS 基准相同的密度、速度、磁场和长度标度，将模拟数据转换为 SI。
 
 ```sh
-python -m pip install -e .
 python -m examples.cats_scene
 jaxpolrt forward --config examples/cats_forward.toml
 ```

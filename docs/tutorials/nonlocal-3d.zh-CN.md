@@ -6,12 +6,9 @@
 
 ## 1. 运行示例
 
-在仓库根目录，用 Python 3.12 或更高版本安装当前检出版本。示例使用项目锁定的 JAX 版本。运行 CLI 与使用 NumPy 查看结果只需基础安装。[示例配置](../../examples/nonlocal_cartesian.toml) · [场景生成器](../../examples/nonlocal_cartesian_scene.py)
+[安装 JAXPolRT 并获取配套示例](../../README.zh-CN.md#快速上手)后，在仓库根目录运行下列命令。运行 CLI 与使用 NumPy 查看结果只需基础安装。[示例配置](../../examples/nonlocal_cartesian.toml) · [场景生成器](../../examples/nonlocal_cartesian_scene.py)
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
 python examples/nonlocal_cartesian_scene.py
 jaxpolrt forward --config examples/nonlocal_cartesian.toml --print-config
 jaxpolrt forward --config examples/nonlocal_cartesian.toml

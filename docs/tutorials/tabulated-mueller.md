@@ -6,12 +6,9 @@ This tutorial renders a small cloud with prescribed dust temperatures, an extern
 
 ## 1. Generate the scene and run the camera
 
-Use Python 3.12 or later. Install from the repository root if the checkout is new. The package selects JAX 0.12.1. Continue from the generator command if JAXPolRT is already installed. [Example TOML](../../examples/mueller_scattering.toml) · [Scene generator](../../examples/mueller_scattering_scene.py)
+[Install JAXPolRT and fetch the matching examples](../../README.md#quick-start), then run from the repository root. [Example TOML](../../examples/mueller_scattering.toml) · [Scene generator](../../examples/mueller_scattering_scene.py)
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
 python examples/mueller_scattering_scene.py
 jaxpolrt forward --config examples/mueller_scattering.toml --print-config
 jaxpolrt forward --config examples/mueller_scattering.toml
@@ -112,7 +109,7 @@ If a band fails, the CLI reports the first failing frequency, its equation resid
 With Matplotlib installed, plot the second band's diffuse Q and U on a common signed scale and show the linear polarization fraction. The archive stores x before y. The transpose puts camera x on the horizontal axis.
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 python - <<'PY'
 import matplotlib.pyplot as plt
 import numpy as np

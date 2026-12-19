@@ -8,12 +8,9 @@
 
 ## 1. 生成场景并运行相机
 
-使用 Python 3.12 或更新版本。首次检出时，请在仓库根目录安装。软件包选用 JAX 0.12.1。若已安装 JAXPolRT，可从生成场景的命令继续。[示例 TOML](../../examples/mueller_scattering.toml) · [场景生成器](../../examples/mueller_scattering_scene.py)
+[安装 JAXPolRT 并获取配套示例](../../README.zh-CN.md#快速上手)后，在仓库根目录运行下列命令。[示例 TOML](../../examples/mueller_scattering.toml) · [场景生成器](../../examples/mueller_scattering_scene.py)
 
 ```sh
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
 python examples/mueller_scattering_scene.py
 jaxpolrt forward --config examples/mueller_scattering.toml --print-config
 jaxpolrt forward --config examples/mueller_scattering.toml
@@ -122,7 +119,7 @@ PY
 安装 Matplotlib 后，可使用相同的带符号色标绘制第二个频段的漫射 Q 和 U，并绘制线偏振分数。归档中的 x 轴在 y 轴之前。转置使相机 x 对应图中的横轴。
 
 ```sh
-python -m pip install -e '.[prototype]'
+python -m pip install 'JAXPolRT[prototype]'
 python - <<'PY'
 import matplotlib.pyplot as plt
 import numpy as np

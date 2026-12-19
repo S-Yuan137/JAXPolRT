@@ -5,7 +5,13 @@ English · [简体中文](cuda.zh-CN.md)
 On a Linux machine with an NVIDIA GPU, choose the CUDA extra supported by your GPU and driver. Both extras use JAX 0.12.1. Install either `cuda12` or `cuda13` in the Python environment that will run JAXPolRT. [JAX hardware and driver requirements](https://docs.jax.dev/en/latest/installation.html#nvidia-gpu)
 
 ```sh
-python -m pip install -e '.[cuda12]'
+python -m pip install 'JAXPolRT[cuda12]'
+JAX_PLATFORMS=cuda python -c 'import jax; print(jax.devices())'
+```
+
+For CUDA 13, substitute `JAXPolRT[cuda13]`. To render the CATS crop, [get the examples for your installed version](../README.md#get-the-examples) and run from the repository root.
+
+```sh
 python -m examples.cats_scene
 JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 JAX_DEFAULT_MATMUL_PRECISION=highest \
   jaxpolrt forward --config examples/cats_forward.toml
