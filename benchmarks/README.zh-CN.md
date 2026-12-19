@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。
+这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。[输入数据、参考程序与文献算例](provenance.zh-CN.md)
 
 ## 从仓库检出目录运行
 
@@ -19,6 +19,12 @@ python benchmarks/scientific_stress.py --strict \
 
 平板脚本使用连续偏振转移解作为参考。压力测试用独立参考校验正向解、切线导数和投影伴随。把本地复跑结果写到 Git 忽略的 `benchmarks/results/local/` 目录或临时目录。外部对照每次使用新的工作目录，以便保留输入和来源信息。比较复核后，可选择有代表性的报告和图归档到版本库。[压力测试范围与保留的失败项](scientific_review.zh-CN.md#压力测试范围与保留的差异)
 
+[Extreme 分支基准与复现命令](extreme.zh-CN.md) · [源迭代](extreme.zh-CN.md#源迭代) · [显式路径求导](extreme_paths.zh-CN.md) · [斜向和轴向散射扫描](extreme_sweeps.zh-CN.md) · [Mueller 高光深与内存](extreme_mueller.zh-CN.md)
+
+最新结果包括[散射求解工作内存](extreme.zh-CN.md#散射求解工作内存)、[谱道分块和多能级 CO 激发](extreme.zh-CN.md#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。[OH 和 CN 分量核验](polaris_normalization.zh-CN.md#cn-和-oh-分支强度审计)保留了对同一气体柱的原始 POLARIS 测量，分别检验谱线分量权重和有限光深下的偏振。
+
+分模块查看 [CN 线型分组](extreme.zh-CN.md#cn-线型分组)和[三维 CO 流式传输](extreme.zh-CN.md#三维-co-流式传输)。后者含独立的激发核验，以及可直接生成布居、光谱和梯度 NPZ 的[规模测试脚本](nonlocal_cartesian_scaling.py)。
+
 ## 外部软件对照
 
 | 参考软件 | 运行方式 | 对照范围 |
@@ -31,4 +37,4 @@ python benchmarks/scientific_stress.py --strict \
 
 ## 持续集成
 
-推送和拉取请求会运行 CPU 回归测试及选定的独立数值检查。可从 **Artifacts** 下载 `cpu-benchmark-reports`。要运行完整的 `--strict` 压力测试，从 **Numerical regression** 手动发起运行并启用 `strict_stress`，再下载单独的 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)
+推送到 `extreme` 时执行 Ruff 检查，并分别在 JAX 关闭和启用 x64 时验证 FP32。指向 `main` 的拉取请求自动运行 CPU 回归和完整的 `--strict` 科学压力测试。推送到 `main` 时运行 CPU 回归。手动启动 **Numerical regression** 时默认运行 CPU 回归，启用 `strict_stress` 可单独运行压力测试。可从 **Artifacts** 下载对应的 `cpu-benchmark-reports` 和 `scientific-stress-report`。 [工作流](../.github/workflows/numerical-regression.yml)

@@ -65,11 +65,23 @@ def _multiply(x, y):
     return jnp.matmul(x, y, precision=lax.Precision.HIGHEST)
 
 
-def _segment_response(generator, *, max_doublings=22):
-    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G."""
+_SEGMENT_MAX_DOUBLINGS = 22
+
+
+def _segment_log_scale(generator):
+    norm = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
+    return jnp.ceil(jnp.log2(jnp.maximum(0.25, norm))) + 2
+
+
+def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
+    """Compute exp(G) and phi_1(G) without dividing by a possibly singular G.
+
+    For matrix exponentials and phi functions see Higham (2008), Ch. 10,
+    and Al-Mohy & Higham (2011), doi:10.1137/100788860. The doubling
+    identity follows by splitting the source integral at its midpoint.
+    """
     identity = jnp.eye(4, dtype=generator.dtype)
-    with_scale = jnp.max(jnp.sum(jnp.abs(generator), axis=-1), axis=-1)
-    log_scale = jnp.ceil(jnp.log2(jnp.maximum(0.25, with_scale))) + 2
+    log_scale = _segment_log_scale(generator)
     # Scaling changes the numerical representation of the same entire matrix
     # functions. Its piecewise-constant exponent carries no physical derivative.
     shifts = lax.stop_gradient(jnp.clip(log_scale, 0, max_doublings).astype(jnp.int32))
@@ -169,19 +181,33 @@ def _scan_stokes(K, j, ds, stokes_in, *, max_squarings=20):
     if K.shape[0] == 0:
         return stokes_in
 
-    if j.ndim == 3:
-        def step(stokes, cell):
-            matrix, source, length = cell
-            # Taylor starts at norm at most 1/4. Give it enough extra
-            # doublings to cover the Padé path's supported cell depths.
-            transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
-            return _multiply(transmission, stokes) + _multiply(integral, source * length), None
-    else:
-        def step(stokes, cell):
-            return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
+    def step(stokes, cell):
+        return _propagate_cell(*cell, stokes, max_squarings=max_squarings), None
 
-    stokes_out, _ = lax.scan(step, stokes_in, (K, j, ds))
+    # Retain incoming Stokes vectors and replay the augmented exponential
+    # in reverse mode instead of taping every Padé and squaring intermediate.
+    stokes_out, _ = lax.scan(checkpoint(step), stokes_in, (K, j, ds))
     return stokes_out
+
+
+def _scan_stokes_pair(K, sources, ds, incident, *, max_squarings):
+    """Propagate both right-hand sides for a block of rays."""
+    K, sources, ds, incident = _transport_arrays(K, sources, ds, incident)
+    if K.shape[1] == 0:
+        return incident
+    cells = tuple(jnp.swapaxes(value, 0, 1) for value in (K, sources, ds))
+
+    def step(stokes, cell):
+        matrix, source, length = cell
+        length = length[:, None, None]
+        # Taylor starts at norm at most 1/4. Give it enough extra
+        # doublings to cover the Padé path's supported cell depths.
+        transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
+        return _multiply(transmission, stokes) + _multiply(integral, source * length), None
+
+    # The transpose recomputes each matrix response from the layer's
+    # inputs and incoming Stokes vectors.
+    return lax.scan(checkpoint(step), incident, cells)[0]
 
 
 def _ray_batch(sample_shape, dtype, stokes_in):
@@ -216,15 +242,15 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contra
         # Both equations use the same matrix transmission and integral.
         emissivity = jnp.stack((emissivity, contrast_source), axis=-1)
         incident = jnp.stack((incident, jnp.zeros_like(incident)), axis=-1)
+        result = _scan_stokes_pair(K, emissivity, ds, incident, max_squarings=max_squarings)
+        result = result.reshape(*stokes_shape, 2)
+        return result[..., 0], result[..., 1]
 
     def solve_ray(matrix, source, lengths, boundary):
         return _scan_stokes(*_transport_arrays(matrix, source, lengths, boundary), max_squarings=max_squarings)
 
     result = vmap(solve_ray)(K, emissivity, ds, incident)
-    if contrast_source is None:
-        return result.reshape(stokes_shape)
-    result = result.reshape(*stokes_shape, 2)
-    return result[..., 0], result[..., 1]
+    return result.reshape(stokes_shape)
 
 
 def _mean_transmission(tau):
@@ -329,5 +355,5 @@ def _formal_solve_lte_dichroic(
     if attenuation_minus is not None:
         attenuation_minus = jnp.asarray(attenuation_minus, dtype=eta.dtype)
         inputs += (jnp.moveaxis(jnp.broadcast_to(attenuation_minus, ray_shape), -1, 0),)
-    result, _ = lax.scan(_lte_dichroic_step, incident, inputs)
+    result, _ = lax.scan(checkpoint(_lte_dichroic_step), incident, inputs)
     return result

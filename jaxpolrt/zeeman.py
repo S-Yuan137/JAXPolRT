@@ -1,4 +1,9 @@
-"""Gaussian Zeeman line emissivity and finite-depth LTE transport."""
+"""Gaussian Zeeman line emissivity and finite-depth LTE transport.
+
+For the conversion from full circular-group separation to a signed one-sided
+shift, see Lankhaar & Teague (2023), Eq. (2), doi:10.1051/0004-6361/202345840.
+The public and camera coordinate conventions are mapped in docs/references/zeeman.md.
+"""
 
 from jax import Array
 import jax.numpy as jnp

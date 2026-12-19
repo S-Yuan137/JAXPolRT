@@ -4,12 +4,11 @@ from typing import NamedTuple
 
 from jax import Array, checkpoint, jvp, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
 from .cartesian_rays import RayPaths
 from .dust import planck_nu
-from .excitation import _checked_linear_solution, _convergence_multiplier
+from .excitation import _convergence_multiplier, _solve_implicit_krylov
 
 
 class DustEquilibriumSolution(NamedTuple):
@@ -75,6 +74,9 @@ def solve_dust_equilibrium(
     implicit energy Jacobian with a matrix-free linear solve. Tangent and
     adjoint solves independently check the residual in the original
     linear equation and return NaN when it exceeds linear_tolerance.
+
+    For the radiative terms in the energy balance see Steinacker, Baes
+    & Gordon (2013), Eqs. (11)–(13), here integrated over frequency.
     """
     inputs = tuple(map(jnp.asarray, (
         frequencies_hz, frequency_weights_hz, kappa_abs_m2_kg, density_kg_m3, angular_weights,
@@ -166,19 +168,6 @@ def solve_dust_equilibrium(
         source, slope = jvp(thermal, (log_temperature,), (jnp.ones_like(log_temperature),))
         return source, quadrature @ (local_escape * slope)
 
-    initial_log_t = jnp.log(initial)
-    initial_source, initial_slope = thermal_response(initial_log_t)
-    # Row equilibration keeps the root and its linearization on a useful
-    # scale when the self-absorption suppresses the net exchange by many
-    # orders of magnitude. Holding the scale fixed preserves the root and
-    # its implicit derivative.
-    reference_source = jnp.maximum(initial_source, incident_mean[:, None])
-    reference_power = quadrature @ (local_escape * reference_source)
-    scale = lax.stop_gradient(jnp.maximum(tiny, jnp.maximum(heat, reference_power)))
-
-    def residual(log_temperature):
-        return (energy(thermal(log_temperature)) - heat) / scale
-
     def convergence_error(net, emitted, slope):
         resolved = jnp.isfinite(slope) & (slope > 0)
         correction = (heat - net) / jnp.where(resolved, slope, tiny)
@@ -188,51 +177,42 @@ def solve_dust_equilibrium(
     def correction_at(log_temperature):
         source, slope = thermal_response(log_temperature)
         correction, error = convergence_error(energy(source), quadrature @ source, slope)
-        return correction, jnp.max(error)
+        return correction, jnp.max(error), slope
 
-    def solve(_residual, guess):
-        correction, error = correction_at(guess)
+    def illuminated():
+        guess = jnp.log(initial)
 
         def keep_going(state):
-            iteration, _, _, error = state
+            iteration, _, _, error, _ = state
             return escape_resolved & (iteration < max_iterations) & (error > tolerance)
 
         def update(state):
-            iteration, estimate, correction, _ = state
+            iteration, estimate, correction, _, _ = state
             # Log coordinates enforce positive temperatures. A bounded
             # temperature change keeps the diagonal iteration stable
             # even when the starting Planck spectrum is very cold.
             new = estimate + jnp.clip(correction, -1.0, 1.0)
-            next_correction, next_error = correction_at(new)
-            return iteration + 1, new, next_correction, next_error
+            return iteration + 1, new, *correction_at(new)
 
-        iterations, temperature, _, _ = lax.while_loop(keep_going, update, (0, guess, correction, error))
-        return temperature, iterations.astype(dtype)
+        # Differentiate the energy equation, never the iteration history.
+        # The last local response is the Jacobian diagonal in log T. Dividing
+        # both sides by it gives a unit diagonal even deep in the Wien tail.
+        # Hold this row scaling fixed in both the tangent and adjoint systems.
+        iterations, root, _, _, slope = lax.stop_gradient(
+            lax.while_loop(keep_going, update, (0, guess, *correction_at(guess)))
+        )
+        scale = jnp.where(jnp.isfinite(slope) & (slope > 0), slope, 1)
 
-    diag = initial_slope / scale
-    inverse = lax.stop_gradient(1 / jnp.where((diag > jnp.finfo(dtype).eps) & jnp.isfinite(diag), diag, 1))
+        def residual(log_temperature):
+            return (energy(thermal(log_temperature)) - heat) / scale
 
-    def krylov(matvec, vector):
-        magnitude = jnp.max(jnp.abs(vector))
-
-        def nonzero(rhs):
-            normalized = rhs / magnitude
-            result, _ = gmres(
-                lambda x: matvec(inverse * x), normalized,
-                tol=linear_tolerance, maxiter=linear_max_iterations,
-                restart=min(24, n_cells), solve_method="incremental",
+        def tangent_solve(matvec, rhs):
+            return _solve_implicit_krylov(
+                matvec, rhs, linear_tolerance, linear_max_iterations, restart=min(24, n_cells),
             )
-            candidate = inverse * result
-            return magnitude * _checked_linear_solution(matvec, candidate, normalized, linear_tolerance)
 
-        return lax.cond(magnitude == 0, jnp.zeros_like, nonzero, vector)
-
-    def tangent_solve(matvec, rhs):
-        return lax.custom_linear_solve(matvec, rhs, solve=krylov, transpose_solve=krylov)
-
-    def illuminated():
-        log_t, iterations = lax.custom_root(residual, initial_log_t, solve, tangent_solve, has_aux=True)
-        source, slope = thermal_response(log_t)
+        log_t = lax.custom_root(residual, root, lambda _, solved: solved, tangent_solve)
+        source = thermal(log_t)
         net, emitted = energy(source), quadrature @ source
         mean = lax.map(checkpoint(mean_per_frequency), (opacity, incident, source), batch_size=batch)
         _, error = convergence_error(net, emitted, slope)

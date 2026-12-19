@@ -4,13 +4,20 @@ from math import prod
 from operator import index
 from typing import NamedTuple
 
-from jax import Array, checkpoint, lax
+from jax import Array, checkpoint, lax, linear_transpose
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from .mueller_phase import mueller_phase_matrix, mueller_unpolarized_phase
-from .rayleigh_cartesian import _integrate, _material_fields, _path_integrals
-from .rayleigh_slab import _solve_scattering_linear
+from .rayleigh_cartesian import (
+    _angular_rule, _compact_volume_transport, _direction_valid, _integrate, _material_fields, _path_integrals,
+    _prepare_volume_paths, _volume_paths_valid,
+)
+from ._mueller_camera import MuellerCameraResult, _solve_camera_sources
+from ._diffusion import _diffusion_inverse
+from ._krylov import _solve_scattering_linear
+from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
+from .streamed_cartesian import is_cartesian_axis_rule
 
 
 class MuellerCartesianResult(NamedTuple):
@@ -24,13 +31,6 @@ class MuellerCartesianResult(NamedTuple):
     def converged(self):
         """Whether the implicit solve returned usable Stokes ordinates."""
         return jnp.all(jnp.isfinite(self.intensity))
-
-
-def _angular_rule(directions, weights):
-    if directions.ndim != 2 or directions.shape[-1] != 3 or not directions.shape[0]:
-        raise ValueError("directions must have nonempty shape (n_angles, 3)")
-    if weights.shape != directions.shape[:1]:
-        raise ValueError("weights must contain one value per direction")
 
 
 def _point_inputs(flux, directions, grid_shape, dtype):
@@ -59,11 +59,6 @@ def _beam_source(points, outgoing, cosine, matrix, output, sky_x=None):
     return result
 
 
-def _direction_valid(directions, dtype):
-    tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
-    return jnp.all(jnp.abs(jnp.sum(directions**2, axis=-1) - 1) <= tolerance)
-
-
 def _positive_stokes(stokes, solve_tolerance=0):
     # Check the polarization cone using relative components to avoid
     # squaring extremely small SI intensities.
@@ -78,21 +73,112 @@ def _positive_stokes(stokes, solve_tolerance=0):
     )
 
 
+def _isotropic_inverse(feedback, weights):
+    """Sherman-Morrison inverse of I - u q^T on Stokes I, per voxel.
+
+    u is the local scattered fraction for each outgoing direction and
+    q the normalized quadrature. A nearly singular approximation falls
+    back to the identity. Neither the phase table nor A is changed.
+    """
+    u, q = lax.stop_gradient((feedback, weights[:, None]))
+    loss = (1 - q.sum()) + jnp.sum(q * (1 - u), axis=0)
+    gain = jnp.where(loss > 32 * jnp.finfo(u.dtype).eps, 1 / loss, 0)
+
+    def apply(vector, transpose):
+        field = vector.reshape(*u.shape, 4)
+        left, right = (q, u) if transpose else (u, q)
+        mean = jnp.sum(right * field[..., 0], axis=0)
+        return field.at[..., 0].add(left * (gain * mean)).reshape(vector.shape)
+
+    return apply
+
+
+def _scattering_support(scattering, count):
+    """Select distinct cells, padding any spare slots with zero scatterers."""
+    active = scattering.ravel() != 0
+    _, ids = lax.top_k(active.astype(jnp.int32), min(count, active.size))
+    return ids, jnp.count_nonzero(active) <= count
+
+
+def _mueller_restriction(phase, scattering, count, rank, geometry, integrate_angle):
+    """Numerical coordinates for GMRES, outside the implicit derivative."""
+    angles, cells = phase.shape[0], scattering.size
+    fits = True
+    ids = basis = None
+    if count is not None and count < cells:
+        ids, fits = _scattering_support(scattering, count)
+    if rank is not None and rank < 4 * angles:
+        # Leading right singular vectors of the actual weighted sky matrix.
+        # The phase and its derivatives remain intact in the full operator.
+        matrix = lax.stop_gradient(phase).transpose(0, 2, 1, 3).reshape(4 * angles, 4 * angles)
+        _, _, vt = jnp.linalg.svd(matrix, full_matrices=False)
+        basis = vt[:rank].reshape(rank, angles, 4)
+    if ids is None and basis is None:
+        return None, fits
+    size = cells if ids is None else count
+
+    def pack(vector):
+        field = vector.reshape(angles, cells, 4)
+        if ids is not None:
+            field = field[:, ids, :]
+        if basis is not None:
+            field = jnp.einsum("rai,aci->rc", basis, field, precision=lax.Precision.HIGHEST)
+        return field.reshape(-1, 1)
+
+    def expand(vector):
+        if basis is None:
+            field = vector.reshape(angles, size, 4)
+        else:
+            field = jnp.einsum("rai,rc->aci", basis, vector.reshape(rank, size), precision=lax.Precision.HIGHEST)
+        if ids is not None:
+            field = jnp.zeros((angles, cells, 4), vector.dtype).at[:, ids, :].set(field, unique_indices=True)
+        return field.reshape(-1, 1)
+
+    projected = None
+    if basis is not None:
+        # Fold the expansion into the phase matrix once per band.
+        emission = jnp.einsum("abij,rbj->air", phase, basis, precision=lax.Precision.HIGHEST)
+
+        def reduced(vector):
+            coefficients = vector.reshape(rank, size)
+            if ids is not None:
+                coefficients = jnp.zeros((rank, cells), vector.dtype).at[:, ids].set(coefficients, unique_indices=True)
+
+            def transport(data):
+                row, path = data
+                source = jnp.einsum("ir,rc->ci", row, coefficients, precision=lax.Precision.HIGHEST)
+                return integrate_angle(path, scattering * source)
+
+            return vector - pack(lax.map(checkpoint(transport), (emission, geometry)))
+
+        adjoint = linear_transpose(reduced, jnp.zeros((rank * size, 1), phase.dtype))
+        projected = (reduced, lambda vector: adjoint(vector)[0])
+    return (pack, expand, projected), fits
+
+
 def solve_mueller_cartesian(
     absorption: ArrayLike,
     scattering: ArrayLike,
     thermal_intensity: ArrayLike,
     directions: ArrayLike,
     weights: ArrayLike,
-    paths,
-    scattering_cosine: ArrayLike,
-    mueller_matrix: ArrayLike,
+    paths=None,
+    scattering_cosine: ArrayLike | None = None,
+    mueller_matrix: ArrayLike | None = None,
     *,
+    cell_size_m: ArrayLike | None = None,
+    ray_batch_size: int = 64,
+    oblique_sweep: bool = False,
     incident_stokes: ArrayLike | None = None,
     direct_flux: ArrayLike | None = None,
     direct_directions: ArrayLike | None = None,
     tol: float | None = None,
     maxiter: int = 32,
+    krylov_restart: int = 24,
+    linear_solver: str = "gmres",
+    mueller_preconditioner: str = "diagonal",
+    mueller_active_cells: int | None = None,
+    mueller_angular_rank: int | None = None,
 ) -> MuellerCartesianResult:
     """Solve multiple scattering on a Cartesian grid at one frequency.
 
@@ -102,7 +188,13 @@ def solve_mueller_cartesian(
     its three spatial axes. Photon directions have shape
     (angle, 3) and solid-angle weights sum to 4*pi. Use near-to-far, C-order
     paths from each voxel centre towards its incoming boundary, prepared
-    with cell_center_ray_paths.
+    with cell_center_ray_paths. For an open Cartesian grid, supply
+    cell_size_m instead of paths and use ray_batch_size to bound the live
+    ray geometry. Fixed host axis quadratures sweep each column once.
+    Set oblique_sweep=True to propagate all translated rays for one
+    direction at once. This ignores the target batch size for the volume
+    solve and can use more memory during differentiation. The default
+    retains bounded ray tiles. Both methods use the same cell chords.
 
     Supply a validated phase table with axes (scattering_cosine, 4, 4),
     dimensionless P11 normalized to unit mean over outgoing solid angle,
@@ -123,15 +215,117 @@ def solve_mueller_cartesian(
     renormalization is applied to the supplied phase matrix. Nonconverged
     solutions and Stokes fields outside the physical polarization cone
     are invalidated. Both implicit JVPs and VJPs check their own
-    unpreconditioned residual.
+    unpreconditioned residual. krylov_restart bounds the GMRES basis per
+    restart cycle and maxiter limits the number of cycles. The optional
+    linear_solver="source_iteration" keeps no basis. It allows at most
+    maxiter * krylov_restart sweeps and can converge slowly at high
+    albedo or optical depth. All four Stokes components are retained.
+
+    Optionally, mueller_preconditioner="isotropic" accelerates
+    local intensity feedback in optically thick scattering cells. It
+    leaves the full Mueller operator intact. For GMRES or BiCGSTAB
+    "diffusion" adds a spatial correction to the mean intensity.
+    For GMRES, mueller_active_cells
+    bounds the number of cells with nonzero scattering. Only the Krylov
+    basis is compressed. Exceeding this static bound invalidates the solve.
+    Omit the bound for a dense grid or unknown support. For dense or
+    sparse grids, mueller_angular_rank restricts each GMRES vector to
+    this many angular modes per selected cell. Each restart corrects
+    the full Stokes residual, including discarded angular modes.
+    This can require more sweeps. Omit the rank for ordinary GMRES.
+    A cell in which
+    every ordinate has less than sqrt(machine epsilon) local escape plus
+    absorption invalidates the result. Refine the spatial grid in that case.
     """
-    directions, weights, cosine, matrix, lengths = map(jnp.asarray, (
-        directions, weights, scattering_cosine, mueller_matrix, paths.length,
-    ))
+    return _solve_mueller(
+        absorption, scattering, thermal_intensity, directions, weights, paths, scattering_cosine, mueller_matrix,
+        cell_size_m=cell_size_m, ray_batch_size=ray_batch_size, oblique_sweep=oblique_sweep,
+        incident_stokes=incident_stokes, direct_flux=direct_flux, direct_directions=direct_directions,
+        tol=tol, maxiter=maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        mueller_preconditioner=mueller_preconditioner, mueller_active_cells=mueller_active_cells,
+        mueller_angular_rank=mueller_angular_rank, camera=None,
+    )
+
+
+def solve_mueller_camera(
+    absorption: ArrayLike,
+    scattering: ArrayLike,
+    thermal_intensity: ArrayLike,
+    directions: ArrayLike,
+    weights: ArrayLike,
+    paths=None,
+    scattering_cosine: ArrayLike | None = None,
+    mueller_matrix: ArrayLike | None = None,
+    *,
+    direction: ArrayLike,
+    mueller_active_cells: int,
+    sky_x: ArrayLike | None = None,
+    cell_size_m: ArrayLike | None = None,
+    ray_batch_size: int = 64,
+    oblique_sweep: bool = False,
+    incident_stokes: ArrayLike | None = None,
+    direct_flux: ArrayLike | None = None,
+    direct_directions: ArrayLike | None = None,
+    tol: float | None = None,
+    maxiter: int = 32,
+    krylov_restart: int = 24,
+    linear_solver: str = "gmres",
+    mueller_preconditioner: str = "diagonal",
+    mueller_angular_rank: int | None = None,
+) -> MuellerCameraResult:
+    """Solve a sparse Mueller cloud for one outgoing direction.
+
+    The physical inputs follow solve_mueller_cartesian. Pass a unit photon
+    direction and optionally the camera's positive-Q sky_x. The result
+    includes the XYZ+IQUV emissivity in W m^-3 Hz^-1 sr^-1, to integrate
+    with render_mueller_emissivity. The camera boundary is supplied there.
+
+    mueller_active_cells must cover every nonzero scattering coefficient.
+    The relative residual is measured on the selected equations. All cells
+    absorb and emit. First derivatives include activation of zero scatterers.
+    For higher derivatives through a change of support, use the full solve.
+    """
+    if linear_solver != "gmres" or mueller_angular_rank is not None or mueller_preconditioner == "diffusion":
+        raise ValueError("solve_mueller_camera requires full angular GMRES with diagonal or isotropic preconditioning")
+    if mueller_active_cells is None:
+        raise ValueError("solve_mueller_camera requires mueller_active_cells")
+    return _solve_mueller(
+        absorption, scattering, thermal_intensity, directions, weights, paths, scattering_cosine, mueller_matrix,
+        cell_size_m=cell_size_m, ray_batch_size=ray_batch_size, oblique_sweep=oblique_sweep,
+        incident_stokes=incident_stokes, direct_flux=direct_flux, direct_directions=direct_directions,
+        tol=tol, maxiter=maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        mueller_preconditioner=mueller_preconditioner, mueller_active_cells=mueller_active_cells,
+        mueller_angular_rank=None, camera=(direction, sky_x),
+    )
+
+
+def _solve_mueller(
+    absorption, scattering, thermal_intensity, directions, weights, paths, scattering_cosine, mueller_matrix,
+    *, cell_size_m, ray_batch_size, oblique_sweep, incident_stokes, direct_flux, direct_directions, tol, maxiter,
+    krylov_restart, linear_solver, mueller_preconditioner, mueller_active_cells, mueller_angular_rank, camera,
+):
+    if scattering_cosine is None or mueller_matrix is None:
+        raise ValueError("supply both scattering_cosine and mueller_matrix")
+    if oblique_sweep and paths is not None:
+        raise ValueError("oblique_sweep requires an open grid with cell_size_m instead of paths")
+    if (paths is None) == (cell_size_m is None):
+        raise ValueError("supply either explicit paths or cell_size_m for open Cartesian rays")
+    if mueller_preconditioner not in ("diagonal", "isotropic", "diffusion"):
+        raise ValueError("mueller_preconditioner must be diagonal, isotropic or diffusion")
+    if mueller_preconditioner == "diffusion" and linear_solver == "source_iteration":
+        raise ValueError("mueller_preconditioner=diffusion requires gmres or bicgstab")
+    for name, value in (("mueller_active_cells", mueller_active_cells), ("mueller_angular_rank", mueller_angular_rank)):
+        if value is not None and (isinstance(value, bool) or index(value) < 1 or linear_solver != "gmres"):
+            raise ValueError(f"{name} requires a positive integer and gmres")
+    axis_rule = is_cartesian_axis_rule(directions)
+    directions, weights, cosine, matrix = map(jnp.asarray, (directions, weights, scattering_cosine, mueller_matrix))
+    lengths = jnp.asarray(paths.length) if paths is not None else None
     incident = None if incident_stokes is None else jnp.asarray(incident_stokes)
-    auxiliary = tuple(jnp.asarray(value) for value in (incident, direct_flux, direct_directions) if value is not None)
+    extra = () if camera is None else camera
+    auxiliary = tuple(jnp.asarray(value) for value in (incident, direct_flux, direct_directions, *extra) if value is not None)
     (absorption, scattering, thermal), dtype = _material_fields(
-        absorption, scattering, thermal_intensity, directions, weights, cosine, matrix, lengths, *auxiliary,
+        absorption, scattering, thermal_intensity, directions, weights, cosine, matrix,
+        *(auxiliary if lengths is None else (*auxiliary, lengths)),
     )
     if jnp.issubdtype(dtype, jnp.complexfloating):
         raise ValueError("Mueller transport requires real physical inputs")
@@ -142,20 +336,38 @@ def solve_mueller_cartesian(
     if not 0 < tol < float("inf") or maxiter < 0:
         raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     n_angles, n_cells = directions.shape[0], absorption.size
-    if lengths.ndim != 3 or lengths.shape[:2] != (n_angles, n_cells) or not lengths.shape[-1]:
-        raise ValueError("paths must contain one ray per voxel and angle, with a nonempty segment axis")
-    directions, weights, cosine, matrix, lengths = (
-        value.astype(dtype) for value in (directions, weights, cosine, matrix, lengths)
-    )
+    if mueller_angular_rank is not None and mueller_angular_rank > 4 * n_angles:
+        raise ValueError("mueller_angular_rank cannot exceed four times the number of directions")
+    directions, weights, cosine, matrix = (value.astype(dtype) for value in (directions, weights, cosine, matrix))
     points = _point_inputs(direct_flux, direct_directions, absorption.shape, dtype)
-    cell_index = jnp.asarray(paths.cell_index)
-    indices, integrals, depth = _path_integrals(
-        cell_index, lengths, (absorption + scattering).ravel(), include_boundary=incident is not None,
-    )
+    extinction = (absorption + scattering).ravel()
+
+    if paths is None:
+        geometry, integrate_angle, geometry_valid = _compact_volume_transport(
+            absorption.shape, cell_size_m, directions, extinction, ray_batch_size,
+            axis_rule=axis_rule, oblique_sweep=oblique_sweep,
+        )
+        half_length = geometry.length[:, :1].astype(dtype)
+        local_factor, _ = _exponential_integrals(half_length * extinction)
+        local = half_length * local_factor
+    else:
+        if lengths.ndim != 3 or lengths.shape[:2] != (n_angles, n_cells) or not lengths.shape[-1]:
+            raise ValueError("paths must contain one ray per voxel and angle, with a nonempty segment axis")
+        lengths = lengths.astype(dtype)
+        cell_index = jnp.asarray(paths.cell_index)
+        geometry, local, _ = _prepare_volume_paths(
+            cell_index, lengths, extinction, include_boundary=incident is not None,
+        )
+        geometry_valid = _volume_paths_valid(cell_index, lengths, n_cells)
+
+        def integrate_angle(angle_geometry, source, boundary=None):
+            ids, integrals, depth = angle_geometry
+            radiation = _integrate(ids, integrals, source)
+            return radiation if boundary is None else radiation + jnp.exp(-depth)[..., None] * boundary
 
     phase = mueller_phase_matrix(directions[None, :, :], directions[:, None, :], cosine, matrix)
     angular_weights = weights / (4 * jnp.pi)
-    outgoing = jnp.einsum("a,aij->ij", angular_weights, phase[:, :, 0, :])
+    outgoing = jnp.einsum("a,aij->ij", angular_weights, phase[:, :, 0, :], precision=lax.Precision.HIGHEST)
     unpolarized = jnp.array([1, 0, 0, 0], dtype=dtype)
     angular_error = lax.stop_gradient(jnp.max(jnp.abs(outgoing - unpolarized)))
     phase *= angular_weights[None, :, None, None]
@@ -163,54 +375,98 @@ def solve_mueller_cartesian(
     thermal_source = (absorption * thermal).ravel()[:, None] * unpolarized
     zero = jnp.zeros_like(thermal_source)
 
-    def incident_source(angle_data):
-        direction, ids, path = angle_data
-        direct = _beam_source(points, direction, cosine, matrix, zero)
-        return _integrate(ids, path, thermal_source + scattering * direct)
-
-    rhs = lax.map(checkpoint(incident_source), (directions, indices, integrals))
     incident_valid = True
     if incident is not None:
         if incident.shape[-1:] != (4,):
             raise ValueError("incident_stokes must end in four Stokes components")
         if incident.shape == (n_angles, 4):
             incident = incident[:, None, :]
-        incident = jnp.broadcast_to(incident.astype(dtype), (n_angles, n_cells, 4))
-        rhs += jnp.exp(-depth)[..., None] * incident
+        # A uniform boundary needs a single sample per ordinate. Broadcast
+        # over cells inside the sweep, including in its transpose.
+        samples = 1 if incident.ndim < 2 or incident.shape[-2] == 1 else n_cells
+        incident = jnp.broadcast_to(incident.astype(dtype), (n_angles, samples, 4))
         incident_valid = _positive_stokes(incident)
+
+    def incident_source(angle_data):
+        direction, angle_geometry, boundary = angle_data
+        direct = _beam_source(points, direction, cosine, matrix, zero)
+        return integrate_angle(angle_geometry, thermal_source + scattering * direct, boundary)
 
     def operator(vector):
         intensity = vector.reshape(n_angles, n_cells, 4)
 
-        def transport(angle_data):
-            projection, ids, path = angle_data
-            source = jnp.einsum("bij,bcj->ci", projection, intensity)
-            return _integrate(ids, path, scattering * source)
+        # The whole-grid sweep trades a full angular source buffer for
+        # one matrix product and one transpose. Tiled runs retain the
+        # lower-memory contraction one outgoing direction at a time.
+        angular = phase
+        if oblique_sweep:
+            angular = jnp.einsum("abij,bcj->aci", phase, intensity, precision=lax.Precision.HIGHEST)
 
-        diffuse = lax.map(checkpoint(transport), (phase, indices, integrals))
+        def transport(angle_data):
+            row, angle_geometry = angle_data
+            source = row if oblique_sweep else jnp.einsum(
+                "bij,bcj->ci", row, intensity, precision=lax.Precision.HIGHEST,
+            )
+            return integrate_angle(angle_geometry, scattering * source)
+
+        diffuse = lax.map(checkpoint(transport), (angular, geometry))
         return vector - diffuse.reshape(-1, 1)
 
     # Same-angle scattering uses the forward endpoint of the phase table,
     # whose covariance and mirror symmetry make the Stokes block diagonal.
     # Store one inverse per component and ordinate, not dense local blocks.
-    local = jnp.sum(jnp.where(indices == jnp.arange(n_cells)[None, :, None], integrals, 0), axis=-1)
     diagonal = jnp.diagonal(phase[jnp.arange(n_angles), jnp.arange(n_angles)], axis1=-2, axis2=-1)
-    denominator = 1 - (scattering[:, 0] * local)[..., None] * diagonal[:, None, :]
-    inverse = 1 / jnp.where(denominator != 0, denominator, 1)
-    inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1, 1))
-
-    def nonnegative(value):
-        return jnp.all(jnp.isfinite(value) & (value >= 0))
-
-    valid = nonnegative(absorption) & nonnegative(scattering) & nonnegative(thermal) & nonnegative(lengths)
-    valid &= jnp.all((lengths == 0) | ((cell_index >= 0) & (cell_index < n_cells)))
+    feedback = scattering[:, 0] * local
+    valid = _nonnegative(absorption) & _nonnegative(scattering) & _nonnegative(thermal) & geometry_valid
     valid &= _direction_valid(directions, dtype) & incident_valid & jnp.all(jnp.isfinite(phase))
-    weight_tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
-    valid &= jnp.all(weights > 0) & (jnp.abs(angular_weights.sum() - 1) <= weight_tolerance)
+    valid &= _normalized_weights(angular_weights)
     if points is not None:
-        valid &= nonnegative(points[0]) & _direction_valid(points[1], dtype)
+        valid &= _nonnegative(points[0]) & _direction_valid(points[1], dtype)
+    # In a nearly conservative cell the angular mean is a trapped mode
+    # even when every individual same-angle diagonal is small. Once all
+    # local losses fall below sqrt(eps), roundoff in I - T can consume
+    # half the precision and a zero residual no longer guarantees a field.
+    resolved = jnp.all(jnp.min(feedback, axis=0) <= 1 - jnp.sqrt(jnp.finfo(dtype).eps))
+    if camera is not None:
+        direction, sky_x = (None if v is None else jnp.asarray(v, dtype=dtype) for v in camera)
+        if direction is None or direction.shape != (3,) or (sky_x is not None and sky_x.shape != (3,)):
+            raise ValueError("camera direction and optional sky_x must be single XYZ vectors")
+        valid &= _direction_valid(direction, dtype)
+        projection = mueller_phase_matrix(directions, direction, cosine, matrix, outgoing_sky_x=sky_x)
+        projection *= angular_weights[:, None, None]
+        base = thermal_source + scattering * _beam_source(points, direction, cosine, matrix, zero, sky_x)
+        ids, fits = _scattering_support(scattering, mueller_active_cells)
+        selected = feedback[:, ids]
+        if mueller_preconditioner == "isotropic":
+            inverse = _isotropic_inverse(selected, angular_weights)
+        else:
+            divisor = 1 - selected[..., None] * diagonal[:, None, :]
+            inverse = lax.stop_gradient(1 / jnp.where(divisor != 0, divisor, 1))
+        valid &= fits & resolved & jnp.all(1 - selected * diagonal[:, 0, None] > 0)
+        return _solve_camera_sources(
+            absorption.shape, scattering, phase, (directions, geometry, incident), integrate_angle,
+            incident_source, projection, base, ids, inverse, valid, angular_error,
+            tol=tol, maxiter=maxiter, restart=krylov_restart,
+        )
+
+    denominator = 1 - feedback[..., None] * diagonal[:, None, :]
+    rhs = lax.map(checkpoint(incident_source), (directions, geometry, incident))
+    if mueller_preconditioner == "diffusion":
+        inverse = _diffusion_inverse(feedback, angular_weights, absorption, scattering)
+    elif mueller_preconditioner == "isotropic":
+        inverse = _isotropic_inverse(feedback, angular_weights)
+    else:
+        inverse = 1 / jnp.where(denominator != 0, denominator, 1)
+        inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1))
+
+    restriction, fits = _mueller_restriction(
+        phase, scattering, mueller_active_cells, mueller_angular_rank, geometry, integrate_angle,
+    )
+    valid &= fits
+    rhs *= jnp.where(resolved & valid, 1, jnp.nan)
     intensity, residual = _solve_scattering_linear(
-        operator, rhs.reshape(-1, 1), inverse, tol, maxiter,
+        operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        restriction=restriction,
     )
     intensity = intensity.reshape(n_angles, *absorption.shape, 4)
     # An undersampled forward lobe can give local intensity feedback of at
@@ -264,7 +520,10 @@ def mueller_cartesian_emissivity(
     sky_x = None if sky_x is None else jnp.asarray(sky_x, dtype=dtype)
     projection = mueller_phase_matrix(directions, direction, cosine, matrix, outgoing_sky_x=sky_x)
     projection *= (weights / (4 * jnp.pi))[:, None, None]
-    diffuse = jnp.einsum("aij,acj->ci", projection, intensity.astype(dtype).reshape(directions.shape[0], -1, 4))
+    diffuse = jnp.einsum(
+        "aij,acj->ci", projection, intensity.astype(dtype).reshape(directions.shape[0], -1, 4),
+        precision=lax.Precision.HIGHEST,
+    )
     angular_source = _beam_source(points, direction, cosine, matrix, diffuse, sky_x)
     source = scattering[..., None] * angular_source.reshape(*absorption.shape, 4)
     return source.at[..., 0].add(absorption * thermal)

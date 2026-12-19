@@ -83,6 +83,8 @@ boundary = "data/boundary.npz"
 source_model = "models/cluster.toml"
 grid_origin_m = {origin.tolist()}
 temperature_k = 0.0
+volume_geometry = "streamed"
+ray_batch_size = 3
 
 [observation]
 los_axis = "+z"
@@ -179,6 +181,7 @@ output_contrast = true
         assert metadata["los_axis"] == "+z"
         assert metadata["products"]["illumination_iquv"]["axes"] == ["frequency", "x", "y", "stokes"]
         assert metadata["products"]["illumination_contrast_iquv"]["intensity_datum"] == "boundary_subtracted"
+        assert metadata["config"]["illumination"]["volume_geometry"] == "streamed"
         assert metadata["config"]["illumination"]["sources"]["foreground"]["radius_m"] == star_radius
         source_files = (
             data / "dust.npz", data / "boundary.npz",

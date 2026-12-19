@@ -102,8 +102,9 @@ def render_stellar_camera(
     if luminosity.ndim != 2 or luminosity.shape[0] == 0 or luminosity.shape[1] != prepared.source_count:
         raise ValueError("luminosity_w_hz must have shape (frequency, source)")
     indices = jnp.asarray(prepared.paths.cell_index)
-    lengths = jnp.asarray(prepared.paths.length)
-    luminosity = luminosity[:, jnp.asarray(prepared.source_rows)]
+    dtype = jnp.promote_types(jnp.result_type(extinction, luminosity, 0.0), jnp.float32)
+    lengths = jnp.asarray(prepared.paths.length, dtype=dtype)
+    luminosity = luminosity[:, jnp.asarray(prepared.source_rows)].astype(dtype)
 
     def optical_depth(field):
         rates = jnp.where(lengths > 0, field.reshape(-1)[indices], 0)

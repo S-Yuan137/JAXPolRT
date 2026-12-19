@@ -2,7 +2,7 @@
 
 English · [简体中文](aligned_dipole.zh-CN.md)
 
-The aligned-dipole continuum combines prescribed anisotropic grain absorption, birefringent phase delay and elastic multiple scattering on a Cartesian grid. It propagates full Stokes along each ray. A voxel can carry its own grain frame and optical coefficients. Dust temperature and grain orientation enter as material data. [Runnable tutorial](tutorials/aligned-dipole.md)
+The aligned-dipole continuum combines prescribed anisotropic grain absorption, birefringent phase delay and elastic multiple scattering on a Cartesian grid. It propagates full Stokes along each ray. A voxel can carry its own grain frame and optical coefficients. Dust temperature and grain orientation enter as material data. [Runnable tutorial](tutorials/aligned-dipole.md) · [Dipole normalization and sources](references/scattering.md)
 
 ## Optical model and grain frame
 
@@ -92,7 +92,7 @@ The solid-angle rule uses unit photon propagation vectors and positive weights t
 
 A thick, nearly conservative cell can lose its escape term when the moment operator is assembled. The solver checks a lower bound on local escape plus absorption before accepting its equation residual. If the bound falls below the square root of machine epsilon, it returns an infinite residual and invalidates the result and its derivatives. A finer spatial grid can resolve escape in these cells. [Local trapping criterion](scattering_scalability.md#local-trapping-in-cartesian-cells)
 
-`illumination.ray_batch_size` controls how many volume targets are traversed together. Exact Cartesian path indices and lengths are generated with JAX by direction and target block. Their working storage scales with the block size and maximum crossings. The material and nine-component moment vectors still scale with the number of voxels. Prescribed spatial boundary sampling and prepared camera geometry have separate storage costs. Compilation, warm execution and peak memory should be interpreted for the specified grid, angular rule, and ray batch. [Scattering scalability](scattering_scalability.md)
+`illumination.ray_batch_size` controls the target block for oblique directions. Each oblique direction traces one centre-ray template, then translates it to target blocks and stops at each box exit. For an axis direction, the solver marches each column once, evaluating the radiation at voxel centres and propagating it across full voxels. It reuses the half-cell transmission and emission integral on both sides of the centre. Material and moment arrays still occupy whole-grid storage. [Scattering scalability](scattering_scalability.md)
 
 ## Native Python use
 

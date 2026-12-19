@@ -63,7 +63,7 @@ _WEIDEMAN_COEFFICIENTS = (
 # The wing expansion coefficients are (1/2)_n. Differentiating k times
 # multiplies each by (2n+1)_k and shifts the power of 1/z by k.
 _WING_TERMS = 24
-_WING_ORDERS = (0, 1, 2, 3, 4)
+_WING_ORDERS = (0, 1, 2, 3, 4, 5)
 _WING_COEFFICIENTS = tuple(
     tuple(
         prod(k + 0.5 for k in range(n)) * prod(2 * n + 1 + k for k in range(order))
@@ -78,9 +78,41 @@ def _complex_argument(value):
     return value.astype(jnp.promote_types(value.dtype, jnp.complex64))
 
 
+def _wing_argument(z):
+    """Classify by squared radius and return 1/z on the wings, 1 elsewhere."""
+    # Saturating either component at R leaves |z| >= R unchanged and
+    # keeps the squared comparison finite even at very large detuning.
+    x = jnp.minimum(jnp.abs(z.real), _WING_RADIUS)
+    y = jnp.minimum(jnp.abs(z.imag), _WING_RADIUS)
+    wings = x**2 + y**2 >= _WING_RADIUS**2
+    safe = jnp.where(wings, z, 1)
+    # Normalizing by the larger component puts the squared norm in [1, 2].
+    scale = jnp.maximum(jnp.abs(safe.real), jnp.abs(safe.imag))
+    u, v = safe.real / scale, safe.imag / scale
+    factor = (1 / scale) / (u**2 + v**2)
+    return wings, lax.complex(u * factor, -v * factor)
+
+
+def _profile_polynomial(coefficients, z):
+    """Evaluate a real-coefficient polynomial in four short Goertzel chains.
+
+    See Higham (2002), doi:10.1137/1.9780898718027.ch5. Each chain uses
+    v² = 2 Re(v) v - |v|² to keep its partial polynomial in the form
+    a v + b with real a and b. The last three steps combine the residues.
+    """
+    v = z**4
+    r, s = 2 * v.real, -(v.real**2 + v.imag**2)
+    groups = []
+    for i in range(4):
+        a, b, *rest = coefficients[i::4]
+        for coefficient in rest:
+            a, b = r * a + b, s * a + coefficient
+        groups.append(v * a + b)
+    return ((groups[0] * z + groups[1]) * z + groups[2]) * z + groups[3]
+
+
 def _wing_series(inverse, derivative_order):
-    coefficient = jnp.asarray(_WING_COEFFICIENTS[derivative_order], dtype=inverse.real.dtype)
-    polynomial = jnp.polyval(coefficient, inverse**2)
+    polynomial = _profile_polynomial(_WING_COEFFICIENTS[derivative_order], inverse**2)
     return (1j / _SQRT_PI) * (-1)**derivative_order * inverse**(derivative_order + 1) * polynomial
 
 
@@ -94,15 +126,20 @@ def complex_voigt(z: ArrayLike) -> Array:
     Use FP64 for weak damping or small Zeeman differences.
     """
     z = _complex_argument(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
+    wings, inverse = _wing_argument(z)
     center = jnp.where(wings, 0, z)
-    inverse = 1 / jnp.where(wings, z, 1)
 
-    iw = 1j * center
-    denominator = _WEIDEMAN_LENGTH - iw
-    argument = (_WEIDEMAN_LENGTH + iw) / denominator
-    numerator = jnp.polyval(jnp.asarray(_WEIDEMAN_COEFFICIENTS, dtype=z.real.dtype), argument)
-    core = (1 / _SQRT_PI + 2 * numerator / denominator) / denominator
+    # Reuse the reciprocal of L - i z. In the core, |z| < 6.5 and
+    # Im(z) >= 0 bound its squared modulus between L² and (L + 6.5)².
+    length = _WEIDEMAN_LENGTH
+    x, y = center.real, center.imag
+    real = length + y
+    inv_sq = 1 / (real**2 + x**2)
+    reciprocal = lax.complex(real * inv_sq, x * inv_sq)
+    # (L + i z) / (L - i z), expanded with the same squared modulus.
+    argument = lax.complex(((length - y) * real - x**2) * inv_sq, (2 * length) * x * inv_sq)
+    numerator = _profile_polynomial(_WEIDEMAN_COEFFICIENTS, argument)
+    core = (1 / _SQRT_PI + 2 * numerator * reciprocal) * reciprocal
     tail = _wing_series(inverse, 0)
 
     # Recover absorption from the exact real-axis Gaussian and a second
@@ -125,8 +162,7 @@ def _complex_voigt_jvp(primals, tangents):
     (z,), (dz,) = primals, tangents
     value = complex_voigt(z)
     z = _complex_argument(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
-    inverse = 1 / jnp.where(wings, z, 1)
+    wings, inverse = _wing_argument(z)
     # The differential equation is stable in the core. In the far wings
     # its terms nearly cancel, so differentiate the inverse-power series.
     core_derivative = (2j / _SQRT_PI) - 2 * jnp.where(wings, 0, z) * value
@@ -137,18 +173,11 @@ def _complex_voigt_jvp(primals, tangents):
     return value, derivative * dz
 
 
-def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array, Array]:
-    """Return w(z) and its first four complex derivatives.
-
-    The core uses the Faddeeva differential recurrence. The far wings
-    directly differentiate the inverse-power series to avoid subtracting
-    nearly equal terms at large detuning.
-    """
+def _voigt_moments(z, highest):
     z = _complex_argument(z)
     value = complex_voigt(z)
-    wings = jnp.abs(z) >= _WING_RADIUS
+    wings, inverse = _wing_argument(z)
     center = jnp.where(wings, 0, z)
-    inverse = 1 / jnp.where(wings, z, 1)
     near_axis = z.imag <= _NEAR_REAL_AXIS
     x = jnp.where(near_axis, z.real, 0)
     gaussian = jnp.exp(-(x**2))
@@ -160,13 +189,33 @@ def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array,
     )
 
     derivatives = [value, first]
-    for order in (2, 3, 4):
+    for order in range(2, highest + 1):
         gaussian, gaussian_derivative = gaussian_derivative, -2 * (x * gaussian_derivative + (order - 1) * gaussian)
         wing = _wing_series(inverse, order) + jnp.where(near_axis, gaussian_derivative, 0)
         core = -2 * (center * derivatives[-1] + (order - 1) * derivatives[-2])
         derivatives.append(jnp.where(wings, wing, core))
-    value, first, second, third, fourth = derivatives
-    return value, first, second, third, fourth
+    return tuple(derivatives)
+
+
+@custom_jvp
+def complex_voigt_derivatives(z: ArrayLike) -> tuple[Array, Array, Array, Array, Array]:
+    """Return w(z) and its first four complex derivatives.
+
+    The core uses the Faddeeva differential recurrence. The far wings
+    directly differentiate the inverse-power series to avoid subtracting
+    nearly equal terms at large detuning.
+    """
+    return _voigt_moments(z, 4)
+
+
+@complex_voigt_derivatives.defjvp
+def _voigt_moments_jvp(primals, tangents):
+    # w is entire, so D w^(k)[dz] = w^(k+1) dz. The fifth derivative
+    # uses the same cancellation-safe wing expansion as orders 0 through 4.
+    # No differentiation through the numerical core/wing switch is needed.
+    (z,), (dz,) = primals, tangents
+    derivatives = _voigt_moments(z, 5)
+    return derivatives[:-1], tuple(value * dz for value in derivatives[1:])
 
 
 def voigt_line_profile(

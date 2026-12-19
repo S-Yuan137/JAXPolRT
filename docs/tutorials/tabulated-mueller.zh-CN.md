@@ -169,12 +169,15 @@ directions = [
 weights = np.repeat(weight, phi.size) * (2 * np.pi / phi.size)
 subprocess.run([
     "jaxpolrt", "forward", "--config", "examples/mueller_scattering.toml",
+    "--set", 'illumination.volume_geometry="sweep"',
     "--set", f"illumination.directions={json.dumps(directions)}",
     "--set", f"illumination.weights_sr={json.dumps(weights.tolist())}",
     "--set", 'run.output="../build/mueller_scattering/refined.npz"',
 ], check=True)
 PY
 ```
+
+这里的 `"sweep"` 沿 16 个漫射方向逐一推进全网格，观察方向保持不变。若要核对传播实现，请保留相同的 16 个方向和权重，把 `"sweep"` 换成 `"streamed"` 并另存为 `refined_streamed.npz`，对照两个文件的 `illumination_diffuse_iquv` 和 `illumination_relative_residual`。若要核对角度收敛性，请比较六方向与 16 方向的结果。[扫描原理与内存开销](../scattering_scalability.zh-CN.md#斜向扫描)
 
 将角度守恒误差与各张漫射 I、Q 和 U 图一并比较。下表为此示例在 FP64 下的近似结果。
 
@@ -235,3 +238,98 @@ PY
 FP64 示例中的观测量约为 $2.88843\times10^{-17}$ W m⁻² Hz⁻¹ sr⁻¹，对无量纲缩放因子的导数约为 $7.80881\times10^{-18}$，单位相同。中心差分独立验证该导数。在 JAX 中变化物理表格元素时，请固定预处理的余弦节点，并在参数化中保持归一化、端点和相干性约束。
 
 该求解器使用固定笛卡尔网格、标量消光和稳态弹性散射。每个频段使用一张全空间共用的、仅依赖散射角的相矩阵。独立的尘埃偏振模型使用外部提供的取向并产生自身的 `dust_iquv`。三维求解会存储每个体素和每个离散方向的漫射 IQUV。增加角度采样会扩大辐射状态和入射–出射方向对的数量。请在外部建立颗粒温度与尘埃性质的模型，再把得到的材料场提供给传输求解器。[按模块查找教程](README.zh-CN.md) · [里程碑与验证算例](../../benchmarks/milestones.zh-CN.md#m21a-validation-for-tabulated-polarized-scattering)
+
+## 6. 减少散射迭代的工作内存
+
+先运行第 1 步。原场景的 27 个体素都散射。为演示稀疏场景，另存一份带真空层的云，两次求解都读取同一份新文件。示例表的两个频段都有正的散射不透明度，所以非零密度计数就是本例所需的容量。实际模型中只要散射系数非零，即使非常微弱，也要计入。
+
+```sh
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+
+root = Path("build/mueller_scattering")
+with np.load(root / "cloud.npz") as source:
+    cloud = dict(source)
+cloud["density"][0] = 0.
+np.savez(root / "masked.npz", **cloud)
+print(np.count_nonzero(cloud["density"]))
+PY
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'run.output="../build/mueller_scattering/full.npz"'
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set illumination.mueller_active_cells=18 \
+  --set 'run.output="../build/mueller_scattering/restricted.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "restricted"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+这里比较漫射 IQUV，避免直达星光掩盖误差。FP64 CPU 上差值相对峰值约为 $4.6\times10^{-12}$。把上限设成 17 并选一个新的输出路径，CLI 会拒绝写入结果。若所有体素都散射，省略 `mueller_active_cells`。高光深时可单独使用 `mueller_preconditioner = "isotropic"`，再试 `krylov_restart = 4` 并核对收敛。若所有方向都无法分辨局域逃逸和吸收，应细化空间网格。[公式与限制](../scattering_scalability.zh-CN.md#mueller-求解参数)
+
+## 7. 保留完整角度场并缩小 GMRES 迭代基
+
+用第 1 步生成的原始稠密云体。以下命令同时打开两个选项，便于直接和原来的文件对照。实际调优时建议每次只改一项。也可以把参数写进 TOML 的 `[illumination]`，去掉键名前的 `illumination.`。
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'illumination.mueller_preconditioner="diffusion"' \
+  --set illumination.mueller_angular_rank=9 \
+  --set 'run.output="../build/mueller_scattering/dense-modes.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("products", "dense-modes"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+CPU FP64 下两个频段均收敛，漫射图的最大差值为参考峰值的 $1.66\times10^{-11}$。这个小例子用于核对配置和观测量。性能对照见[较大合成云体的基准](../../benchmarks/extreme_mueller.zh-CN.md)。
+
+* 内存紧张时先试 `krylov_restart = 4`。如果短重启导致迭代停滞，恢复原重启长度，再试 `mueller_angular_rank = 9`。本例有六个方向，每个 GMRES 向量为每个体素保存 9 个系数，完整基需要 24 个。求解结果仍包含全部六个方向的 IQUV。
+* 高反照率、高光深时，在相同迭代预算下对比 `"diffusion"` 和 `"isotropic"`。扩散修正耦合相邻体素，在透明区域可能增加开销。
+* 保持容差不变。完整残差未达标时，提高秩或移除此设置，与参考解重新对照。逐项检查较弱的偏振分量和将要使用的梯度。[求解公式与适用范围](../scattering_scalability.zh-CN.md#稠密角度场和高光深)
+
+## 8. 为局部散射云体生成单视角图像
+
+先按第 6 步生成 `masked.npz` 和 `full.npz`。这个例子的 27 个体素中有 18 个参与散射。使用自己的云体时，逐频段统计 `density * kappa_sca_m2_kg` 非零的体素数，弱散射体素也要计入，取各频段的最大值。输入文件中仍须保留原有的吸收和发射体素。
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set illumination.mueller_active_cells=18 \
+  --set illumination.mueller_camera_only=true \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set 'run.output="../build/mueller_scattering/camera.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "camera"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as d:
+        assert d["illumination_converged"].all() and d["illumination_camera_valid"].all()
+        print(name, d["illumination_relative_residual"])
+        images.append(d["illumination_diffuse_iquv"])
+print(np.max(abs(images[1] - images[0])) / np.max(abs(images[0])))
+PY
+```
+
+这个 CPU FP64 例子的最大差值约为参考峰值的 $4.63\times10^{-12}$。紧凑求解检查选中体素的残差，完整求解检查整个方向场，因此两个残差可有差别，两者均须收敛。直达星光图和边界处理保持不变。
+
+只有单个观测方向且散射区域较小时，可以使用此模式。选择 GMRES 和 `"diagonal"` 或 `"isotropic"`，省略 `mueller_angular_rank`。如需漫射平均强度驱动激发、多视角或跨散射区域变化的高阶导数，请移除 `mueller_camera_only`。新增散射体素的系数再小，也可能超过上限，应在改动云体前增加容量。[如何保留零散射处的一阶导数](../scattering_scalability.zh-CN.md#局部散射与单相机求解)

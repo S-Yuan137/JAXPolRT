@@ -9,32 +9,32 @@ from jax import Array, checkpoint, lax
 import jax.numpy as jnp
 import numpy as np
 
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _MASS_PER_H2_KG, _PLANCK_CONSTANT
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
-from .cartesian_rays import RayPaths
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
-from .coupled import render_line_pair, render_lte_pair
-from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT, planck_nu, planck_nu_difference
-from .excitation import _blackbody_occupation, _convergence_multiplier, downward_collision_rates, solve_escape_probability
+from .coupled import _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
+from .dust import planck_nu, planck_nu_difference
+from .excitation import (
+    _blackbody_occupation, _collision_rates, _convergence_multiplier, downward_collision_rates, solve_escape_probability,
+)
 from .molecular import (
+    _map_channels,
     lte_line_integrated_extinction,
     population_line_coefficients,
     radio_frequency_offset,
     render_gaussian_line,
 )
 from .nonlocal_cartesian import solve_nonlocal_cartesian
-from .stokes import _formal_solve_rays, propagation_matrix
-from .zeeman import _triplet_lte_terms, render_zeeman_triplet
+from .stokes import _formal_solve_rays, _mean_transmission
 
 if TYPE_CHECKING:
     from .catalogs import AnomalousCatalog, LamdaCatalog
-    from .config import ForwardConfig, LineConfig
+    from .config import ForwardConfig
 
-
-_MASS_PER_H2_KG = 2.8 * 1.6735575e-27
 
 
 @dataclass(frozen=True, eq=False)
@@ -222,6 +222,62 @@ def _cloud_collision_rates(catalog, fractions, hydrogen, kinetic, dtype, *, vacu
     return rates, per_h2
 
 
+def _vacuum_fractions(radiative, collision, tolerance):
+    """Stationarity as density tends to zero, including indirect collisional pumping."""
+    n = radiative.shape[-1]
+    eye = jnp.eye(n, dtype=radiative.dtype)
+
+    # Radiative transitions are directed. In the dark, a Lambda system
+    # has two distinct closed classes even though its upper level decays
+    # to both. Warshall closure identifies one anchor per closed class.
+    def extend(k, reach):
+        return reach | (reach[..., :, k, None] & reach[..., None, k, :])
+
+    reach = lax.fori_loop(0, n, extend, (radiative > 0) | (eye > 0))
+    closed = jnp.all(~reach | reach.swapaxes(-2, -1), axis=-1)
+    representative = jnp.argmax(reach, axis=-1)
+    anchor = closed & (representative == jnp.arange(n))
+
+    def normalize(matrix):
+        scale = jnp.max(jnp.abs(matrix), axis=-1, keepdims=True)
+        return matrix / jnp.where(scale > 0, scale, 1)
+
+    # For row generator Q, H[i,a] is the probability of reaching class
+    # a from i. Solve Q H = 0 on transient levels with prescribed class
+    # membership on recurrent levels. This includes cascade branching.
+    generator = radiative - eye * radiative.sum(axis=-1, keepdims=True)
+    membership = eye[representative] * closed[..., None]
+    boundary = normalize(jnp.where(closed[..., None], eye, generator))
+    hitting = jnp.linalg.solve(boundary, membership)
+
+    # Q^T p = 0 fixes each class's internal distribution, with zero mass
+    # in transients. The first-order solvability equations H^T C^T p = 0
+    # determine relative weights. Form outflow from off-class rates to
+    # avoid cancellation when most collisions stay in the same class.
+    transfer = jnp.matmul(collision, hitting, precision=lax.Precision.HIGHEST) * (1 - membership)
+    transfer -= transfer.sum(axis=-1, keepdims=True) * membership
+    matrix = jnp.where(closed[..., None], generator.swapaxes(-2, -1), eye)
+    matrix = jnp.where(anchor[..., None], transfer.swapaxes(-2, -1), matrix)
+    target = eye[jnp.argmax(anchor, axis=-1)]
+    # Eliminate columns of transient states before scaling. Their decay
+    # rates can be much larger than rates between the occupied levels.
+    matrix = jnp.where(target[..., None] > 0, 1, matrix)
+    matrix = normalize(jnp.where(closed[..., None, :], matrix, eye))
+    target = jnp.broadcast_to(target, matrix.shape[:-1])
+
+    # At first order only collisions starting in a recurrent class count.
+    # A common reachable level exists iff the reduced chain has one sink.
+    # Reject ambiguous mixtures even when roundoff masks a singular pivot.
+    reachable = lax.fori_loop(0, n, extend, reach | (closed[..., :, None] & (collision > 0)))
+    unique = jnp.any(jnp.all(reachable, axis=-2), axis=-1)
+    fractions = jnp.linalg.solve(jnp.where(unique[..., None, None], matrix, eye), target[..., None])[..., 0]
+    residual = jnp.einsum("...ij,...j->...i", matrix, fractions, precision=lax.Precision.HIGHEST) - target
+    valid = unique & (jnp.max(jnp.abs(residual), axis=-1) <= tolerance)
+    valid &= jnp.all(jnp.isfinite(collision) & (collision >= 0), axis=(-2, -1))
+    valid &= jnp.all(jnp.isfinite(radiative) & (radiative >= 0), axis=(-2, -1))
+    return fractions * _convergence_multiplier(valid, fractions.dtype)[..., None]
+
+
 def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation):
     shape = molecule.shape
     if "velocity_variance_m2_s2" in fields:
@@ -243,26 +299,14 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             spatial_fractions[partner] = _broadcast_field(fraction, shape, dtype, name)
     tolerance = 2e-11 if dtype == jnp.float64 else 2e-6
     n_levels = catalog.energies_k.size
-    components = [{level} for level in range(n_levels)]
-    for upper, lower in zip(catalog.upper, catalog.lower, strict=True):
-        joined = set().union(*(group for group in components if upper in group or lower in group))
-        components = [group for group in components if not joined.intersection(group)] + [joined]
-    components = [tuple(sorted(group)) for group in sorted(components, key=min)]
+    # Every radiative sink contains a level with no downward transition.
+    # A ladder with a unique ground state needs no class reduction.
+    multiple_sinks = n_levels - np.unique(catalog.upper).size > 1
 
-    def vacuum_limit(collision_per_h2, kinetic, photon, vacuum):
-        # Within a radiatively disconnected component, the zero-density
-        # limit is radiative balance. Between components the leading-order
-        # collisional flow fixes their relative populations, independently
-        # of the magnitude of the vanishing density.
+    def vacuum_limit(collision_per_h2, kinetic, photon):
         energy = jnp.asarray(catalog.energies_k, dtype=dtype)
         statistical = jnp.asarray(catalog.weights, dtype=dtype)
-        gap = jnp.maximum(energy[None, :] - energy[:, None], 0)
-        collision = collision_per_h2 + jnp.swapaxes(collision_per_h2, -1, -2) * (
-            statistical[None, :] / statistical[:, None]
-        ) * jnp.exp(-gap / kinetic[..., None, None])
-        collision_generator = jnp.swapaxes(collision, -1, -2) - (
-            jnp.eye(n_levels, dtype=dtype) * collision.sum(axis=-1)[..., None, :]
-        )
+        collision = _collision_rates(collision_per_h2, energy, statistical, kinetic)
         a = jnp.asarray(catalog.einstein_a_s, dtype=dtype)
         if photon is None:
             rest = jnp.asarray(catalog.frequency_hz, dtype=dtype)
@@ -273,33 +317,20 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         radiative = radiative.at[..., catalog.lower, catalog.upper].add(
             a * statistical[catalog.upper] / statistical[catalog.lower] * photon,
         )
-        matrix = radiative.swapaxes(-1, -2) - jnp.eye(n_levels, dtype=dtype) * radiative.sum(axis=-1)[..., None, :]
-        matrix = jnp.broadcast_to(matrix, (*kinetic.shape, n_levels, n_levels))
-        for group in components[1:]:
-            flow = collision_generator[..., jnp.asarray(group), :].sum(axis=-2)
-            matrix = matrix.at[..., group[0], :].set(flow)
-        matrix = matrix.at[..., 0, :].set(1)
-        scale = jnp.max(jnp.abs(matrix), axis=-1, keepdims=True)
-        matrix = matrix / jnp.where(scale > 0, scale, 1)
-        # A masked result can still cause a singular transpose solve. Use
-        # an invertible system wherever the vacuum result is unused.
-        matrix = jnp.where(vacuum[..., None, None], matrix, jnp.eye(n_levels, dtype=dtype))
-        target = jnp.zeros((*kinetic.shape, n_levels), dtype=dtype).at[..., 0].set(1)
-        candidate = jnp.linalg.solve(matrix, target[..., None])[..., 0]
-        residual = jnp.max(jnp.abs(jnp.einsum("...ij,...j->...i", matrix, candidate) - target), axis=-1)
-        valid = jnp.isfinite(residual) & (residual <= tolerance)
-        return candidate * jnp.where(valid, 1, jnp.nan)[..., None]
+        # At zero H2 density the molecular density is exactly zero. Only
+        # the limiting fractions multiply d(n_mol), never their derivative.
+        return lax.stop_gradient(_vacuum_fractions(radiative, collision, tolerance))
 
     def solve_plane(inputs):
         h2, number, kinetic, escape_length, width, photon, fractions = inputs
         vacuum = h2 == 0
         collisions, collision_per_h2 = _cloud_collision_rates(
-            catalog, {**uniform_fractions, **fractions}, h2, kinetic, dtype, vacuum_limit=len(components) > 1,
+            catalog, {**uniform_fractions, **fractions}, h2, kinetic, dtype, vacuum_limit=multiple_sinks,
         )
         # Keep the masked ordinary solve nonsingular in vacuum. Its
         # populations are replaced by the exact radiative/collisional
         # zero-density limit below.
-        if len(components) > 1:
+        if multiple_sinks:
             collisions = collisions.at[..., 1:, 0].add(vacuum[..., None].astype(dtype))
         solution = solve_escape_probability(
             jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
@@ -309,31 +340,35 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             tolerance=tolerance, background_occupation=photon,
         )
         physical_fractions = solution.fractions
-        if len(components) > 1:
+        if multiple_sinks:
             physical_fractions = lax.cond(
                 jnp.any(vacuum),
                 lambda: jnp.where(
-                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon, vacuum), solution.fractions,
+                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon), solution.fractions,
                 ),
                 lambda: solution.fractions,
             )
         finite_limit = jnp.all(jnp.isfinite(physical_fractions) & (physical_fractions >= 0), axis=-1)
-        if photon is not None:
+        if photon is None:
+            bath = line.background_temperature_k
+            finite_limit &= jnp.isfinite(bath) & (bath >= 0)
+        else:
             finite_limit &= jnp.all(jnp.isfinite(photon) & (photon >= 0), axis=-1)
-        vacuum_converged = vacuum & finite_limit
-        physical_fractions *= _convergence_multiplier(jnp.where(vacuum, vacuum_converged, solution.converged), dtype)[..., None]
+        finite_limit &= jnp.isfinite(kinetic) & (kinetic > 0) & jnp.isfinite(width) & (width > 0)
+        finite_limit &= jnp.isfinite(escape_length) & (escape_length >= 0)
+        converged = jnp.where(vacuum, finite_limit, solution.converged)
         return (
-            physical_fractions,
-            jnp.where(vacuum, vacuum_converged, solution.converged),
+            physical_fractions * _convergence_multiplier(converged, dtype)[..., None],
+            converged,
             jnp.where(vacuum, 0, solution.iterations),
-            jnp.where(vacuum, jnp.where(vacuum_converged, 0, jnp.inf), solution.relative_balance_error),
+            jnp.where(vacuum, jnp.where(finite_limit, 0, jnp.inf), solution.relative_balance_error),
         )
 
     level_fractions, converged, iterations, balance = lax.map(
         checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions),
     )
     diagnostics = {
-        "population_fraction": jnp.where(hydrogen[..., None] == 0, 0, level_fractions),
+        "population_fraction": jnp.where(((hydrogen == 0) & converged)[..., None], 0, level_fractions),
         "excitation_converged": converged,
         "excitation_iterations": iterations,
         "excitation_relative_balance_error": balance,
@@ -346,18 +381,18 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
     collisions, _ = _cloud_collision_rates(catalog, dict(line.collider_fractions), hydrogen, temperature, dtype)
-    paths = RayPaths(geometry.paths.cell_index, jnp.asarray(geometry.paths.length, dtype=dtype))
     solution = solve_nonlocal_cartesian(
         jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
         catalog.upper, catalog.lower, jnp.asarray(catalog.frequency_hz, dtype=dtype),
         jnp.asarray(catalog.einstein_a_s, dtype=dtype), collisions, molecule, width, temperature,
         velocity_m_s=velocity, velocity_variance_m2_s2=variance,
         channel_velocity_m_s=jnp.linspace(settings.velocity_min_m_s, settings.velocity_max_m_s, settings.channels, dtype=dtype),
-        directions=jnp.asarray(geometry.directions, dtype=dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
-        paths=paths, background_temperature_k=line.background_temperature_k,
+        directions=geometry.directions.astype(dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
+        cell_size_m=geometry.spacing, background_temperature_k=line.background_temperature_k,
         tolerance=settings.tolerance, max_iterations=settings.max_iterations,
         linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
-        ray_batch_size=settings.ray_batch_size, minimum_profile_coverage=settings.minimum_profile_coverage,
+        ray_batch_size=settings.ray_batch_size, spectral_batch_size=settings.spectral_batch_size,
+        minimum_profile_coverage=settings.minimum_profile_coverage,
     )
     diagnostics = {
         "population_fraction": solution.fractions,
@@ -433,12 +468,6 @@ def prepare_cloud_line(
     return _PreparedLine(catalog, temperature, micro, extinction, emission, boundary, diagnostics)
 
 
-def _planck_boundary(frequency, temperature):
-    intensity = planck_nu(frequency, jnp.asarray(temperature, dtype=frequency.dtype))
-    zero = jnp.zeros_like(intensity)
-    return jnp.stack((intensity, zero, zero, zero), axis=-1)
-
-
 def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background):
     source = opacity * planck_nu(nu, temperature) if emission is None else emission
     intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
@@ -468,97 +497,127 @@ def _scalar_pair(nu, detuning, sigma, opacity, emission, temperature, ds, incide
             continuum=continuum, background_temperature_k=background,
         )
 
-    absolute = _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background)
-    if emission is None:
-        planck_contrast = (
-            planck_nu(nu, temperature) - incident[0] if background is None
+    lte = emission is None
+    if lte:
+        absolute_source = planck_nu(nu, temperature)
+        contrast_source = (
+            absolute_source - incident[0] if background is None
             else planck_nu_difference(nu, temperature, background)
         )
-        source = opacity * planck_contrast
     else:
-        source = emission - opacity * incident[0]
-    intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds)
+        absolute_source = emission
+        contrast_source = emission - opacity * incident[0]
+
+    # Advance both origins in one ordered scan with shared opacity. Keeping
+    # separate source terms preserves weak contrasts and dark absolute spectra.
+    inputs = (detuning, sigma, opacity, absolute_source, contrast_source, ds, incident)
+    dtype = jnp.result_type(*inputs, jnp.float32)
+    detuning, sigma, opacity, absolute_source, contrast_source, ds, incident = (
+        jnp.asarray(value, dtype=dtype) for value in inputs
+    )
+    profile_ds = jnp.exp(-0.5 * (detuning / sigma)**2) * (ds / (jnp.sqrt(2 * jnp.pi) * sigma))
+    if not lte:
+        absolute_source = absolute_source * profile_ds
+        contrast_source = contrast_source * profile_ds
+    tau, emitted, shifted = jnp.broadcast_arrays(opacity * profile_ds, absolute_source, contrast_source)
+    cells = tuple(jnp.moveaxis(jnp.atleast_1d(value), -1, 0) for value in (tau, emitted, shifted))
+    boundary = jnp.broadcast_to(incident[0], tau.shape[:-1])
+    zero = jnp.zeros_like(boundary)
+    initial = (boundary, zero)
+    if background is None:
+        initial += (jnp.ones_like(boundary), zero)
+
+    def step(carry, cell):
+        depth, source, contrast = cell
+        transmission = jnp.exp(-depth)
+        transmission_difference = jnp.expm1(-depth)
+        # In LTE the source already divides out opacity. Direct absorptance
+        # retains the derivative even when the transmission is very small.
+        weight = -transmission_difference if lte else _mean_transmission(depth)
+        updated = (carry[0] * transmission + source * weight, carry[1] * transmission + contrast * weight)
+        if background is None:
+            # A polarized incident beam has no local emission in Q, U or V.
+            # Evolve T and T - 1 directly so the contrast retains the thin limit.
+            updated += (carry[2] * transmission, carry[3] * transmission + transmission_difference)
+        return updated, None
+
+    result, _ = lax.scan(step, initial, cells)
+    intensity, contrast = result[:2]
     if background is not None:
-        zero = jnp.zeros_like(intensity)
-        return absolute, jnp.stack((intensity, zero, zero, zero), axis=-1)
-    # Scalar extinction changes an incident polarized beam by (T - 1) P.
-    # Propagate that difference directly to retain the thin limit.
-    contrast_transmission = render_gaussian_line(detuning, 0.0, sigma, opacity, -opacity, ds)
-    contrast = jnp.concatenate((intensity[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1)
-    return absolute, contrast
+        return jnp.stack((intensity, zero, zero, zero), axis=-1), jnp.stack((contrast, zero, zero, zero), axis=-1)
+    transmission, contrast_transmission = result[2:]
+    return (
+        jnp.concatenate((intensity[..., None], transmission[..., None] * incident[1:]), axis=-1),
+        jnp.concatenate((contrast[..., None], contrast_transmission[..., None] * incident[1:]), axis=-1),
+    )
 
 
-def _render_line_windows(
-    line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
-):
-    catalog = prepared.catalog
-    dtype = channel_velocity.dtype
-    rest = jnp.asarray(catalog.rest_hz, dtype=dtype)
-    offsets = radio_frequency_offset(rest[:, None], -channel_velocity)
-    channels = rest[:, None] + offsets
-    boundary = prepared.boundary
-    background = line.background_temperature_k if boundary is None else None
-    if background is not None:
-        boundary = _planck_boundary(channels, line.background_temperature_k)
-    images, contrasts = [], []
-    for i in range(rest.size):
-        sigma = radio_frequency_offset(rest[i], sigma_v)
-        opacity = orient(prepared.extinction[i])
-        emission = None if prepared.emission is None else orient(prepared.emission[i])
-        if line.mode == "triplet":
-            coefficient = jnp.asarray(catalog.triplet_coefficient_hz_t[i], dtype=dtype)
-
-            def image(inputs):
-                nu, channel_v, incident = inputs
-                detuning = radio_frequency_offset(rest[i], velocity - channel_v)
-                arguments = (nu, None, sigma, opacity, field, coefficient, temperature)
-                if direct:
-                    eta, _, attenuation_minus = _triplet_lte_terms(
-                        *arguments, detuning, stable_modes=True,
-                    )
-                    matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-                    return render_lte_pair(
-                        matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
-                        unpolarized_background=background is not None, dispersion=False,
-                        attenuation_minus=attenuation_minus,
-                    )
-                absolute = render_zeeman_triplet(
-                    *arguments, ds, stokes_in=incident, detuning_hz=detuning,
-                )
-                return absolute, None
-        else:
-            def image(inputs):
-                nu, channel_v, incident = inputs
-                detuning = radio_frequency_offset(rest[i], velocity - channel_v)
-                if direct:
-                    return _scalar_pair(
-                        nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum,
-                    )
-                return _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background), None
-
-        absolute, contrast = lax.map(checkpoint(image), (channels[i], channel_velocity, boundary[i]), batch_size=batch)
-        images.append(absolute)
-        if direct:
-            contrasts.append(contrast)
-    return jnp.stack(images), jnp.stack(contrasts) if direct else None, boundary, channels, offsets
-
-
-def _render_overlapping(
-    line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
-):
-    catalog = prepared.catalog
-    dtype = channel_velocity.dtype
-    rest = jnp.asarray(catalog.rest_hz, dtype=dtype)
-    reference = rest[0]
-    # Form rest-frequency separations before transferring the catalog to the
-    # working dtype. The narrow Doppler profile never subtracts two carriers.
-    separation = jnp.asarray(catalog.rest_hz[0] - catalog.rest_hz, dtype=dtype)
+def _line_spectrum(line, prepared, channel_velocity):
+    """Shared boundary and channels, with one carrier for overlapping transitions."""
+    rest = jnp.asarray(prepared.catalog.rest_hz, dtype=channel_velocity.dtype)
+    reference = rest[0] if line.mode in _ANOMALOUS_LINE_MODES else rest[:, None]
     offsets = radio_frequency_offset(reference, -channel_velocity)
     channels = reference + offsets
     boundary = prepared.boundary
-    background = line.background_temperature_k if boundary is None else None
-    if background is not None:
+    if boundary is None:
         boundary = _planck_boundary(channels, line.background_temperature_k)
+    return {
+        "boundary_iquv": boundary,
+        "frequency_hz": channels,
+        "frequency_offset_hz": offsets,
+        "velocity_receding_m_s": channel_velocity,
+        "rest_frequency_hz": rest,
+    }
+
+
+def _render_line_windows(
+    line, prepared, spectrum, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+):
+    catalog = prepared.catalog
+    rest = spectrum["rest_frequency_hz"]
+    dtype = rest.dtype
+    channel_velocity = spectrum["velocity_receding_m_s"]
+    background = line.background_temperature_k if prepared.boundary is None else None
+    triplet = line.mode == "triplet"
+    coefficients = jnp.asarray(catalog.triplet_coefficient_hz_t, dtype=dtype) if triplet else None
+    opacity = jnp.stack(prepared.extinction)
+    emission = None if prepared.emission is None else jnp.stack(prepared.emission)
+
+    def window(data):
+        frequency, grid, boundary_i, strength, source, coefficient = data
+        sigma = radio_frequency_offset(frequency, sigma_v)
+        strength = orient(strength)
+        source = None if source is None else orient(source)
+
+        def image(inputs):
+            nu, channel_v, incident = inputs
+            detuning = radio_frequency_offset(frequency, velocity - channel_v)
+            if triplet:
+                return _render_triplet_channel(
+                    nu, detuning, sigma, strength, field, coefficient, temperature, ds, incident,
+                    direct=direct, continuum=continuum, background=background,
+                )
+            args = (nu, detuning, sigma, strength, source, temperature, ds, incident, background)
+            if direct:
+                return _scalar_pair(*args, continuum)
+            return _scalar_absolute(*args), None
+
+        return _map_channels(image, (grid, channel_velocity, boundary_i), batch)
+
+    windows = rest, spectrum["frequency_hz"], spectrum["boundary_iquv"], opacity, emission, coefficients
+    return lax.map(checkpoint(window), windows)
+
+
+def _render_overlapping(
+    line, prepared, spectrum, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+):
+    catalog = prepared.catalog
+    rest = spectrum["rest_frequency_hz"]
+    dtype = rest.dtype
+    # Form rest-frequency separations before transferring the catalog to the
+    # working dtype. The narrow Doppler profile never subtracts two carriers.
+    separation = jnp.asarray(catalog.rest_hz[0] - catalog.rest_hz, dtype=dtype)
+    background = line.background_temperature_k if prepared.boundary is None else None
     sigma = radio_frequency_offset(rest, sigma_v[..., None])
     opacity = jnp.stack([orient(value) for value in prepared.extinction], axis=-1)
     emission = None if prepared.emission is None else jnp.stack([orient(value) for value in prepared.emission], axis=-1)
@@ -599,8 +658,8 @@ def _render_overlapping(
         )
         return absolute, None
 
-    absolute, contrast = lax.map(checkpoint(image), (channels, channel_velocity, boundary), batch_size=batch)
-    return absolute, contrast, boundary, channels, offsets
+    inputs = spectrum["frequency_hz"], spectrum["velocity_receding_m_s"], spectrum["boundary_iquv"]
+    return _map_channels(image, inputs, batch)
 
 
 def render_cloud_line(
@@ -614,25 +673,30 @@ def render_cloud_line(
     alignment, magnetic field and the two mass opacities at this window.
     Its coefficients enter the same cell as the molecular line.
     """
+    spectrum = _line_spectrum(line, prepared, channel_velocity)
+    images = _render_line_images(
+        line, prepared, spectrum, velocity, field, ds, orient=orient, channel_batch_size=channel_batch_size,
+        velocity_variance=velocity_variance, output_contrast=output_contrast, continuum=continuum,
+    )
+    return {**spectrum, **images}
+
+
+def _render_line_images(
+    line, prepared, spectrum, velocity, field, ds, *, orient, channel_batch_size, velocity_variance,
+    output_contrast, continuum,
+):
+    """Return only the products that vary with the camera rays."""
     temperature = orient(prepared.temperature)
     micro = orient(prepared.micro)
     variance = 0.0 if velocity_variance is None else velocity_variance
     mass = prepared.catalog.catalog.mass_kg
     sigma_v = jnp.sqrt((_BOLTZMANN_CONSTANT / mass) * temperature + micro**2 + variance)
-    batch = min(channel_batch_size, channel_velocity.size)
     direct = output_contrast or continuum is not None
     render = _render_overlapping if line.mode in _ANOMALOUS_LINE_MODES else _render_line_windows
-    cube, contrast, boundary, frequency, offsets = render(
-        line, prepared, channel_velocity, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
+    cube, contrast = render(
+        line, prepared, spectrum, velocity, field, ds, orient, temperature, sigma_v, channel_batch_size, direct, continuum,
     )
-    products = {
-        "iquv": cube,
-        "boundary_iquv": boundary,
-        "frequency_hz": frequency,
-        "frequency_offset_hz": offsets,
-        "velocity_receding_m_s": channel_velocity,
-        "rest_frequency_hz": jnp.asarray(prepared.catalog.rest_hz, dtype=channel_velocity.dtype),
-    }
+    products = {"iquv": cube}
     if contrast is not None:
         products["contrast_iquv"] = contrast
     return products

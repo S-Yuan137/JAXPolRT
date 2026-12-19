@@ -51,11 +51,13 @@ def mueller_sky_x(direction: ArrayLike, reference: ArrayLike | None = None) -> A
 def _table_value(cosine, nodes, values):
     # Use a common bracket for the whole matrix, including exactly sampled
     # endpoints. A convex blend preserves physical mixtures of the nodes.
+    # Enforce the same cosine domain as validate_mueller_table under jit.
+    valid = (nodes[0] == -1) & (nodes[-1] == 1) & jnp.all(nodes[1:] > nodes[:-1])
     left = jnp.clip(jnp.searchsorted(nodes, cosine, side="right") - 1, 0, nodes.size - 2)
     right = left + 1
-    fraction = (cosine - nodes[left]) / (nodes[right] - nodes[left])
+    fraction = (cosine - nodes[left]) / jnp.where(valid, nodes[right] - nodes[left], 1)
     fraction = fraction.reshape((*fraction.shape, *((1,) * (values.ndim - 1))))
-    return (1 - fraction) * values[left] + fraction * values[right]
+    return ((1 - fraction) * values[left] + fraction * values[right]) * jnp.where(valid, 1, jnp.nan)
 
 
 def _double_angles(direction, sky_x, normal):
@@ -116,12 +118,16 @@ def mueller_phase_matrix(
 
     The incoming and outgoing unit photon vectors broadcast over their
     leading axes. Supply ascending cosines from -1 to +1 and a one-band
-    table of shape (angle, 4, 4). Both table bases have positive Q along
+    table of shape (angle, 4, 4). Missing endpoints or non-increasing
+    nodes give NaNs. Both table bases have positive Q along
     the normal to the scattering plane, with second axes defined by their
     respective propagation directions. At collinear endpoints the table
     must be covariant under arbitrary rotations of the plane. The returned
     dimensionless phase matrix maps incoming IQUV to outgoing IQUV before
     angular quadrature and the scattering coefficient are applied.
+
+    See Hovenier, van der Mee & Domke (2004), ch. 2 (DOI
+    10.1007/978-1-4020-2856-4_2), and the basis convention above.
     """
     return _sample_phase(
         incoming_direction, outgoing_direction, scattering_cosine, mueller_matrix,

@@ -6,12 +6,8 @@ from jax import Array, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from .stokes import _formal_solve_lte_dichroic, _mean_transmission, propagation_matrix
-
-
-_PLANCK_CONSTANT = 6.62607015e-34  # J s
-_BOLTZMANN_CONSTANT = 1.380649e-23  # J K^-1
-_LIGHT_SPEED = 299792458.0  # m s^-1
 
 
 def planck_nu(frequency_hz: ArrayLike, temperature_k: ArrayLike) -> Array:
@@ -129,6 +125,10 @@ def thermal_dust_emissivity(
     polarization perpendicular to the projected field. Exactly zero field
     gives unpolarized emission, with a zero field gradient by convention.
     The nonzero-field orientation formula has no unique limit there.
+
+    The Q and U angular factors follow Planck intermediate results XX,
+    Appendix B, Eqs. (B.9) and (B.10), in this camera basis. Here kappa_i
+    is prescribed independently of the field inclination.
 
     All inputs broadcast over the sample dimensions, excluding the magnetic
     field's component axis. The returned final dimension has size four.

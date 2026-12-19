@@ -53,6 +53,15 @@ def test_corefinder_override_at_zero_keeps_magnetic_field(tmp_path, monkeypatch)
     assert np.max(np.abs(tangent)) > 0
 
 
+def test_illumination_cannot_alias_a_line_temperature_and_options_roundtrip():
+    with pytest.raises(ValueError, match="line name 'illumination' is reserved"):
+        config_from_mapping({"lines": {"illumination": {"mode": "lte", "catalog": "cloud.dat", "transitions": [1]}}})
+    for options in ({}, {"phase_function": "mueller", "mueller_active_cells": 1,
+                         "mueller_camera_only": True, "krylov_restart": 8, "volume_geometry": "streamed"}):
+        config = config_from_mapping({"illumination": {"frequencies_hz": [230e9], **options}})
+        assert config_from_mapping(config_to_mapping(config)) == config
+
+
 @pytest.mark.parametrize("other", ("co_excitation", "co_excitation_rest"))
 def test_conflicting_line_names_refused(other):
     specification = {"mode": "lte", "catalog": "co.dat", "transitions": [1]}

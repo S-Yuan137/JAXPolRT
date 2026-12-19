@@ -26,18 +26,24 @@ def linear_polarization(stokes: ArrayLike) -> LinearPolarization:
     vector angle from the positive Q sky axis, modulo π. Both
     results are NaN for nonpositive I or nonfinite IQU. An unpolarized
     sample with positive I has zero fraction and undefined (NaN) angle.
+    At Q = U = 0 the norm has no unique gradient. The fraction uses a
+    zero subgradient and the masked angle contributes zero to a pullback.
     """
     stokes = jnp.asarray(stokes)
     if stokes.shape[-1:] != (4,) or jnp.iscomplexobj(stokes):
         raise ValueError("stokes must have a trailing real IQUV axis")
     intensity, q, u = jnp.moveaxis(stokes[..., :3], -1, 0)
     valid = jnp.isfinite(intensity) & jnp.isfinite(q) & jnp.isfinite(u) & (intensity > 0)
-    polarized = jnp.hypot(q, u)
-    fraction = polarized / jnp.where(valid, intensity, 1)
-    angle = 0.5 * jnp.arctan2(u, q)
+    # Mask the inputs too: even a zero cotangent can propagate NaNs from
+    # an undefined angle in an unused background pixel.
+    has_pol = valid & ((q != 0) | (u != 0))
+    safe_q, safe_u = jnp.where(has_pol, q, 1), jnp.where(has_pol, u, 0)
+    polarized = jnp.where(has_pol, jnp.hypot(safe_q, safe_u), 0)
+    fraction = polarized / jnp.where(has_pol, intensity, 1)
+    angle = 0.5 * jnp.arctan2(safe_u, safe_q)
     return LinearPolarization(
         jnp.where(valid, fraction, jnp.nan),
-        jnp.where(valid & (polarized > 0), angle, jnp.nan),
+        jnp.where(has_pol, angle, jnp.nan),
     )
 
 
@@ -69,7 +75,8 @@ def weak_zeeman_fit(
     Fits with fewer than three weighted samples, singular templates or
     nonfinite inputs return NaNs and false validity. Validity describes
     numerical identifiability; optical depth and a varying velocity or
-    field can still bias this single-field approximation.
+    field can still bias this single-field approximation. At an exact
+    fit the residual norm uses the zero subgradient.
     """
     frequency, stokes, coefficient = (
         jnp.asarray(value) for value in (frequency_hz, stokes, coefficient_hz_per_t)
@@ -141,7 +148,9 @@ def weak_zeeman_fit(
     slope = jnp.sum(weights * orthogonal * circular, axis=0) / jnp.where(independent, slope_power, 1)
     leakage = jnp.sum(weights * intensity * circular, axis=0) / intensity_norm - slope * overlap
     residual = circular - (slope * derivative + leakage * intensity)
-    rms = scale * jnp.sqrt(jnp.sum(weights * residual**2, axis=0) / jnp.where(weight_sum > 0, weight_sum, 1))
+    mean_square = jnp.sum(weights * residual**2, axis=0) / jnp.where(weight_sum > 0, weight_sum, 1)
+    exact = mean_square == 0
+    rms = scale * jnp.where(exact, 0, jnp.sqrt(jnp.where(exact, 1, mean_square)))
     field = slope / jnp.where(slope_scale > 0, slope_scale, 1) / coefficient
     valid = (
         valid_frequency & valid_coefficient & independent & (weighted_channels >= 3)

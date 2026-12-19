@@ -2,7 +2,7 @@ name: Numerical regression
 
 on:
   push:
-    branches: [main]
+    branches: [main, extreme]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -20,9 +20,27 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  cpu-regression:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.strict_stress && 'CPU regression (not requested)' || 'cpu-regression' }}
+  precision-and-lint:
     if: github.event_name != 'workflow_dispatch' || !inputs.strict_stress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -e '.[test]' ruff==0.14.10
+      - run: ruff check --select E9,F63,F7,F82,F401 jaxpolrt tests
+      - name: Check FP32 geometry, intensity and gradients without x64
+        run: python tests/test_single_precision.py
+        env:
+          JAX_ENABLE_X64: '0'
+      - name: Check configured FP32 with x64 enabled
+        if: github.event_name == 'push' && github.ref == 'refs/heads/extreme'
+        run: python -m pytest -q tests/test_single_precision.py
+
+  cpu-regression:
+    name: ${{ ((github.event_name == 'workflow_dispatch' && inputs.strict_stress) || (github.event_name == 'push' && github.ref != 'refs/heads/main')) && 'CPU regression (not requested)' || 'cpu-regression' }}
+    if: (github.event_name != 'push' || github.ref == 'refs/heads/main') && (github.event_name != 'workflow_dispatch' || !inputs.strict_stress)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,6 +53,10 @@ jobs:
           JAX_ENABLE_X64: '1'
       - run: python benchmarks/scattering_decimal_audit.py --strict --report benchmarks/results/local/scattering_decimal_report.json
       - run: python -m benchmarks.mueller_cartesian --report benchmarks/results/local/mueller_cartesian_report.json
+      - run: python -m benchmarks.mueller_cartesian --restricted --oblique-sweep --report benchmarks/results/local/mueller-restricted.json
+      - run: python -m benchmarks.mueller_cartesian --camera-only --restricted --oblique-sweep --report benchmarks/results/local/mueller-camera.json
+      - run: python -m benchmarks.mueller_cartesian --angular-rank 9 --oblique-sweep --report benchmarks/results/local/mueller-angular.json
+      - run: python benchmarks/mueller_thick.py --strict --report benchmarks/results/local/mueller-thick.json
       - run: python -m benchmarks.aligned_cartesian --report benchmarks/results/local/aligned_cartesian_report.json
       - uses: actions/upload-artifact@v4
         if: always()

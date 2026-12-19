@@ -2,7 +2,7 @@
 
 [English](nonlocal_cartesian.md) · 简体中文
 
-M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md)
+M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md) · [速率方程与碰撞数据](references/excitation.zh-CN.md)
 
 ## 模型假设
 
@@ -75,6 +75,8 @@ $$
 
 零光学深度的稳定极限为 $\beta=1$ 与 $\gamma=1/2$。发射和消光独立进入方程，因此透明线段仍可发射。边界输入为 $[\exp(h\nu_0/k_B T_{\rm bg})-1]^{-1}$，零温时采用其物理极限。
 
+在上游传播中，求解器显式计算 $T=\exp(-\tau)$。即使 $1-T$ 舍入为 1，也能保留微弱的透射信号及其导数 $dT/d\tau=-T$。在 $0\leq\tau<1/4$ 时用 $\sum_{k=0}^{p}(-\tau)^k/(k+1)!$ 计算 $\beta$，FP64 取 $p=12$，FP32 取 $p=6$。忽略浮点舍入时，首个舍弃项给出的绝对截断误差上界分别为 $1.8\times10^{-19}$ 和 $1.6\times10^{-9}$。更大的光深用 $(1-T)/\tau$ 复用透射率。目标弦段仍联合计算 $\beta,\gamma$ 以求平均光子占据数。[形式解](references/README.zh-CN.md) · [实现](../jaxpolrt/nonlocal_transport.py)
+
 $n_{\rm mean}$ 的高斯线型与角度平均为 $\bar n$。给定 $\bar n$ 时，向下、向上的辐射速率分别为 $A_{ul}(1+\bar n)$ 和 $A_{ul}r\,\bar n$。速率方程中的净下行贡献是 $A_{ul}(f_u-\Delta\bar n)$。对每条射线，局部线段满足 $\Delta\gamma Q=f_u(1-\beta)$。代入后，可用以下等价表达式描述同一辐射平衡。
 
 $$
@@ -93,22 +95,37 @@ JVP 和 VJP 对收敛的速率方程 $F(f,\theta)=0$ 求导。JVP 求解 $F_f\,\
 
 定量检验收敛及导数时使用 FP64。应用中应分别检验角度、频率、空间和迭代收敛。在解读 JVP 或 VJP 对照之前，先匹配正演观测量及其离散设置。离散平衡方程的精确解对应所选采样分辨率下的给定模型。
 
+### 隐式求解中的局部速率矩阵
+
+转动能级间的强耦合可能让 GMRES 反复计算开销较大的辐射传输。三维笛卡尔求解器自动构造分块对角右预条件矩阵 $P$，每个体素对应一个归一化速率矩阵。各块采用输入的碰撞速率、自发发射和黑体背景。在这一步辅助计算中，逃逸因子取一，光子占据数取背景值。空体素使用单位阵。收敛布居、两个导数算子以及残差检验均保留完整的空间和频率耦合。
+
+记 $J=F_f$。切向计算先解 $J P^{-1} y=b$，再返回 $P^{-1}y$。伴随计算先解 $J^T P^{-T} z=g$，再返回 $P^{-T}z$。两者共用同一组带主元选取的 LU 分解，分别按原矩阵和转置矩阵求解。若某块的分解含非有限值，或归一化系统中任一主元的绝对值不超过 $\sqrt{\epsilon}$，该块退回单位阵。这个判断仅保护数值求解。密度、温度等物理量对速率的影响仍通过 $F$ 求导。预条件矩阵在精确解中相消，因此求导时固定。以单位右端项尺度检查原方程的相对残差后，若恢复物理尺度时出现非有限分量，整个导数向量将标为无效。
+
+Python、TOML 和 CLI 均自动启用该方法。对 $N$ 个体素、$L$ 个能级，保存矩阵分解需要额外的 $O(N L^2)$ 存储，可减少 JVP 或 VJP 中反复计算全网格辐射传输的次数。仅做正演时无需分解。实际收益取决于速率的尺度差异与辐射耦合程度。[速率模型与 GMRES 参考文献](references/excitation.zh-CN.md) · [三能级和六能级 CO 独立检验](../benchmarks/results/extreme_multiline_report.json) · [转置与溢出回归测试](../tests/test_population_integrity.py)
+
+[独立 SciPy 基准](../benchmarks/nonlocal_cartesian.py)在 $2\times2\times3$ 云块上求解完整的速率方程。`--levels 6 --streamed` 使用同一套布居计算五条 CO 谱线。其中四条的峰值光深大于一，第五条约为 0.27。逐条相对于各自参考峰值，光谱与方向导数的最大误差分别不超过 $7.59\times10^{-11}$ 和 $3.44\times10^{-9}$。另一体素的布居投影伴随结果相对误差不超过 $6.05\times10^{-10}$。两端采用相同的离散角度和谱道网格。
+
+对微弱响应，请单独细化 `linear_tolerance`，保持非线性容差不变。右预条件会改变 GMRES 的中间迭代结果，与旧近似解的差别可能超过残差目标，尤其当观测量取决于病态模态时。应在两次计算中同时收紧线性容差，比较同一物理量的变化。[残差与梯度对照](../benchmarks/results/extreme_multiline_report.json)
+
 ## 底层 Python API
 
-在 JIT 外一次性准备几何路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
+用 `cell_size_m` 指定固定的开放笛卡尔几何，求解器在设备上逐块生成路径。自定义射线路径也可以通过 `paths=RayPaths(...)` 传入。TOML 工作流自动采用分块路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
+
+斜向传输采用多批次流式路径，且每批包含多个目标时，求解器按目标到上游盒边界的距离分组。长度相近的射线大致同时结束，整批都为空的尾部步骤可以跳过。角度累加前恢复体素顺序。每个方向的排列需要额外的 $O(N)$ 存储，$N$ 为体素数。射线内的传播顺序、弦长和求积规则保持不变。反向传播通过保存的入射状态重算局部衰减。[规模测试与独立核验](../benchmarks/extreme.zh-CN.md#三维-co-流式传输)
+
+若路径由求解器生成，且固定的主机 NumPy 方向数组只包含带符号的坐标轴单位向量，每个方向、每组谱道只需沿每列传播一次，并在各层计算相同的整格平均光子占据数。此时 `ray_batch_size` 限制一块中的列数。一般角度规则和动态方向数组仍按目标射线分块。角度规则应根据激发和相机结果的收敛选择。六个坐标轴方向适合核对传输，分子云可能需要更密的角度采样。
 
 ```python
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jaxpolrt import cell_center_ray_paths, solve_nonlocal_cartesian
+from jaxpolrt import solve_nonlocal_cartesian
 
 jax.config.update("jax_enable_x64", True)
 shape = (2, 2, 2)
 directions = np.concatenate((np.eye(3), -np.eye(3)))
 angle_weights = np.full(6, 4 * np.pi / 6)
-paths = cell_center_ray_paths(shape, 1e14, directions)
 
 
 def populations(molecule_density_m3):
@@ -126,7 +143,7 @@ def populations(molecule_density_m3):
         channel_velocity_m_s=jnp.linspace(-1200, 1200, 81),
         directions=directions,
         angle_weights=angle_weights,
-        paths=paths,
+        cell_size_m=1e14,
     )
 
 
@@ -161,6 +178,7 @@ print(solution.fractions.shape)
 | `polar_order`、`azimuth_count` | `4`、`8` | 球面上的 Gauss–Legendre 方向余弦节点数和均匀方位角数。 |
 | `directions`、`weights_sr` | 自动生成规则 | 可选的一对数组，含单位 XYZ 方向与严格为正、总和为 $4\pi$ 的立体角权重。两者一起提供时覆盖自动生成规则。 |
 | `ray_batch_size` | `64` | 一次谱传输块中的目标射线数上限。 |
+| `spectral_batch_size` | `64` | 一次线型与传输块使用的最多激发通道数。保留完整求积网格和积分权重。 |
 | `minimum_profile_coverage` | `0.995` | 线型面积允许区间的下端点。上端点为 `2 - minimum_profile_coverage`。 |
 | `max_iterations` | `500` | 全局布居迭代次数上限。 |
 | `tolerance` | FP64 为 `2e-10`，FP32 为 `2e-5` | 布居更新的相对收敛目标。 |
@@ -171,6 +189,6 @@ print(solution.fractions.shape)
 
 ## 工作内存与规模扩展
 
-设 $N$ 为体素数、$A$ 为方向数、$L$ 为每条路径填充后的线段数、$C$ 为激发通道数、$T$ 为辐射跃迁数、$B$ 为每块射线数。填充路径几何保存 $O(ANL)$ 个索引和长度。辐射扫描每次处理一个方向和一条跃迁，对当前射线块逐线段推进远端辐射递推。一条线段的辐射状态规模为 $BC$，一个方向的线型规模为 $NC$。非线性平衡还要保存保留能级的碰撞和速率矩阵、布居与占据数场。调整 `ray_batch_size` 可以限制谱传输的工作内存，路径表大小由几何决定。
+设 $N$ 为体素数、$A$ 为方向数、$L$ 为每条路径填充后的线段数、$C$ 为激发通道数、$T$ 为辐射跃迁数、$B$ 为每块射线数。每个开放方向的体素中心射线共用一条最长路径的几何模板。求解器存储 $O(AL)$ 个模板元素，将其平移到一个含 $B$ 个体素的块，并按目标体素的实际出界点截断，工作路径存储量为 $O(BL)$。显式 `paths` 仍需 $O(ANL)$ 存储。辐射扫描每次处理一个方向和一条跃迁，若每谱块有 $S$ 个通道，每段辐射状态规模为 $BS$，每方向一次线型规模为 $NS$。各谱块按原积分权重合并后统一归一化。布居、占据数和碰撞速率矩阵仍按全网格保存。
 
 一次传输的开销约为 $O(TANLC)$，再加上各体素独立的稠密速率方程求解。隐式切向和伴随求解会反复应用线性化的辐射和速率算符，开销取决于条件数与线性容差。反向计算借助检查点重算传输中间量，避免保存每次非线性迭代。放大网格或增加角度时，应衡量静态路径存储、编译与实际峰值内存。对更大的云体，应在与独立参考相同的角度和频率精度下量化性能。[教程与收敛工作流](tutorials/nonlocal-3d.zh-CN.md)

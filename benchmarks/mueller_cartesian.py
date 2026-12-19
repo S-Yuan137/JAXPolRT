@@ -17,12 +17,15 @@ from jaxpolrt import (
     point_source_flux,
     prepare_point_source_paths,
     rayleigh_point_source_moments,
+    render_mueller_cartesian,
+    render_mueller_emissivity,
     render_rayleigh_cartesian,
+    solve_mueller_camera,
+    solve_mueller_cartesian,
     solve_rayleigh_cartesian,
     trace_cartesian_rays,
     validate_mueller_table,
 )
-from jaxpolrt.mueller_cartesian import render_mueller_cartesian, solve_mueller_cartesian
 
 
 # The Stokes convention is V = -2 Im(C_xy). The four 2x2 matrices
@@ -110,9 +113,19 @@ class Fixture:
     cosine: np.ndarray
     jones: np.ndarray
     table: np.ndarray
+    restricted: bool = False
+    angular_rank: int | None = None
+
+    def solver_options(self):
+        options = {}
+        if self.restricted:
+            options.update(mueller_active_cells=4, mueller_preconditioner="isotropic")
+        if self.angular_rank is not None:
+            options["mueller_angular_rank"] = self.angular_rank
+        return options
 
 
-def _fixture():
+def _fixture(restricted=False, angular_rank=None):
     shape = (2, 2, 2)
     spacing = np.array([0.8, 1.1, 0.65])
     lower = np.indices(shape).reshape(3, -1).T * spacing
@@ -133,14 +146,22 @@ def _fixture():
     cosine = np.linspace(-1, 1, 13)
     jones = _jones_nodes(cosine)
     return Fixture(shape, spacing, centres, lower, directions, np.full(len(directions), 4 * np.pi / len(directions)),
-                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones))
+                   camera_direction, camera_sky_x, camera_origins, stars, cosine, jones, _table_from_jones(jones),
+                   restricted, angular_rank)
 
 
 def _material(fixture, parameters, array):
-    absorption, scattering, planck, luminosity, mixture = parameters
+    absorption, scattering, planck, luminosity, mixture, *activation = parameters
     x, y, z = array.indices(fixture.shape, dtype=float)
     alpha = 0.17 + 0.19 * x + 0.08 * z + 0.36 * absorption * ((x == 0) & (y == 1) & (z == 1))
     sigma = (0.88 + 0.12 * y + 0.26 * z) * (1 + scattering * (0.08 + 0.13 * x))
+    if fixture.restricted:
+        # Four of eight voxels scatter. All eight emit and absorb.
+        sigma = sigma * (x == z)
+        if activation:
+            # Differentiate at zero scattering in a cell outside the selected
+            # support. Only the independent dense reference evaluates h > 0.
+            sigma = sigma + activation[0] * ((x == 0) & (y == 0) & (z == 1))
     temperature_intensity = (0.92 + 0.53 * z + 0.27 * y) * (1 + 0.41 * planck)
     power = array.array([4.6, 15.]) * (1 + luminosity * array.array([0.31, -0.13]))
     incident_i = (0.43 + 0.16 * array.asarray(fixture.directions[:, 0]))[:, None]
@@ -228,31 +249,45 @@ def _reference(fixture, parameters):
     return diffuse.reshape((len(directions), *fixture.shape, 4)), image, image - camera_boundary, angular_error, maximum_depth
 
 
-def _model(fixture):
-    paths = cell_center_ray_paths(fixture.shape, fixture.spacing, fixture.directions)
+def _model(fixture, linear_solver, oblique_sweep, *, camera_only=False):
+    paths = None if oblique_sweep else cell_center_ray_paths(fixture.shape, fixture.spacing, fixture.directions)
     camera_paths = trace_cartesian_rays(fixture.shape, fixture.spacing, fixture.camera_origins, fixture.camera_direction)
     star_paths = prepare_point_source_paths(fixture.shape, fixture.spacing, fixture.stars)
+    solve = solve_mueller_camera if camera_only else solve_mueller_cartesian
+    options = fixture.solver_options()
+    if camera_only:
+        options.update(direction=fixture.camera_direction, sky_x=fixture.camera_sky_x)
 
     @jax.jit
     def model(parameters):
         alpha, sigma, thermal, power, incident, camera_boundary, mixture = _material(fixture, parameters, jnp)
         table = (1 - mixture) * fixture.table[0] + mixture * fixture.table[1]
         direct_flux = point_source_flux(power[None], alpha + sigma, star_paths)[0]
-        solution = solve_mueller_cartesian(
+        solution = solve(
             alpha, sigma, thermal, fixture.directions, fixture.weights, paths, fixture.cosine, table,
             incident_stokes=incident, direct_flux=direct_flux, direct_directions=star_paths.directions,
+            cell_size_m=fixture.spacing if oblique_sweep else None, oblique_sweep=oblique_sweep,
+            linear_solver=linear_solver, **options,
         )
-        image, contrast = render_mueller_cartesian(
-            alpha, sigma, thermal, solution.intensity, fixture.directions, fixture.weights, fixture.camera_direction,
-            camera_paths, fixture.cosine, table, incident_stokes=camera_boundary, direct_flux=direct_flux,
-            direct_directions=star_paths.directions, sky_x=fixture.camera_sky_x, return_contrast=True,
-        )
-        return (solution.intensity, image, contrast), (
+        if camera_only:
+            radiation = None
+            image, contrast = render_mueller_emissivity(
+                alpha + sigma, solution.emissivity, camera_paths,
+                incident_stokes=camera_boundary, return_contrast=True,
+            )
+        else:
+            radiation = solution.intensity
+            image, contrast = render_mueller_cartesian(
+                alpha, sigma, thermal, radiation, fixture.directions, fixture.weights, fixture.camera_direction,
+                camera_paths, fixture.cosine, table, incident_stokes=camera_boundary, direct_flux=direct_flux,
+                direct_directions=star_paths.directions, sky_x=fixture.camera_sky_x, return_contrast=True,
+            )
+        return (radiation, image, contrast), (
             solution.converged, solution.relative_residual, solution.angular_conservation_error,
         )
 
     geometry_bytes = sum(
-        array.nbytes for rays in (paths, camera_paths, star_paths)
+        array.nbytes for rays in (paths, camera_paths, star_paths) if rays is not None
         for array in (rays.length, rays.cell_index)
     )
     return model, geometry_bytes
@@ -262,7 +297,7 @@ def _relative(actual, reference):
     return float(np.max(abs(actual - reference)) / np.max(abs(reference)))
 
 
-def _rayleigh_and_conservative(fixture):
+def _rayleigh_and_conservative(fixture, linear_solver):
     # Include every sampled cosine so interpolation does not approximate
     # the analytic Rayleigh matrix in this matched-ordinate comparison.
     axes = np.concatenate((np.eye(3), -np.eye(3)), axis=0)
@@ -288,9 +323,9 @@ def _rayleigh_and_conservative(fixture):
         alpha, sigma, thermal, axes, weights, paths, incident_intensity=incident, direct_moments=moments,
     )
     tabulated = solve_mueller_cartesian(
-        alpha, sigma, thermal, axes, weights, paths, cosine, table,
+        alpha, sigma, thermal, axes, weights, paths, cosine, table, linear_solver=linear_solver,
         incident_stokes=incident[..., None] * np.array([1., 0., 0., 0.]),
-        direct_flux=direct_flux, direct_directions=star_paths.directions,
+        direct_flux=direct_flux, direct_directions=star_paths.directions, **fixture.solver_options(),
     )
     legacy_image = render_rayleigh_cartesian(
         alpha, sigma, thermal, legacy.moments, fixture.camera_direction, camera_paths,
@@ -305,7 +340,8 @@ def _rayleigh_and_conservative(fixture):
     # transport at this angular rule, even with heterogeneous scattering.
     unit = np.array([1., 0., 0., 0.])
     equilibrium = solve_mueller_cartesian(
-        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, incident_stokes=unit,
+        np.zeros(fixture.shape), sigma, 0., axes, weights, paths, cosine, table, linear_solver=linear_solver,
+        incident_stokes=unit, **fixture.solver_options(),
     )
     return {
         "legacy_and_tabulated_converged": bool(legacy.converged & tabulated.converged),
@@ -319,11 +355,14 @@ def _rayleigh_and_conservative(fixture):
     }
 
 
-def benchmark():
-    fixture = _fixture()
+def benchmark(*, linear_solver="gmres", oblique_sweep=False, restricted=False, angular_rank=None, camera_only=False):
+    if camera_only and (not restricted or linear_solver != "gmres" or angular_rank is not None):
+        raise ValueError("camera-only comparison requires restricted GMRES without angular projection")
+    fixture = _fixture(restricted, angular_rank)
     validate_mueller_table(fixture.cosine, fixture.table)
-    model, geometry_bytes = _model(fixture)
-    parameters = np.zeros(len(_PARAMETER_NAMES))
+    model, geometry_bytes = _model(fixture, linear_solver, oblique_sweep, camera_only=camera_only)
+    names = (*_PARAMETER_NAMES, "additive_scattering_001") if camera_only else _PARAMETER_NAMES
+    parameters = np.zeros(len(names))
     expected = _reference(fixture, parameters)
     start = perf_counter()
     lowered = model.lower(parameters)
@@ -347,13 +386,25 @@ def benchmark():
     direction = np.array([1., -0.8, 0.65, 1.1, -0.7])
     diffuse_derivatives = []
     camera_derivatives = []
-    for control in np.eye(parameters.size):
+    controls = np.eye(parameters.size)
+    for control in controls[:len(_PARAMETER_NAMES)]:
         minus_two, minus_one, plus_one, plus_two = [_reference(fixture, multiple * step * control)
                                                   for multiple in (-2, -1, 1, 2)]
         for output, derivatives in enumerate((diffuse_derivatives, camera_derivatives)):
+            if camera_only and output == 0:
+                continue
             derivative = (minus_two[output] - plus_two[output] + 8 * (plus_one[output] - minus_one[output])) / (12 * step)
             derivatives.append(derivative)
-    diffuse_tangent = np.tensordot(direction, diffuse_derivatives, axes=1)
+    if camera_only:
+        # Fourth-order forward difference at sigma[0,0,1] = 0. The positive
+        # samples activate a fifth scatterer in the unrestricted reference.
+        samples = [_reference(fixture, h * step * controls[-1])[1] for h in range(1, 5)]
+        additive = (-25 * expected[1] + 48 * samples[0] - 36 * samples[1]
+                    + 16 * samples[2] - 3 * samples[3]) / (12 * step)
+        camera_derivatives.append(additive)
+        direction = np.append(direction, 1.)
+    else:
+        diffuse_tangent = np.tensordot(direction, diffuse_derivatives, axes=1)
     camera_tangent = np.tensordot(direction, camera_derivatives, axes=1)
 
     def fields(parameters):
@@ -361,7 +412,7 @@ def benchmark():
 
     tangent = jax.jvp(fields, (parameters,), (direction,))[1]
     camera_cotangent = np.linspace(-0.73, 1.1, image.size).reshape(image.shape)
-    cotangent = (np.zeros_like(radiation), camera_cotangent)
+    cotangent = (None if camera_only else np.zeros_like(radiation), camera_cotangent)
     reverse = np.asarray(jax.vjp(fields, parameters)[1](cotangent)[0])
     reference_reverse = [np.vdot(camera_cotangent, derivative) for derivative in camera_derivatives]
     forward = {
@@ -371,43 +422,61 @@ def benchmark():
         "angular_conservation_error": float(angular_error),
         "angular_conservation_reference_error": float(abs(angular_error - expected[3])),
         "camera_peak_iquv": np.max(abs(image), axis=0).tolist(),
-        "radiation_relative_errors_iquv": [_relative(radiation[..., s], expected[0][..., s]) for s in range(4)],
         "camera_relative_errors_iquv": [_relative(image[:, s], expected[1][:, s]) for s in range(4)],
         "contrast_relative_errors_iquv": [_relative(contrast[:, s], expected[2][:, s]) for s in range(4)],
-        "radiation_jvp_relative_errors_iquv": [_relative(tangent[0][..., s], diffuse_tangent[..., s]) for s in range(4)],
         "camera_jvp_relative_errors_iquv": [_relative(tangent[1][:, s], camera_tangent[:, s]) for s in range(4)],
         "camera_projected_vjp_relative_errors": {
-            name: _relative(a, b) for name, a, b in zip(_PARAMETER_NAMES, reverse, reference_reverse, strict=True)
+            name: _relative(a, b) for name, a, b in zip(names, reverse, reference_reverse, strict=True)
         },
     }
-    rayleigh = _rayleigh_and_conservative(fixture)
+    forward_errors = forward["camera_relative_errors_iquv"] + forward["contrast_relative_errors_iquv"]
+    derivative_errors = forward["camera_jvp_relative_errors_iquv"] + list(
+        forward["camera_projected_vjp_relative_errors"].values()
+    )
+    if camera_only:
+        response = jax.jvp(fields, (parameters,), (controls[-1],))[1][1]
+        forward["additive_scattering_001_forward_difference_step"] = step
+        forward["additive_scattering_001_reference_jvp_iquv"] = additive.tolist()
+        forward["additive_scattering_001_jvp_relative_errors_iquv"] = [
+            _relative(response[:, s], additive[:, s]) for s in range(4)
+        ]
+        # Only the first camera ray intersects (0,0,1). The other rays
+        # test coupling through the volume, away from its direct image.
+        forward["off_ray_jvp_relative_errors_iquv"] = [
+            _relative(response[1:, s], additive[1:, s]) for s in range(4)
+        ]
+        derivative_errors += forward["additive_scattering_001_jvp_relative_errors_iquv"]
+        derivative_errors += forward["off_ray_jvp_relative_errors_iquv"]
+    else:
+        forward["radiation_relative_errors_iquv"] = [
+            _relative(radiation[..., s], expected[0][..., s]) for s in range(4)
+        ]
+        forward["radiation_jvp_relative_errors_iquv"] = [
+            _relative(tangent[0][..., s], diffuse_tangent[..., s]) for s in range(4)
+        ]
+        forward_errors += forward["radiation_relative_errors_iquv"]
+        derivative_errors += forward["radiation_jvp_relative_errors_iquv"]
     checks = {
         "finite_depth_converges_and_generates_circular_polarization": (
             forward["converged"] and forward["relative_residual"] < 1e-10
             and forward["peak_camera_optical_depth"] > 1 and forward["camera_peak_iquv"][3] > 1e-4
         ),
-        "independent_radiation_and_camera_agree": (
-            all(0 <= error < 2e-8 for error in (
-                forward["radiation_relative_errors_iquv"] + forward["camera_relative_errors_iquv"]
-                + forward["contrast_relative_errors_iquv"]
-            ))
+        ("independent_camera_agrees" if camera_only else "independent_radiation_and_camera_agree"): (
+            all(0 <= error < 2e-8 for error in forward_errors)
             and forward["angular_conservation_reference_error"] < 1e-13
         ),
-        "implicit_derivatives_agree": (
-            all(0 <= error < 2e-7 for error in (
-                forward["radiation_jvp_relative_errors_iquv"] + forward["camera_jvp_relative_errors_iquv"]
-                + list(forward["camera_projected_vjp_relative_errors"].values())
-            ))
-        ),
-        "recovers_legacy_rayleigh": (
+        "implicit_derivatives_agree": all(0 <= error < 2e-7 for error in derivative_errors),
+    }
+    if not camera_only:
+        rayleigh = _rayleigh_and_conservative(fixture, linear_solver)
+        checks["recovers_legacy_rayleigh"] = (
             rayleigh["legacy_and_tabulated_converged"] and rayleigh["matched_rayleigh_circular_peak"] < 1e-13
             and all(0 <= error < 2e-9 for error in rayleigh["matched_rayleigh_stokes_relative_errors"])
-        ),
-        "conservative_quadrature_and_equilibrium": (
+        )
+        checks["conservative_quadrature_and_equilibrium"] = (
             rayleigh["conservative_equilibrium_converged"] and rayleigh["conservative_angular_conservation_error"] < 1e-14
             and rayleigh["conservative_equilibrium_absolute_error"] < 2e-10
-        ),
-    }
+        )
     process_peak_bytes = None
     if sys.platform.startswith("linux"):
         import resource
@@ -425,15 +494,36 @@ def benchmark():
     }
     return {"jax_version": jax.__version__, "backend": jax.default_backend(), "dtype": str(image.dtype),
             "grid_shape": list(fixture.shape), "angles": len(fixture.directions),
-            "finite_depth": forward, "rayleigh": rayleigh, "resources": resources, "checks": checks}
+            "linear_solver": linear_solver, "finite_depth_oblique_sweep": oblique_sweep, **fixture.solver_options(),
+            **({"mueller_camera_only": True} if camera_only else {"rayleigh": rayleigh}),
+            "finite_depth": forward, "resources": resources, "checks": checks}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, help="write the numerical report as JSON")
+    parser.add_argument("--linear-solver", choices=("gmres", "bicgstab", "source_iteration"), default="gmres")
+    parser.add_argument(
+        "--oblique-sweep", action="store_true",
+        help="use the oblique volume sweep for the full-Stokes case and retain explicit axis reference checks",
+    )
+    parser.add_argument("--restricted", action="store_true",
+                        help="scatter in four voxels, with restricted GMRES and isotropic preconditioning")
+    parser.add_argument("--angular-rank", type=int, help="Restrict the GMRES basis to this many angular modes per cell")
+    parser.add_argument("--camera-only", action="store_true",
+                        help="compare the sparse camera and its derivatives, including activation of a passive cell")
     args = parser.parse_args()
+    if args.camera_only and (not args.restricted or args.angular_rank is not None):
+        parser.error("--camera-only requires --restricted and does not accept --angular-rank")
+    if (args.restricted or args.angular_rank is not None) and args.linear_solver != "gmres":
+        parser.error("--restricted and --angular-rank require gmres")
+    if args.angular_rank is not None and not 1 <= args.angular_rank <= 24:
+        parser.error("use 1 to 24 modes to cover both the six- and eight-direction fixtures")
     jax.config.update("jax_enable_x64", True)
-    report = benchmark()
+    report = benchmark(
+        linear_solver=args.linear_solver, oblique_sweep=args.oblique_sweep,
+        restricted=args.restricted, angular_rank=args.angular_rank, camera_only=args.camera_only,
+    )
     encoded = json.dumps(report, indent=2, allow_nan=False)
     print(encoded)
     if args.report is not None:

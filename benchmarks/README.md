@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md).
+Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md). [Input data, reference solvers and published test cases](provenance.md)
 
 ## Run from a checkout
 
@@ -19,6 +19,12 @@ python benchmarks/scientific_stress.py --strict \
 
 The slab driver compares against a continuous polarized transfer solution. The stress driver checks forward solutions, tangent derivatives and projected adjoints against independent references. Keep local reruns under the ignored `benchmarks/results/local/` directory or in a temporary directory. Use a fresh working directory for each external run so its inputs and provenance stay together. Select reports and figures for version control after reviewing the comparison. [Stress coverage and retained failures](scientific_review.md#stress-coverage-and-retained-discrepancies)
 
+[Extreme branch benchmarks and reproduction commands](extreme.md) · [Source iteration](extreme.md#source-iteration) · [Explicit path differentiation](extreme_paths.md) · [Oblique and axial scattering sweeps](extreme_sweeps.md) · [Thick and sparse Mueller clouds](extreme_mueller.md)
+
+Recent results cover [scattering workspace](extreme.md#scattering-workspace), [channel batching and multilevel CO excitation](extreme.md#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md). The [OH and CN branch audit](polaris_normalization.md#cn-and-oh-branch-audit) preserves raw same-column POLARIS measurements, with separate checks of component strengths and polarization at finite optical depth.
+
+See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for earlier comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
+
 ## External comparisons
 
 | Reference | What to run | What the comparison tests |
@@ -31,4 +37,4 @@ See the [pinned reference revisions](scientific_review.md#reproducibility-and-re
 
 ## Continuous integration
 
-The numerical regression workflow runs the CPU test suite and selected independent numerical checks on pushes and pull requests. Download the independent-check reports as `cpu-benchmark-reports`. To run the full `--strict` stress job on GitHub, manually dispatch **Numerical regression** with `strict_stress` enabled. Download its separate `scientific-stress-report` from **Artifacts**. [Workflow](../.github/workflows/numerical-regression.yml)
+Pushes to `extreme` run Ruff and FP32 checks with JAX x64 disabled and enabled. Pull requests targeting `main` run CPU regression and the full `--strict` scientific stress suite. Pushes to `main` run CPU regression. Manual runs of **Numerical regression** select CPU regression by default or stress alone with `strict_stress` enabled. Download the respective `cpu-benchmark-reports` and `scientific-stress-report` artifacts. [Workflow](../.github/workflows/numerical-regression.yml)

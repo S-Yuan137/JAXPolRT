@@ -2,7 +2,7 @@
 
 [English](forward.md) · 简体中文
 
-从源码安装 JAXPolRT 需要 Python 3.12 或更新版本。安装后的 `jaxpolrt forward` 命令与 Python API 使用同一套经过验证的 TOML 配置。可以在规则笛卡尔网格上计算有限光深的热尘埃辐射、标量分子谱线、普通 Zeeman 三重线及相互重叠的 Zeeman 分量。
+从源码安装 JAXPolRT 需要 Python 3.12 或更新版本。安装后的 `jaxpolrt forward` 命令与 Python API 使用同一套经过验证的 TOML 配置。可以在规则笛卡尔网格上计算有限光深的热尘埃辐射、标量分子谱线、普通 Zeeman 三重线及相互重叠的 Zeeman 分量。 [科学文献](references/README.zh-CN.md)
 
 原生输出是辐射离开模型边界时的 Stokes 量。理想相机负责选定视线方向和在像平面采样。物理照明和背景辐射进入传输方程。科学验证使用原生 Stokes 和直接求得的背景对比度。可选的波束和接收机产物属于后处理。
 
@@ -28,7 +28,7 @@ jaxpolrt forward --help
 | `[input]` | Python 中选择 `arrays`，文件输入选择 `npz` 或 `corefinder` 并提供路径。数据未包含网格间距或需要覆盖几何时，指定 `cell_size_m`。单位换算系数和掩膜设置适用于 CoreFinder 输入。 |
 | `[dust]` | 设置 `temperature_k`、标量或逐频段的 `kappa_i_m2_kg` 和 `kappa_p_m2_kg`、`alignment`、入射黑体的 `background_temperature_k`。尘埃不透明度采用输入密度对应的单位质量作为基准。 |
 | `[zeeman]` | 设置 `temperature_k`、`rest_frequency_hz`、带符号的 `coefficient_hz_per_t` 和入射黑体温度。可以直接给出高斯总速度宽度 `sigma_velocity_m_s`，也可以用 `micro_sigma_m_s` 与 `molecular_mass_kg` 计算热和微湍流展宽。指定不透明度时使用 `integrated_extinction_hz_m2_kg`。计算 LTE 不透明度时提供 `abundance_per_h2`、`einstein_a_s`、`level_energies_k`、`level_weights`、从零计数的 `upper_level` 和 `lower_level`。丰度换算取每个 H₂ 分子对应 2.8 个氢原子质量的气体。 |
-| `[lines.<name>]` | 选择谱线目录、跃迁 ID 与激发或 Zeeman 模式。各模型可覆盖共用速度网格。 |
+| `[lines.<name>]` | 选择谱线目录、跃迁 ID 与激发或 Zeeman 模式。各模型可覆盖共用速度网格。为避免与共用物理字段重名，禁用谱线组名 `dust`、`gas`、`zeeman` 和 `illumination`。 |
 | `[observation]` | 使用 `los_axis` 选取带符号的世界坐标轴，使用 `los_axes` 选取有序列表，或使用 `[observation.oblique]` 配置正交相机。视线方向从观测者指向云内部。尘埃计算需要 `dust_frequencies_hz`。原生速度网格包含 `line_velocity_min_m_s` 和 `line_velocity_max_m_s` 两端，共有 `line_channels` 个点。可配置波束或接收通道以生成观测产物。 |
 | `[run]` | 设置 `precision`、`channel_batch_size`、CLI 的 NPZ `output` 路径，以及是否用 `overwrite` 覆盖已有产物。默认精度为 `float64`。 |
 
@@ -327,6 +327,24 @@ jaxpolrt forward --config forward.toml \
 重复执行 JAX 计算时，在 JIT 外调用 `prepare_forward_illumination(config, fields, camera=camera)`，再将所得结果用 `illumination=` 传给 `render_forward`。共用的 `run_forward` 会自动准备这些数据。用于覆盖的数组或场景 NPZ 字段为 `illumination_kappa_abs_m2_kg`、`illumination_kappa_sca_m2_kg`、`illumination_temperature_k`、`illumination_source_positions_m`、`illumination_source_luminosity_w_hz` 和 `illumination_boundary_intensity`。不透明度也可在 XYZ 上变化。光度轴为 `(frequency, source)`，遵循配置中的源顺序。微分时保持位置、网格、求积和插值布局固定。在 JIT 下可改变光度、物质场和已准备的边界强度。`forward_parameters` 也包含配置中内联给出的不透明度及温度。
 
 相机输出 `illumination_iquv`，即 `illumination_diffuse_iquv` 与 `illumination_direct_iquv` 之和，另输出未衰减的边界面图像 `illumination_boundary_iquv`。在直达图里，将每颗恒星衰减后的光度除以 $4\pi$ 和物理像素面积，并加到该星所属像素一次。前景消光只计算恒星与观测者之间的物质。弥散图是子像素的平均，包含散射光、热发射及透射的边界光。可以用常规观测设置获取对比度和波束产物。场景数组包含轴为 `(frequency, world_x, world_y, world_z)` 的 `illumination_direct_mean_intensity`、`illumination_frequency_hz`，以及逐频段的散射残差和收敛标志。若局域激发采用照明，则同轴写出包含弥散贡献的 `illumination_mean_intensity`。输出元数据记录文件路径和 SHA-256 指纹。[里程碑](../benchmarks/milestones.zh-CN.md#forward-roadmap)
+
+<a id="illumination-memory-controls"></a>
+
+### 照明求解的内存控制
+
+`illumination.volume_geometry` 为 Rayleigh 与 Mueller 的体积计算选择路径存储。默认 `"auto"` 在 FP64 下对轴向弥散光沿每列扫描一次。对斜向弥散光和点源，若显式路径数组的估算上界各自达到 32 MiB，则改用分块。也可设置 `"explicit"` 以复用完整路径表，或用 FP64 设置 `"streamed"` 强制分块。FP32 工作流沿用主机 FP64 路径后转换精度。取向颗粒模型已有分块路径和轴向列扫掠。
+
+已有 FP64 斜向角度求积时，可试用 `--set 'illumination.volume_geometry="sweep"'`。它会在每个漫射方向一起推进全部体素中心。恒星路径仍使用 `ray_batch_size`。Mueller 扫描可能额外分配一份完整角度源项，内存不足时可改用 `"streamed"` 限制射线批量。[斜向扫描与工作内存](scattering_scalability.zh-CN.md#斜向扫描)
+
+`illumination.ray_batch_size` 控制在用的体积射线块。使用分块几何的 Rayleigh 模式时，每个星源逐一累加到六个辐射矩和平均强度中。体积求解在切换星源时保留这些累加量。
+
+`illumination.linear_solver` 为笛卡尔 Rayleigh、Mueller 和取向偶极散射选择迭代算法。默认 `"gmres"` 每次重启前最多保存 `illumination.krylov_restart` 个基向量，默认 24。减至 8 可以节省工作区，也可能需要更多次重启。在 `[illumination]` 中设定 `linear_solver = "bicgstab"` 可用工作向量数固定的短递推算法。此时 `krylov_restart` 用来设定算子调用预算。设 [`linear_solver = "source_iteration"`](scattering_scalability.zh-CN.md#源迭代) 可以省去 Krylov 基向量，最多扫描 `maxiter * krylov_restart` 次。建议用自己的云体比较各算法的收敛和耗时，尤其是高光深或高反照率情形。三种算法都分别检查原始正向方程、切线方程和伴随方程的残差。 [散射内存分析](scattering_scalability.zh-CN.md)
+
+对稠密网格的表格 Mueller 模型，GMRES 可用 `mueller_angular_rank` 压缩角度基。高光深时可比较 `mueller_preconditioner = "diffusion"`（GMRES 或 BiCGSTAB）和 `mueller_preconditioner = "isotropic"` 的收敛速度。若部分网格的散射系数严格为零，GMRES 还可用 `mueller_active_cells` 限制迭代基的大小。 [Mueller 求解参数](scattering_scalability.zh-CN.md#mueller-求解参数)
+
+若只有一个视角且散射集中在部分体素，设置 `mueller_active_cells` 后可加 `mueller_camera_only = true`。保留配置的相机输出，省去完整方向场的输出。仅支持 GMRES 搭配对角或各向同性预条件，不能同时设置角度秩或以光照驱动谱线激发。[操作示例](tutorials/tabulated-mueller.zh-CN.md#8-为局部散射云体生成单视角图像)
+
+已有配置可直接试用短递推算法，运行 `jaxpolrt forward --config scene.toml --set 'illumination.linear_solver="bicgstab"'`。
 
 <a id="tabulated-polarized-scattering"></a>
 

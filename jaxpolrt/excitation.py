@@ -1,13 +1,17 @@
 """Local multilevel statistical equilibrium with photon trapping."""
 
 from math import prod
+from operator import index
 from typing import NamedTuple
 
 from jax import Array, lax, vmap
+from jax.core import Tracer
 import jax.numpy as jnp
+from jax.scipy.linalg import lu_factor, lu_solve
+from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
 
-from .dust import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from .stokes import _mean_transmission
 
 
@@ -34,6 +38,72 @@ def _checked_linear_solution(matvec, solution, rhs, tolerance):
     return solution * _convergence_multiplier(valid, solution.dtype)
 
 
+def _solve_implicit_linear(linear, rhs, solve_normalized, tolerance, *, transpose_solve=None):
+    """Solve and validate each tangent or adjoint system at unit RHS scale."""
+    def checked_solve(matvec, vector, solver):
+        scale = jnp.max(jnp.abs(vector))
+
+        def nonzero(value):
+            normalized = value / scale
+            solution = solver(matvec, normalized)
+            physical = scale * _checked_linear_solution(matvec, solution, normalized, tolerance)
+            # A finite normalized residual can still give an unrepresentable
+            # physical derivative. Reject the entire vector after rescaling.
+            return jnp.where(jnp.all(jnp.isfinite(physical)), physical, jnp.nan)
+
+        def zero_or_invalid(value):
+            return jnp.where(scale == 0, jnp.zeros_like(value), jnp.nan)
+
+        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
+
+    if transpose_solve is None:
+        transpose_solve = solve_normalized
+    return lax.custom_linear_solve(
+        linear, rhs,
+        solve=lambda matvec, vector: checked_solve(matvec, vector, solve_normalized),
+        transpose_solve=lambda matvec, vector: checked_solve(matvec, vector, transpose_solve),
+    )
+
+
+def _rate_factors(blocks):
+    """Factor one normalized rate matrix per cell for use only in Krylov solves."""
+    lu, pivots = lu_factor(lax.stop_gradient(blocks))
+    # Skip a nonfinite or weak-pivot block instead of amplifying its error.
+    # Each matrix has a normalization row of ones or is the identity.
+    resolved = jnp.all(jnp.isfinite(lu), axis=(-2, -1))
+    diagonal = jnp.abs(jnp.diagonal(lu, axis1=-2, axis2=-1))
+    resolved &= jnp.min(diagonal, axis=-1) > jnp.sqrt(jnp.finfo(lu.dtype).eps)
+    size = blocks.shape[-1]
+    return (
+        jnp.where(resolved[..., None, None], lu, jnp.eye(size, dtype=lu.dtype)),
+        jnp.where(resolved[..., None], pivots, jnp.arange(size, dtype=pivots.dtype)),
+    )
+
+
+def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None, rate_blocks=None):
+    """Use diagonal or local rate-block right preconditioning in both orientations."""
+    if inverse is not None and rate_blocks is not None:
+        raise ValueError("choose one right preconditioner")
+    factors = None if rate_blocks is None else _rate_factors(rate_blocks)
+
+    def solve(matvec, vector, *, transpose=False):
+        def precondition(value):
+            if factors is not None:
+                return lu_solve(factors, value[..., None], trans=int(transpose))[..., 0]
+            return value if inverse is None else inverse * value
+
+        solution, _ = gmres(
+            lambda value: matvec(precondition(value)), vector, tol=tolerance, atol=0, maxiter=max_iterations,
+            restart=restart, solve_method="incremental",
+        )
+        return precondition(solution)
+
+    return _solve_implicit_linear(
+        linear, rhs, solve, tolerance,
+        transpose_solve=lambda matvec, vector: solve(matvec, vector, transpose=True),
+    )
+
+
 def _blackbody_occupation(line_temperature, bath):
     """Photon occupation from broadcast-compatible hν/k and bath temperatures."""
     # At hν/kT > 1000 the occupation is below the FP64 range. Mask those
@@ -43,6 +113,59 @@ def _blackbody_occupation(line_temperature, bath):
     x = jnp.where(populated, line_temperature / safe_bath, 1)
     # Negative exponents preserve the occupation derivative in the Wien tail.
     return jnp.where(populated, jnp.exp(-x) / -jnp.expm1(-x), 0)
+
+
+def _collision_rates(downward, energies, weights, temperature):
+    """Complete the rate matrix using detailed balance on its last two axes."""
+    energy_gap = jnp.maximum(energies[None, :] - energies[:, None], 0)
+    return downward + downward.swapaxes(-2, -1) * (weights[None, :] / weights[:, None]) * jnp.exp(
+        -energy_gap / temperature[..., None, None],
+    )
+
+
+def _level_indices(upper, lower, n_levels):
+    """Keep all gather/scatter indices in bounds even for invalid traced tables."""
+    if any(not jnp.issubdtype(x.dtype, jnp.integer) for x in (upper, lower)):
+        raise ValueError("level indices must be integers")
+    valid = jnp.all((upper >= 0) & (upper < n_levels) & (lower >= 0) & (lower < n_levels))
+    return jnp.where(valid, upper, 0), jnp.where(valid, lower, 0), valid
+
+
+def _valid_material(energies, weights, upper, lower, frequency, einstein_a, down, density, width, kinetic, bath):
+    """Validate one independent cell or the entire non-local domain."""
+    def nonnegative(x):
+        return jnp.all(jnp.isfinite(x) & (x >= 0))
+
+    valid = nonnegative(density) & nonnegative(down) & nonnegative(bath) & nonnegative(einstein_a)
+    for x in (width, kinetic, weights, frequency):
+        valid &= jnp.all(jnp.isfinite(x) & (x > 0))
+    valid &= jnp.all(jnp.isfinite(energies)) & jnp.all((upper != lower) & (energies[upper] >= energies[lower]))
+    valid &= jnp.all((down == 0) | (energies[:, None] >= energies[None, :]))
+    return valid & jnp.all(jnp.diagonal(down, axis1=-2, axis2=-1) == 0)
+
+
+def _rate_scale(collision, spontaneous):
+    # Common rate units cancel from statistical equilibrium. Their derivative
+    # must not multiply a finite residual, even at a tie between rate maxima.
+    scale = collision.max(axis=(-2, -1)) + spontaneous.max(axis=-1)
+    return lax.stop_gradient(jnp.where(scale > 0, scale, 1))
+
+
+def _normalized_generator(rates, empty):
+    """Steady rate equations with a normalization row and identity in vacuum."""
+    identity = jnp.eye(rates.shape[-1], dtype=rates.dtype)
+    generator = rates.swapaxes(-2, -1) - rates.sum(axis=-1)[..., None, :] * identity
+    return jnp.where(empty[..., None, None], identity, generator.at[..., 0, :].set(1))
+
+
+def _population_balance_error(rates, fractions):
+    """Largest level imbalance relative to inflow plus outflow in each cell."""
+    inflow = jnp.einsum("...ij,...i->...j", rates, fractions)
+    outflow = fractions * rates.sum(axis=-1)
+    turnover = inflow + outflow
+    precision = jnp.finfo(fractions.dtype)
+    floor = precision.eps * turnover.max(axis=-1, keepdims=True) + precision.tiny
+    return (jnp.abs(inflow - outflow) / jnp.maximum(turnover, floor)).max(axis=-1)
 
 
 def downward_collision_rates(
@@ -63,8 +186,15 @@ def downward_collision_rates(
     grid. For applications, check that the model temperatures are within the
     catalog range. The matrix ends in (from_level, to_level) and is in s^-1.
     Add matrices for different partners before solving statistical equilibrium.
-    Keep n_levels static under JIT.
+    Keep n_levels static under JIT. An out-of-range level raises ValueError
+    for concrete indices and invalidates the matrix with NaNs under tracing.
     """
+    try:
+        n_levels = index(n_levels)
+    except TypeError as error:
+        raise ValueError("n_levels must be a positive integer") from error
+    if n_levels < 1:
+        raise ValueError("n_levels must be a positive integer")
     temperature, density, grid, upper, lower, table = (
         jnp.asarray(value)
         for value in (
@@ -76,10 +206,14 @@ def downward_collision_rates(
         raise ValueError("expected a temperature grid and matching transition index vectors")
     if table.shape != (upper.size, grid.size):
         raise ValueError("downward_m3_s must be (n_transitions, n_temperatures)")
+    upper, lower, valid = _level_indices(upper, lower, n_levels)
+    if not isinstance(valid, Tracer) and not valid:
+        raise ValueError("collision level indices must be in [0, n_levels)")
     temperature, density = jnp.broadcast_arrays(temperature, density)
     interpolated = vmap(lambda row: jnp.interp(temperature, grid, row))(table)
     rates = density[..., None] * jnp.moveaxis(interpolated, 0, -1)
-    return jnp.zeros((*temperature.shape, n_levels, n_levels), rates.dtype).at[..., upper, lower].add(rates)
+    matrix = jnp.zeros((*temperature.shape, n_levels, n_levels), rates.dtype).at[..., upper, lower].add(rates)
+    return matrix * _convergence_multiplier(valid, matrix.dtype)
 
 
 def solve_escape_probability(
@@ -102,6 +236,10 @@ def solve_escape_probability(
     linear_tolerance: float | None = None,
 ) -> EscapeProbabilitySolution:
     """Solve multilevel statistical equilibrium for a finite local column.
+
+    See van der Tak et al. (2007), Eqs. 12–15, 18 and 21,
+    doi:10.1051/0004-6361:20066820. The finite-column prescription and
+    collision data sources are described in docs/references/excitation.md.
 
     Energies are divided by Boltzmann's constant. Radiative data are matching
     vectors over transitions with zero-based level indices. The input
@@ -141,6 +279,7 @@ def solve_escape_probability(
     if upper.ndim != 1 or not upper.size or any(value.shape != upper.shape for value in (lower, frequency, einstein_a)):
         raise ValueError("the radiative transition tables must be matching nonempty vectors")
     n_levels = energies.size
+    upper, lower, valid_indices = _level_indices(upper, lower, n_levels)
     if down.shape[-2:] != (n_levels, n_levels):
         raise ValueError("collision_down_s must end in (n_levels, n_levels)")
     cells = tuple(jnp.asarray(value) for value in (
@@ -156,9 +295,10 @@ def solve_escape_probability(
         if radiation.shape[-1] not in (1, upper.size):
             raise ValueError("background_occupation must be scalar or end in the radiative-transition axis")
         radiation_shape, transition_shape = radiation.shape[:-1], (upper.size,)
-    dtype = jnp.promote_types(
-        jnp.result_type(energies, weights, frequency, einstein_a, down, *cells, radiation, 0.0), jnp.float32,
-    )
+    inputs = (energies, weights, frequency, einstein_a, down, *cells, radiation)
+    if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer)) for x in inputs):
+        raise ValueError("physical inputs must be real-valued")
+    dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
     if linear_tolerance is None:
         linear_tolerance = max(tolerance, 50 * jnp.finfo(dtype).eps)
     shape = jnp.broadcast_shapes(down.shape[:-2], radiation_shape, *(value.shape for value in cells))
@@ -172,24 +312,24 @@ def solve_escape_probability(
         value.astype(dtype) for value in (energies, weights, frequency, einstein_a)
     )
     energies = energies - jnp.min(energies)
-    energy_step = jnp.maximum(energies[None, :] - energies[:, None], 0)
-    ratio_matrix = weights[None, :] / weights[:, None]
     ratio = weights[upper] / weights[lower]
     line_temperature = (_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * frequency
     opacity_per_column = einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi * jnp.sqrt(2 * jnp.pi))
 
     def solve_cell(collision, n_molecule, escape_length, width, kinetic, local_background):
-        collision = collision + collision.T * ratio_matrix * jnp.exp(-energy_step / kinetic)
+        valid_inputs = valid_indices & _valid_material(
+            energies, weights, upper, lower, frequency, einstein_a, collision, n_molecule, width, kinetic, local_background,
+        )
+        valid_inputs &= jnp.isfinite(escape_length) & (escape_length >= 0)
+        collision = _collision_rates(collision, energies, weights, kinetic)
         if background_occupation is None:
             photon = _blackbody_occupation(line_temperature, local_background)
-            valid_occupation = True
         else:
             photon = local_background
-            valid_occupation = jnp.all(jnp.isfinite(photon) & (photon >= 0))
         spontaneous = einstein_a * (1 + photon)
         stimulated = einstein_a * ratio * photon
         depth_factor = opacity_per_column * (n_molecule * escape_length / width)
-        scale = jnp.max(collision) + jnp.max(spontaneous)
+        scale = _rate_scale(collision, spontaneous)
         collision, spontaneous, stimulated = collision / scale, spontaneous / scale, stimulated / scale
 
         def optical_depth(fractions):
@@ -213,7 +353,7 @@ def solve_escape_probability(
         def solve(_residual, initial):
             def continue_loop(state):
                 iteration, _, error = state
-                return (iteration < max_iterations) & (error > tolerance)
+                return valid_inputs & (iteration < max_iterations) & (error > tolerance)
 
             def update(state):
                 iteration, fractions, _ = state
@@ -221,7 +361,11 @@ def solve_escape_probability(
                 change = updated - fractions
                 floor = jnp.finfo(dtype).eps * jnp.max(jnp.abs(updated))
                 relative_change = jnp.abs(change) / jnp.maximum(jnp.abs(updated), floor)
-                return iteration + 1, fractions + 0.7 * change, jnp.max(relative_change)
+                error = jnp.max(relative_change)
+                # Damping a converged update can leave spurious populations in
+                # exactly dark levels. Accept the full step, then check balance.
+                next_fractions = jnp.where(error <= tolerance, updated, fractions + 0.7 * change)
+                return iteration + 1, next_fractions, error
 
             iteration, fractions, error = lax.while_loop(
                 continue_loop, update, (0, initial, jnp.asarray(jnp.inf, dtype)),
@@ -230,17 +374,10 @@ def solve_escape_probability(
 
         def tangent_solve(linear, rhs):
             def direct(matvec, vector):
-                magnitude = jnp.max(jnp.abs(vector))
+                jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
+                return jnp.linalg.solve(jacobian, vector)
 
-                def nonzero(value):
-                    normalized = value / magnitude
-                    jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
-                    candidate = jnp.linalg.solve(jacobian, normalized)
-                    return magnitude * _checked_linear_solution(matvec, candidate, normalized, linear_tolerance)
-
-                return lax.cond(magnitude == 0, jnp.zeros_like, nonzero, vector)
-
-            return lax.custom_linear_solve(linear, rhs, solve=direct, transpose_solve=direct)
+            return _solve_implicit_linear(linear, rhs, direct, linear_tolerance)
 
         initial = weights * jnp.exp(-energies / kinetic)
         fractions, (iterations, update_error) = lax.custom_root(
@@ -248,15 +385,13 @@ def solve_escape_probability(
         )
         depth = optical_depth(fractions)
         transitions = rates(fractions)
-        incoming = transitions.T @ fractions
-        outgoing = fractions * transitions.sum(axis=-1)
-        turnover = incoming + outgoing
-        floor = jnp.finfo(dtype).eps * jnp.max(turnover) + jnp.finfo(dtype).tiny
-        balance = jnp.max(jnp.abs(incoming - outgoing) / jnp.maximum(turnover, floor))
-        balance = jnp.where(valid_occupation, balance, jnp.inf)
+        balance = _population_balance_error(transitions, fractions)
+        balance = jnp.where(valid_inputs & jnp.isfinite(balance), balance, jnp.inf)
         balance_tolerance = jnp.maximum(5 * tolerance, 50 * jnp.finfo(dtype).eps)
         converged = (
-            (update_error <= tolerance) & (balance <= balance_tolerance)
+            valid_inputs & jnp.isfinite(tolerance) & (tolerance > 0)
+            & (update_error <= tolerance) & (balance <= balance_tolerance)
+            & (jnp.abs(fractions.sum() - 1) <= balance_tolerance)
             & jnp.all(jnp.isfinite(depth) & (depth >= 0)) & jnp.all(jnp.isfinite(fractions) & (fractions >= 0))
         )
         valid = _convergence_multiplier(converged, dtype)

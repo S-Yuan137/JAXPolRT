@@ -4,7 +4,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jaxpolrt import render_gaussian_spectrum, solve_escape_probability
+from jaxpolrt import (
+    config_from_mapping, prepare_line_catalogs, render_forward, render_gaussian_spectrum, solve_escape_probability,
+)
 
 
 def test_two_level_excitation_background_derivative_in_wien_limit():
@@ -46,3 +48,54 @@ def test_blocked_gaussian_transfer_keeps_wings_in_working_precision():
     profile = np.exp(-0.5 * offsets.astype(np.float64)**2) / np.sqrt(2 * np.pi)
     expected = -0.5 * np.expm1(-2e3 * profile)
     np.testing.assert_allclose(actual, expected, rtol=5e-14, atol=0)
+
+
+def test_two_windows_padded_channels_preserve_polarized_incidence_and_adjoint(tmp_path):
+    """Compare every physical channel against independent constant-cell transfer."""
+    catalog = tmp_path / "two_lines.dat"
+    catalog.write_text(
+        "Demo\n28\n3\n1 0 1\n2 4 3\n3 12 5\n2\n1 2 1 7e-8 119.9169832\n2 3 2 7e-7 239.8339664\n0\n",
+        encoding="utf-8",
+    )
+    populations = np.array([3e4, 1e4, 2e3])
+    length, scale = 2e14, 1e-18
+    incident = np.linspace(0.1, 0.4, 2 * 13 * 4).reshape(2, 13, 4) * np.array([10, -1, 1, -0.5])
+    weights = np.linspace(-1, 1, incident.size).reshape(incident.shape)
+    fields = {
+        "density": np.full((1, 1, 1), 1e-17), "gas_temperature_k": 10.0, "velocity": np.zeros(3),
+        "demo_populations_m3": populations,
+    }
+
+    h, k, c = 6.62607015e-34, 1.380649e-23, 299792458.0
+    nu, a = np.array([119.9169832e9, 239.8339664e9]), np.array([7e-8, 7e-7])
+    extinction = a * (c / nu)**2 / (8 * np.pi) * (populations[:2] * [3, 5 / 3] - populations[1:])
+    source = h * nu * a * populations[1:] / (4 * np.pi * extinction * scale)
+    sigma = np.sqrt(k * 10 / (28 * 1.66053906892e-27) + 32**2)
+    profile = np.exp(-0.5 * (np.linspace(-180, 180, 13) / sigma)**2) / (np.sqrt(2 * np.pi) * sigma)
+    tau = (length * extinction * c / nu)[:, None, None] * profile[:, None]
+    emitted = -source[:, None, None] * [1, 0, 0, 0] * np.expm1(-tau)
+
+    for direct in (False, True):
+        config = config_from_mapping({
+            "input": {"cell_size_m": length},
+            "lines": {"demo": {
+                "mode": "populations", "catalog": str(catalog), "transitions": [1, 2],
+                "line_channels": 13, "line_velocity_min_m_s": -180.0, "line_velocity_max_m_s": 180.0,
+                "micro_sigma_m_s": 32.0,
+            }},
+            "observation": {"los_axis": "+z", "output_contrast": direct},
+            "run": {"channel_batch_size": 5},  # Three blocks with two padded channels per window.
+        })
+        lines = prepare_line_catalogs(config)
+
+        def loss(boundary):
+            inputs = {**fields, "demo_boundary_iquv": scale * boundary}
+            result = render_forward(config, inputs, line_catalogs=lines)
+            key = "line_demo_contrast_iquv" if direct else "line_demo_iquv"
+            image = result[key][:, :, 0, 0, :] / scale
+            return (weights * image).sum(), image
+
+        (_, image), gradient = jax.jit(jax.value_and_grad(loss, has_aux=True))(incident)
+        response = np.expm1(-tau) if direct else np.exp(-tau)
+        np.testing.assert_allclose(image, incident * response + emitted, atol=2e-15, rtol=2e-14)
+        np.testing.assert_allclose(gradient, weights * response, atol=2e-15, rtol=2e-14)

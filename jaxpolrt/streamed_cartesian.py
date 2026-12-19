@@ -1,13 +1,147 @@
 """Bounded-storage JAX ray geometry for Cartesian volume sweeps."""
 
-from math import prod
+from math import isqrt, prod
 from operator import index
+from typing import NamedTuple
 
 import jax
 from jax import lax
 import jax.numpy as jnp
+import numpy as np
 
 from .cartesian_rays import RayPaths
+from .rayleigh_slab import _exponential_integrals
+
+
+class _VolumeRayTemplate(NamedTuple):
+    offsets: jax.Array
+    near: jax.Array
+    length: jax.Array
+    spacing: jax.Array
+    direction: jax.Array
+
+
+def is_cartesian_axis_rule(directions):
+    """Specialize only for a fixed host quadrature of signed unit axes."""
+    if not isinstance(directions, np.ndarray):
+        return False
+    if directions.ndim != 2 or directions.shape[1] != 3:
+        return False
+    return bool(np.all(np.isin(directions, (-1, 0, 1))) and np.all(np.count_nonzero(directions, axis=1) == 1))
+
+
+def scalar_sweep_axis(shape, template, extinction, source, incident=None):
+    """Integrate a scalar-extinction source along each axial column once."""
+    half_length = template.length[0].astype(extinction.dtype)
+    boundary = None if incident is None else jnp.broadcast_to(incident, source.shape)
+
+    def along(axis):
+        reverse = template.direction[axis] < 0
+
+        def orient(values):
+            return jnp.where(reverse, values[::-1], values)
+
+        def columns(values):
+            grid = values.reshape(*shape, *values.shape[1:])
+            return orient(jnp.moveaxis(grid, axis, 0))
+
+        alpha, emission = columns(extinction), columns(source)
+        incoming = None if boundary is None else columns(boundary)
+        zero_depth = None if incoming is None else jnp.zeros_like(alpha[0])
+
+        def propagate(carry, data):
+            entry, depth = carry
+            opacity, emissivity, incident_at_target, last = data
+            half_tau = opacity * half_length
+            # The same affine half-cell map takes incoming radiation to
+            # the centre and then to the exit. Avoid forming a full chord
+            # for the terminal cell when it is larger than the dtype range.
+            mean, _ = _exponential_integrals(half_tau)
+            transmission = jnp.exp(-half_tau)[..., None]
+            local = (half_length * mean)[..., None] * emissivity
+            centre = transmission * entry + local
+            exit_value = transmission * jnp.where(last, 0, centre) + local
+            if incident_at_target is not None:
+                centre += jnp.exp(-(depth + half_tau))[..., None] * incident_at_target
+                depth = depth + 2 * jnp.where(last, 0, half_tau)
+            return (exit_value, depth), centre
+
+        initial = jnp.zeros_like(emission[0]), zero_depth
+        last = jnp.arange(shape[axis]) == shape[axis] - 1
+        _, centres = lax.scan(jax.checkpoint(propagate), initial, (alpha, emission, incoming, last))
+        return jnp.moveaxis(orient(centres), 0, axis).reshape(source.shape)
+
+    axis = jnp.argmax(jnp.abs(template.direction))
+    return lax.switch(axis, tuple(lambda dim=dim: along(dim) for dim in range(3)))
+
+
+def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
+    """Apply a translated long characteristic to all cell centres at once.
+
+    A common direction and uniform spacing give every centre the same
+    sequence of offsets, truncated at its box exit. Traverse the sequence
+    backwards, indexing the carry by the *current segment's cell*. Moving
+    one offset towards the target then needs just a shift by the difference
+    between consecutive offsets. No interpolation between rays is involved.
+    """
+    offsets, near, lengths, spacing, direction = template
+    speed = jnp.abs(direction)
+    distances = (jnp.abs(offsets).astype(lengths.dtype) + 0.5) * spacing / jnp.where(speed > 0, speed, 1)
+    faces = jnp.where(speed > 0, distances, jnp.inf)
+    # Include the last crossing too. The longest ray may leave through
+    # a different face of a nearly tied corner than a shorter translation.
+    hit = faces <= _crossing_upper(faces.min(axis=1, keepdims=True))
+    steps = jnp.where(hit, -jnp.sign(direction), 0).astype(offsets.dtype)
+    grid = jnp.arange(extinction.size, dtype=offsets.dtype)
+    coordinates = (grid // (shape[1] * shape[2]), grid // shape[2] % shape[1], grid % shape[2])
+
+    def propagate(carry, segment):
+        step, start, width, face = segment
+
+        def active(state):
+            emission, depth = state
+            # A coalesced edge/corner crossing can reach a box face a few
+            # ulps later than the first interior crossing. Close each ray at
+            # its own first exterior face, as in volume_ray_block_from_template.
+            end = jnp.full(extinction.shape, jnp.inf, dtype=lengths.dtype)
+            for axis in range(3):
+                neighbour = coordinates[axis] + step[axis]
+                outside = (neighbour < 0) | (neighbour >= shape[axis])
+                end = jnp.where(outside, jnp.minimum(end, face[axis]), end)
+            distance = jnp.where(jnp.isinf(end), width, jnp.maximum(end - start, 0)).astype(extinction.dtype)
+            tau = extinction * distance
+            mean, _ = _exponential_integrals(tau)
+            delta = (step[0] * shape[1] + step[1]) * shape[2] + step[2]
+            interior = jnp.isinf(end)
+            # Mask all wraparound, including crossings inside the flattened
+            # array. Each target keeps its own incoming boundary value.
+            upstream = jnp.roll(emission, -delta, axis=0)
+            local = (mean * distance)[:, None] * source
+            emission = local + jnp.exp(-tau)[:, None] * jnp.where(interior[:, None], upstream, 0)
+            if incident is not None:
+                depth = tau + jnp.where(interior, jnp.roll(depth, -delta, axis=0), 0)
+            return emission, depth
+
+        return lax.cond(width > 0, active, lambda state: state, carry), None
+
+    # Two levels of checkpointing save the entrance to each block and
+    # rematerialize its interior for the material VJP. Balance block length
+    # and count so only O(sqrt(L)) grid states are needed per direction.
+    block = isqrt(lengths.size - 1) + 1
+
+    def blocks(values):
+        padding = ((0, -lengths.size % block),) + ((0, 0),) * (values.ndim - 1)
+        return jnp.pad(values, padding).reshape(-1, block, *values.shape[1:])
+
+    def sweep_block(state, data):
+        return lax.scan(jax.checkpoint(propagate), state, data, reverse=True)
+
+    initial = jnp.zeros_like(source), None if incident is None else jnp.zeros_like(extinction)
+    segments = tuple(map(blocks, (steps, near, lengths, faces)))
+    (result, depth), _ = lax.scan(jax.checkpoint(sweep_block), initial, segments, reverse=True)
+    if incident is not None:
+        result += jnp.exp(-depth)[:, None] * incident
+    return result
 
 
 def _block_cells(shape, cell_size, start, batch_size, dtype):
@@ -29,7 +163,11 @@ def _block_cells(shape, cell_size, start, batch_size, dtype):
         raise ValueError("cell_size must be a scalar or XYZ vector")
     spacing = jnp.broadcast_to(spacing, (3,))
 
-    rows = jnp.asarray(start, dtype=index_dtype) + jnp.arange(batch_size, dtype=index_dtype)
+    rows = jnp.asarray(start, dtype=index_dtype)
+    if rows.ndim == 0:
+        rows = rows + jnp.arange(batch_size, dtype=index_dtype)
+    elif rows.shape != (batch_size,):
+        raise ValueError("expected a scalar start or one target index per ray")
     active = (rows >= 0) & (rows < n_cells)
     padded_rows = jnp.where(active, rows, 0)
     origins = jnp.stack(jnp.unravel_index(padded_rows, shape), axis=-1)
@@ -44,7 +182,12 @@ def _normalize(photon):
     return unit, (scale * norm)[..., 0]
 
 
-def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None):
+def _crossing_upper(distance):
+    """Coalesce simultaneous edge and corner crossings within roundoff."""
+    return distance * (1 + 8 * jnp.finfo(distance.dtype).eps)
+
+
+def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None, *, return_near=False):
     geometry_dtype = spacing.dtype
     dims = jnp.asarray(shape, dtype=origins.dtype)
     speed = jnp.abs(unit)
@@ -61,14 +204,13 @@ def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None
     ray_end = distance_along_ray(to_edge).min(axis=-1)
     if max_distance is not None:
         ray_end = jnp.minimum(ray_end, max_distance)
-    tie_tolerance = 8 * jnp.finfo(geometry_dtype).eps
 
     def traverse(carry, _):
         cells, previous, running = carry
         crossed = jnp.abs(cells - origins).astype(geometry_dtype)
         next_faces = distance_along_ray(crossed + 0.5)
         crossing = next_faces.min(axis=-1)
-        crossing_upper = crossing * (1 + tie_tolerance)
+        crossing_upper = _crossing_upper(crossing)
         hit = moving & (next_faces <= crossing_upper[:, None])
         steps_outside = jnp.any(hit & (cells == outward_face), axis=-1)
         exiting = (ray_end <= crossing_upper) | steps_outside
@@ -76,20 +218,24 @@ def _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=None
         delta = jnp.where(running, jnp.maximum(end - previous, 0), 0)
         flat = (cells[:, 0] * shape[1] + cells[:, 1]) * shape[2] + cells[:, 2]
         segment = (jnp.where(delta > 0, flat, 0), delta)
+        if return_near:
+            segment += (previous,)
         running &= ~exiting
         cells += jnp.where(running[:, None] & hit, step, 0)
         previous = jnp.where(running, end, previous)
         return (cells, previous, running), segment
 
     zero = jnp.zeros_like(ray_end)
-    _, (indices, lengths) = lax.scan(traverse, (origins, zero, active), None, length=sum(shape) - 2)
+    _, segments = lax.scan(traverse, (origins, zero, active), None, length=sum(shape) - 2)
+    indices, lengths = segments[:2]
     valid_direction = jnp.all(jnp.isfinite(unit), axis=-1) & jnp.any(moving, axis=-1)
     valid_spacing = jnp.all(jnp.isfinite(spacing) & (spacing > 0))
     valid = valid_direction & valid_spacing
     if max_distance is not None:
         valid &= jnp.isfinite(max_distance)
     lengths = jnp.where(~active | valid, lengths, jnp.nan)
-    return RayPaths(indices.T, lengths.T.astype(dtype))
+    paths = RayPaths(indices.T, lengths.T.astype(dtype))
+    return (paths, segments[2].T) if return_near else paths
 
 
 def volume_ray_block(shape, cell_size, direction, start, batch_size, dtype):
@@ -113,6 +259,43 @@ def volume_ray_block(shape, cell_size, direction, start, batch_size, dtype):
         raise ValueError("direction must be an XYZ vector")
     unit, _ = _normalize(photon)
     return _trace_cells(shape, spacing, origins, active, unit, dtype)
+
+
+def volume_ray_template(shape, cell_size, direction):
+    """Trace the longest translating cell-centre ray for one photon direction."""
+    geometry_dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
+    shape, spacing, indices, active, dtype = _block_cells(shape, cell_size, 0, 1, geometry_dtype)
+    photon = lax.stop_gradient(jnp.asarray(direction, dtype=dtype))
+    if photon.shape != (3,):
+        raise ValueError("direction must be an XYZ vector")
+    unit, _ = _normalize(photon)
+    corner = jnp.where(unit > 0, jnp.asarray(shape, dtype=indices.dtype) - 1, 0)
+    paths, near = _trace_cells(shape, spacing, corner[None], active, unit, dtype, return_near=True)
+    offsets = jnp.stack(jnp.unravel_index(paths.cell_index[0], shape), axis=-1) - corner
+    return _VolumeRayTemplate(offsets, near[0], paths.length[0], spacing, unit)
+
+
+def volume_ray_block_from_template(shape, template, start, batch_size, dtype):
+    """Translate a template to cells specified by a scalar start or a vector of target indices."""
+    shape, spacing, origins, active, dtype = _block_cells(shape, template.spacing, start, batch_size, dtype)
+    cells = origins[:, None] + template.offsets[None]
+    dims = jnp.asarray(shape, dtype=origins.dtype)
+    inside = jnp.all((cells >= 0) & (cells < dims), axis=-1)
+    live = active[:, None] & inside & (template.length > 0)
+
+    speed = jnp.abs(template.direction)
+    moving = speed > 0
+    to_face = jnp.where(template.direction > 0, origins, dims - 1 - origins).astype(spacing.dtype) + 0.5
+    ray_end = jnp.min(jnp.where(moving, (to_face * spacing) / jnp.where(moving, speed, 1), jnp.inf), axis=-1)
+    # A coalesced tie can cross the outer face slightly later than the
+    # template's interior crossing. Close each terminal segment at its own face.
+    last = live & ~jnp.pad(live[:, 1:], ((0, 0), (0, 1)))
+    lengths = jnp.where(last, ray_end[:, None] - template.near, template.length)
+    lengths = jnp.where(live, jnp.maximum(lengths, 0), 0)
+    geometry_valid = jnp.all(jnp.isfinite(template.length))
+    lengths = jnp.where(active[:, None] & ~geometry_valid, jnp.nan, lengths)
+    flat = (cells[..., 0] * shape[1] + cells[..., 1]) * shape[2] + cells[..., 2]
+    return RayPaths(jnp.where(live & (lengths > 0), flat, 0), lengths.astype(dtype))
 
 
 def volume_point_source_block(shape, cell_size, source_grid_position, start, batch_size, dtype):

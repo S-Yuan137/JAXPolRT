@@ -1,0 +1,556 @@
+{
+  "baseline_revision": "ba79138279192f2c296018ec3a96a0cb88be5d49",
+  "change": "Four interleaved Horner polynomials in the fourth power of the polynomial argument, with the same 40 core and 24 wing coefficients",
+  "source_file": "jaxpolrt/voigt.py",
+  "environment": {
+    "cpu": "AMD EPYC 9V74",
+    "cpu_affinity": [
+      0
+    ],
+    "jax": "0.12.1",
+    "jaxlib": "0.12.1",
+    "numpy": "2.5.5",
+    "scipy": "1.18.1",
+    "python": "3.12.14",
+    "dtype": "float64",
+    "timing": "benchmarks/solver_resources.py --fixture cn-cats --operation both --repeats 7. Each pass used a fresh Linux process per revision and operation. The second pass reversed revision order. Every call returned full Stokes and synchronized.",
+    "peak_rss_bytes": "Linux ru_maxrss after result transfer, including interpreter, inputs, compilation and execution.",
+    "compiler_temporary_bytes": "Compiled.memory_analysis().temp_size_in_bytes, an executable estimate.",
+    "timed_objective": "1e16 * mean(I - 0.8 Q + 0.6 U - 0.4 V). Independent validation uses the frequency-windowed quadratic in benchmarks/anomalous_cn.py."
+  },
+  "reference": {
+    "polaris_catalog_revision": "03280f5a555952bd5c6c3dcd7c881454ed637c24",
+    "gas_catalog_sha256": "8c12dede498e00619074a30b38b2e945ee8dcae2e071fc60760e856cb0544179",
+    "zeeman_catalog_sha256": "69a2c6a054f7243cd1ca4eb9b9d302e6093e4e96e07933956f59554e3c1cd818",
+    "rest_frequencies_hz": [
+      113488142000.0,
+      113490985000.0
+    ],
+    "reference_method": "SciPy wofz, projected dipole coherencies and layer-by-layer DOP853 integration",
+    "references": {
+      "cn_centroid_separations": "https://doi.org/10.1051/0004-6361/201935459",
+      "cn_anomalous_moments": "https://doi.org/10.1051/0004-6361/202345840",
+      "voigt_rational_approximation": "https://doi.org/10.1137/0731077"
+    },
+    "transition_ids": [
+      14,
+      15
+    ],
+    "cats_file": "examples/data/cats_cho_b1p.1_t900_16.npz",
+    "directional_check": {
+      "parameters": [
+        "log_cn_abundance",
+        "log_temperature",
+        "log_field_strength",
+        "field_azimuth_rad",
+        "log_micro_sigma",
+        "bulk_velocity_in_100_m_s",
+        "continuum_angle_rad",
+        "field_offset_scale"
+      ],
+      "direction": [
+        0.14,
+        -0.11,
+        0.23,
+        0.19,
+        -0.17,
+        0.08,
+        0.21,
+        -0.16
+      ],
+      "step": 0.0002
+    },
+    "relative_directional_tolerance": 3e-06,
+    "stokes_tolerance_over_each_reference_contrast_peak": 2e-07,
+    "zero_field_overlap_quv_derivative_peak_normalized_error": [
+      7.333876398635729e-10,
+      8.291872686367514e-10,
+      2.504668421676888e-11
+    ],
+    "stokes_metric": "Each maximum absolute difference is divided by that component’s peak contrast in the independent spectrum. At B=0 both CATS V spectra are identically zero, so the absolute error is zero."
+  },
+  "cases": {
+    "all_weak": {
+      "independent_validation": {
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "ray_grid_shape": [
+          4,
+          4,
+          16
+        ],
+        "channel_count": 258,
+        "ray_stride": 4,
+        "density_scale_relative_to_original_fixture": 100.0,
+        "magnetic_field_scale_relative_to_dense_scene": 0.1,
+        "magnetic_field_scale_relative_to_original_fixture": 1.0,
+        "peak_scalar_tau": 6.341837970926631,
+        "full_iquv_peak_normalized_error": [
+          7.287590344178777e-11,
+          1.586385775862482e-10,
+          1.5861921714170255e-10,
+          1.5993380102340782e-10
+        ],
+        "structured_vs_augmented_iquv_peak_normalized_error": [
+          4.108446811653853e-15,
+          2.2358994371536325e-15,
+          2.849205016175773e-15,
+          2.5890627116622733e-15
+        ],
+        "structured_vs_augmented_gradient_relative_l2_error": 1.0660312535320482e-16,
+        "directional_ad": -0.013320961489739476,
+        "directional_independent_fd": -0.013320961490398409,
+        "directional_relative_error": 4.946587212201351e-11
+      },
+      "checks": {
+        "catalog_splittings_match_published_cn_centroids_and_moments": true,
+        "real_blend_is_opaque_and_nonlinear": true,
+        "signed_dispersion_effect_matches_independently_resolved_quv": true,
+        "both_overlap_variants_match_independent_iquv": true,
+        "cats_ray_grid_matches_independent_iquv": true,
+        "full_directional_ad_matches_independent_reference": true,
+        "cats_directional_ad_matches_independent_reference": true,
+        "weak_field_derivative_is_finite_and_correct_at_zero": true,
+        "structured_transfer_preserves_spectra_and_gradient": true
+      },
+      "forward": {
+        "original": [
+          {
+            "tracing_and_lowering_seconds": 0.30394692300001225,
+            "compilation_seconds": 2.778677929999958,
+            "first_execution_seconds": 0.1065925770000149,
+            "warm_execution_median_seconds": 0.10810147500001221,
+            "compiler_temporary_bytes": 220364584,
+            "peak_rss_bytes": 441139200,
+            "warm_execution_seconds": [
+              0.0956215290000273,
+              0.10810147500001221,
+              0.11612095999998928,
+              0.10932604900006027,
+              0.10985821899998882,
+              0.10770505599998614,
+              0.09902106100003039
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.41182565500002966,
+            "compilation_seconds": 2.738813528000037,
+            "first_execution_seconds": 0.10775823199992374,
+            "warm_execution_median_seconds": 0.09581120099994678,
+            "compiler_temporary_bytes": 220364584,
+            "peak_rss_bytes": 444444672,
+            "warm_execution_seconds": [
+              0.09435166699995534,
+              0.09581120099994678,
+              0.103474490999929,
+              0.09709902500003409,
+              0.09404203799999777,
+              0.09508454299998448,
+              0.09653413199998795
+            ]
+          }
+        ],
+        "optimized": [
+          {
+            "tracing_and_lowering_seconds": 0.23779778699997678,
+            "compilation_seconds": 2.803080628000089,
+            "first_execution_seconds": 0.16131803799999034,
+            "warm_execution_median_seconds": 0.12753663600005893,
+            "compiler_temporary_bytes": 30132392,
+            "peak_rss_bytes": 408276992,
+            "warm_execution_seconds": [
+              0.13832845900003576,
+              0.12643241900002522,
+              0.1266971720000356,
+              0.12753663600005893,
+              0.12986621100003504,
+              0.12879669500000546,
+              0.12637468399998397
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.2695819380001012,
+            "compilation_seconds": 3.019465234999984,
+            "first_execution_seconds": 0.2528200049999896,
+            "warm_execution_median_seconds": 0.13649207399998886,
+            "compiler_temporary_bytes": 30132392,
+            "peak_rss_bytes": 407678976,
+            "warm_execution_seconds": [
+              0.14552237600003082,
+              0.1304611290000821,
+              0.1393030460000091,
+              0.1609065920000603,
+              0.13392532299997129,
+              0.12631233799993424,
+              0.13649207399998886
+            ]
+          }
+        ],
+        "full_array_comparison_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          1.4447894596329644e-18
+        ]
+      },
+      "gradient": {
+        "original": [
+          {
+            "tracing_and_lowering_seconds": 0.7451209140000401,
+            "compilation_seconds": 8.417027680999922,
+            "first_execution_seconds": 0.5918801770000073,
+            "warm_execution_median_seconds": 0.21050512599993,
+            "compiler_temporary_bytes": 279297672,
+            "peak_rss_bytes": 768397312,
+            "warm_execution_seconds": [
+              0.21313976199996887,
+              0.23235706900004516,
+              0.21050512599993,
+              0.23232453000002806,
+              0.19837038100001791,
+              0.19652944200004185,
+              0.19986145299992586
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.6422106129999747,
+            "compilation_seconds": 8.185218550999934,
+            "first_execution_seconds": 0.5637066019999111,
+            "warm_execution_median_seconds": 0.19827109200014092,
+            "compiler_temporary_bytes": 279297672,
+            "peak_rss_bytes": 768602112,
+            "warm_execution_seconds": [
+              0.2779040969999187,
+              0.19654044599997178,
+              0.19565111699989757,
+              0.20041627199998402,
+              0.19904606099999,
+              0.19777813599989713,
+              0.19827109200014092
+            ]
+          }
+        ],
+        "optimized": [
+          {
+            "tracing_and_lowering_seconds": 0.735949182000013,
+            "compilation_seconds": 8.211172115000068,
+            "first_execution_seconds": 0.5550175079999917,
+            "warm_execution_median_seconds": 0.21245266699997956,
+            "compiler_temporary_bytes": 160937928,
+            "peak_rss_bytes": 775725056,
+            "warm_execution_seconds": [
+              0.21648310199998377,
+              0.20871995300001345,
+              0.21510977599996295,
+              0.2263925230000723,
+              0.21245266699997956,
+              0.20766323599991665,
+              0.21038526200004526
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.7873852290000514,
+            "compilation_seconds": 8.26968084400005,
+            "first_execution_seconds": 0.5344440379999469,
+            "warm_execution_median_seconds": 0.21150042500005384,
+            "compiler_temporary_bytes": 160937928,
+            "peak_rss_bytes": 762814464,
+            "warm_execution_seconds": [
+              0.2160154779999175,
+              0.21150042500005384,
+              0.21097493600007056,
+              0.20839592200002244,
+              0.20862059499995667,
+              0.21192086700000345,
+              0.21725014900005135
+            ]
+          }
+        ],
+        "full_array_comparison_over_each_absolute_stokes_peak": [
+          0.0,
+          0.0,
+          0.0,
+          1.4447894596329644e-18
+        ],
+        "gradient_relative_l2_difference": 2.4553033554168108e-23
+      }
+    },
+    "mixed": {
+      "independent_validation": {
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "ray_grid_shape": [
+          4,
+          4,
+          16
+        ],
+        "channel_count": 258,
+        "ray_stride": 4,
+        "density_scale_relative_to_original_fixture": 100.0,
+        "magnetic_field_scale_relative_to_dense_scene": 1.0,
+        "magnetic_field_scale_relative_to_original_fixture": 10.0,
+        "peak_scalar_tau": 6.3418335693537955,
+        "full_iquv_peak_normalized_error": [
+          7.287399182454467e-11,
+          1.5871435412260118e-10,
+          1.5852222568413079e-10,
+          1.5957635885231298e-10
+        ],
+        "structured_vs_augmented_iquv_peak_normalized_error": [
+          4.108447130633627e-15,
+          2.498946728952737e-15,
+          2.8492042341843946e-15,
+          4.156204532556714e-15
+        ],
+        "structured_vs_augmented_gradient_relative_l2_error": 1.0773179499189009e-16,
+        "directional_ad": -0.01327168253581248,
+        "directional_independent_fd": -0.013271682549886865,
+        "directional_relative_error": 1.0604823993616666e-09
+      },
+      "checks": {
+        "catalog_splittings_match_published_cn_centroids_and_moments": true,
+        "real_blend_is_opaque_and_nonlinear": true,
+        "signed_dispersion_effect_matches_independently_resolved_quv": true,
+        "both_overlap_variants_match_independent_iquv": true,
+        "cats_ray_grid_matches_independent_iquv": true,
+        "full_directional_ad_matches_independent_reference": true,
+        "cats_directional_ad_matches_independent_reference": true,
+        "weak_field_derivative_is_finite_and_correct_at_zero": true,
+        "structured_transfer_preserves_spectra_and_gradient": true
+      },
+      "forward": {
+        "original": [
+          {
+            "tracing_and_lowering_seconds": 0.26097985900003096,
+            "compilation_seconds": 2.994084851000025,
+            "first_execution_seconds": 0.44091210800002045,
+            "warm_execution_median_seconds": 0.3424900529998922,
+            "compiler_temporary_bytes": 220364584,
+            "peak_rss_bytes": 616443904,
+            "warm_execution_seconds": [
+              0.3390473939999765,
+              0.32714734099999987,
+              0.3424900529998922,
+              0.3392568100000517,
+              0.3487484120000772,
+              0.34441430300000775,
+              0.34822762399994645
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.3713467730001412,
+            "compilation_seconds": 3.392826869999908,
+            "first_execution_seconds": 0.3855048110001462,
+            "warm_execution_median_seconds": 0.3399459659999593,
+            "compiler_temporary_bytes": 220364584,
+            "peak_rss_bytes": 614760448,
+            "warm_execution_seconds": [
+              0.3310122650000267,
+              0.5288132879998102,
+              0.3399459659999593,
+              0.34064489100001083,
+              0.3338888580001367,
+              0.35252669700003025,
+              0.3253071290000662
+            ]
+          }
+        ],
+        "optimized": [
+          {
+            "tracing_and_lowering_seconds": 0.2193912420000288,
+            "compilation_seconds": 2.719579340999985,
+            "first_execution_seconds": 0.4598812369999905,
+            "warm_execution_median_seconds": 0.3622062650000544,
+            "compiler_temporary_bytes": 30132392,
+            "peak_rss_bytes": 410365952,
+            "warm_execution_seconds": [
+              0.3622062650000544,
+              0.3515581420000444,
+              0.3520863300000201,
+              0.351339543999984,
+              0.3756344710000121,
+              0.38251517100002275,
+              0.36657713399995373
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.23748354100007418,
+            "compilation_seconds": 2.96326255200006,
+            "first_execution_seconds": 0.388845745000026,
+            "warm_execution_median_seconds": 0.3785769160001564,
+            "compiler_temporary_bytes": 30132392,
+            "peak_rss_bytes": 409550848,
+            "warm_execution_seconds": [
+              0.3786782019999464,
+              0.38668962699989606,
+              0.4128512430002047,
+              0.3645980030000828,
+              0.3785769160001564,
+              0.3657750780000697,
+              0.3686828559998503
+            ]
+          }
+        ],
+        "full_array_comparison_over_each_absolute_stokes_peak": [
+          0.0,
+          1.3128403741746944e-16,
+          1.4968366114982207e-16,
+          5.272693291858655e-15
+        ]
+      },
+      "gradient": {
+        "original": [
+          {
+            "tracing_and_lowering_seconds": 0.7994872479999913,
+            "compilation_seconds": 7.8508204800000385,
+            "first_execution_seconds": 1.1406106429999454,
+            "warm_execution_median_seconds": 0.4480913730000111,
+            "compiler_temporary_bytes": 279297672,
+            "peak_rss_bytes": 909299712,
+            "warm_execution_seconds": [
+              0.46905460099992524,
+              0.4408324990000665,
+              0.44599916499998926,
+              0.44462574600004245,
+              0.454292574999954,
+              0.48147229300002437,
+              0.4480913730000111
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.7627120539998486,
+            "compilation_seconds": 8.51649412200004,
+            "first_execution_seconds": 0.8183607900000425,
+            "warm_execution_median_seconds": 0.4555023100001563,
+            "compiler_temporary_bytes": 279297672,
+            "peak_rss_bytes": 913350656,
+            "warm_execution_seconds": [
+              0.4555023100001563,
+              0.4489434719998826,
+              0.4593845590000001,
+              0.44768590700005007,
+              0.48732754800016664,
+              0.4713662399999521,
+              0.45411236699987967
+            ]
+          }
+        ],
+        "optimized": [
+          {
+            "tracing_and_lowering_seconds": 0.8392988849999483,
+            "compilation_seconds": 8.73897875099999,
+            "first_execution_seconds": 0.7448790470000404,
+            "warm_execution_median_seconds": 0.35888167499990686,
+            "compiler_temporary_bytes": 160937928,
+            "peak_rss_bytes": 793001984,
+            "warm_execution_seconds": [
+              0.35824611900000036,
+              0.35886857599996347,
+              0.3719156519999842,
+              0.3534638439999753,
+              0.3607060440000396,
+              0.35888167499990686,
+              0.3640379839999923
+            ]
+          },
+          {
+            "tracing_and_lowering_seconds": 0.7113256899999669,
+            "compilation_seconds": 9.4301401849998,
+            "first_execution_seconds": 0.571278201000041,
+            "warm_execution_median_seconds": 0.3453440450000471,
+            "compiler_temporary_bytes": 160937928,
+            "peak_rss_bytes": 792502272,
+            "warm_execution_seconds": [
+              0.3453440450000471,
+              0.34744201400008023,
+              0.3459017010000025,
+              0.358737506000125,
+              0.3448627899999792,
+              0.3331277880001835,
+              0.338324731000057
+            ]
+          }
+        ],
+        "full_array_comparison_over_each_absolute_stokes_peak": [
+          0.0,
+          1.3128403741746944e-16,
+          1.4968366114982207e-16,
+          5.272693291858655e-15
+        ],
+        "gradient_relative_l2_difference": 1.288140004147881e-17
+      }
+    },
+    "zero_field": {
+      "independent_validation": {
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "ray_grid_shape": [
+          4,
+          4,
+          16
+        ],
+        "channel_count": 258,
+        "ray_stride": 4,
+        "density_scale_relative_to_original_fixture": 100.0,
+        "magnetic_field_scale_relative_to_dense_scene": 0.0,
+        "magnetic_field_scale_relative_to_original_fixture": 0.0,
+        "peak_scalar_tau": 6.34183801538701,
+        "full_iquv_peak_normalized_error": [
+          7.287508169527377e-11,
+          1.5863087885499464e-10,
+          1.5863054516167806e-10,
+          0.0
+        ],
+        "structured_vs_augmented_iquv_peak_normalized_error": [
+          3.560653900640927e-15,
+          1.9728523872547053e-15,
+          1.9494561396345904e-15,
+          0.0
+        ],
+        "structured_vs_augmented_gradient_relative_l2_error": 1.0580373549982675e-16,
+        "directional_ad": -0.013320869969515653,
+        "directional_independent_fd": -0.013320869969857263,
+        "directional_relative_error": 2.5644753028873924e-11
+      },
+      "checks": {
+        "catalog_splittings_match_published_cn_centroids_and_moments": true,
+        "real_blend_is_opaque_and_nonlinear": true,
+        "signed_dispersion_effect_matches_independently_resolved_quv": true,
+        "both_overlap_variants_match_independent_iquv": true,
+        "cats_ray_grid_matches_independent_iquv": true,
+        "full_directional_ad_matches_independent_reference": true,
+        "cats_directional_ad_matches_independent_reference": true,
+        "weak_field_derivative_is_finite_and_correct_at_zero": true,
+        "structured_transfer_preserves_spectra_and_gradient": true
+      },
+      "peak_abs_v_si": 0.0,
+      "reference_peak_abs_v_si": 0.0
+    }
+  },
+  "voigt_weak_field_moments": {
+    "points": 171,
+    "reference": "https://doi.org/10.1007/s10208-010-9075-z",
+    "cauchy_64_vs_128_max_relative_error": 7.984092026921222e-14,
+    "orders_zero_to_four_max_relative_error": [
+      2.589828829731681e-15,
+      4.064902011777956e-14,
+      1.868076529472119e-12,
+      4.894842514026103e-11,
+      9.323875678584443e-10
+    ],
+    "orders_zero_to_four_jvp_max_relative_error": [
+      4.063150193255462e-14,
+      1.864116628724434e-12,
+      4.8860069962559817e-11,
+      9.307047539858588e-10,
+      1.3784522429938258e-08
+    ],
+    "projected_vjp_max_relative_error": 1.3301159314455325e-09,
+    "pass": true
+  },
+  "scientific_stress": {
+    "command": "python benchmarks/scientific_stress.py --strict",
+    "pass_count_including_nested_checks": 27,
+    "historical_diagnostics_outside_strict": {
+      "nonlte_vacuum_limit.original_one_sided_gate_pass": false,
+      "scattering.tau=100000,albedo=0.9999999999.original_fp64_reference_gate_pass": false
+    }
+  }
+}

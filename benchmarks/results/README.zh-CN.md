@@ -6,6 +6,8 @@
 
 | 算例 | 报告及图 |
 | --- | --- |
+| [斜向和轴向散射扫描](../extreme_sweeps.zh-CN.md) | [斜向](extreme_sweep_report.json) · [轴向](extreme_axial_report.json) |
+| 三维散射内存 | [源迭代](extreme_source_iteration_report.json) · [显式路径求导](extreme_paths_report.json) · [实验设计](../extreme_paths.zh-CN.md) |
 | 有限光深 CATS 原型及多视角 | [原型报告](prototype_report.json) · [原型图](prototype_diagnostics.png) · [多视角报告](cats_multiview_report.json) · [多视角图](cats_multiview_diagnostics.png) |
 | 统一正向工作流、斜视投影与线尘耦合传输 | [工作流](forward_workflow_report.json) · [斜视投影](oblique_forward_report.json) · [耦合传输](coupled_forward_report.json) |
 | CoreFinder 连续谱和 OH 图 | [算例与验证范围](corefinder-validation.zh-CN.md) · [指标](corefinder_maps_report.json) · [尘埃图](corefinder_dust_polarization.png) · [Zeeman 图](corefinder_zeeman.png) |
@@ -21,6 +23,12 @@
 | 表格和定向颗粒散射 | [笛卡尔 Mueller](mueller_cartesian_report.json) · [笛卡尔定向偶极](aligned_cartesian_report.json) · [定向颗粒云体扩展性](aligned_cloud_scaling_report.json) · [几何分块](scattering_streaming_report.json) |
 | 尘埃辐射平衡 | [固定温度相机及 RADMC-3D 对照](dust_equilibrium_report.json) · [空间加密](dust_equilibrium_spatial_report.json) |
 | 科学压力与计算资源 | [FP64 压力报告](scientific_stress_report.json) · [散射验证与扩展性](scattering-validation.zh-CN.md) · [Rayleigh 高精度审计](scattering_decimal_report.json) · [Rayleigh CPU 资源](rayleigh_resources_cpu.json) · [求解器 CPU 资源](solver_resources_cpu.json) · [传输性能](transport_performance_report.json) |
+| Extreme 分支与 v0.1.1 对照 | [几何、CO 与取向颗粒散射报告](extreme_initial_report.json) · [测量范围与复现方法](../extreme.zh-CN.md) · [体积散射与光谱分块](extreme_volume_report.json) · [散射求解器、星源和轴向 CO](extreme_throughput_report.json) |
+| Extreme 相机正向与反向传输 | [CATS 耦合与标量 CO 资源报告](extreme_camera_report.json) · [GPU 接手指南](../cuda_handoff.md) |
+| Extreme CN 弱场与混合场相机 | [CPU 资源与独立传输验证](extreme_cn_report.json) · [Voigt 内存与导数](extreme_voigt_report.json) · [复现方法](../extreme.zh-CN.md#弱场-cn-相机) |
+| 分组线型与三维 CO | [CN 资源和光谱](extreme_cn_blocks_report.json) · [三维 CO 传输与梯度](extreme_co_transport_report.json) · [测量与复现](../extreme.zh-CN.md#cn-线型分组) |
+| 散射、谱道分块与多能级 CO | [GMRES 工作内存与独立解](extreme_krylov_report.json) · [相机编译与边界导数](extreme_channel_report.json) · [多能级激发](extreme_multiline_report.json) · [复现方法](../extreme.zh-CN.md#散射求解工作内存) |
+| 强场 CN 与 OH、CN 分量审计 | [强场光谱与梯度](extreme_resolved_report.json) · [分量权重和同柱密度 POLARIS 对照](polaris_branch_report.json) · [物理解释](../polaris_normalization.zh-CN.md#cn-和-oh-分支强度审计) |
 | 历史观测算子验证 | [解析报告](analytic_observation_report.json) · [CATS 报告](observation_report.json) · [CATS 图](observation_diagnostics.png) |
 
 新运行写入 Git 忽略的 `benchmarks/results/local/` 或临时目录。归档结果时记录比较范围、数据来源、适用的外部版本、精度、离散设置、误差指标和判定。归档约定匹配结果时，继续保留原始对照和未通过的判据。CI 每次运行的临时报告通过工作流的 Artifacts 发布。 [数值回归工作流](../../.github/workflows/numerical-regression.yml)

@@ -2,7 +2,7 @@
 
 English · [简体中文](transport.zh-CN.md)
 
-The functions below are available from `jaxpolrt`. They accept continuous model arrays with a fixed ray geometry. The forward guide covers physical models, array formats and settings for a complete scene. [Forward workflow](forward.md)
+The functions below are available from `jaxpolrt`. They accept continuous model arrays with a fixed ray geometry. The forward guide covers physical models, array formats and settings for a complete scene. [Forward workflow](forward.md) · [Formulas and references](references/README.md)
 
 ## Units and numerical design
 

@@ -66,15 +66,24 @@ def _write_octree(path, number_density, temperature, magnetic_field, velocity, a
         write_node(0, 0, 0, n, 0)
 
 
-def run_polaris_oh(
-    executable, gas, zeeman, workdir, *, number_density, temperature, magnetic_field, velocity,
+def run_polaris_oh(executable, gas, zeeman, workdir, **options):
+    """Render OH 1665 and 1667 MHz in that order. See run_polaris_lines for units."""
+    return run_polaris_lines(
+        executable, gas, zeeman, workdir, species="OH", transitions=OH_TRANSITIONS,
+        rest_frequencies_hz=OH_REST_HZ, **options,
+    )
+
+
+def run_polaris_lines(
+    executable, gas, zeeman, workdir, *, species, transitions, rest_frequencies_hz,
+    number_density, temperature, magnetic_field, velocity,
     cell_length_m, microturbulence_m_s, velocity_max_m_s, channels, abundance=1.0, background_k=2.725,
     background_fraction_quv=(0.0, 0.0, 0.0),
 ):
     """Return frequency, IQUV specific intensity and scalar optical depth.
 
     The cube is a uniform power-of-two grid viewed along +z and the arrays
-    have XYZ axes. Use H2 number density [m^-3] and the local OH/H2 ratio
+    have XYZ axes. Use H2 number density [m^-3] and the species/H2 ratio
     for a physical number density of colliders. Temperature is in kelvins,
     field is in tesla and velocity in m/s. The microturbulent velocity is a
     one-dimensional standard deviation and includes no thermal contribution.
@@ -83,10 +92,10 @@ def run_polaris_oh(
     Pass a Zeeman catalog path for polarized transfer or None for its scalar
     mode.
 
-    The two catalog lines are returned in order 1665 MHz then 1667 MHz.
-    Frequencies [Hz] have shape (2, nchan). The outgoing Stokes values,
+    The nline catalog lines are returned in the requested order.
+    Frequencies [Hz] have shape (nline, nchan). The outgoing Stokes values,
     including the transmitted blackbody background, and optical depth have
-    shapes (2, nchan, nx, ny, 4) and (2, nchan, nx, ny). Stokes values use
+    shapes (nline, nchan, nx, ny, 4) and (nline, nchan, nx, ny). Stokes values use
     W m^-2 Hz^-1 sr^-1, +Q along +x, and POLARIS's V sign.
     The optional background fractions use the same detector basis.
     """
@@ -99,7 +108,7 @@ def run_polaris_oh(
         np.asarray(value) for value in (number_density, temperature, magnetic_field, velocity, abundance)
     )
     if density.ndim != 3 or len(set(density.shape)) != 1:
-        raise ValueError("POLARIS OH requires a cubic number-density array")
+        raise ValueError("POLARIS requires a cubic number-density array")
     n = density.shape[0]
     if n < 2 or n & (n - 1):
         raise ValueError("the POLARIS octree side must be a power of two and at least two cells")
@@ -115,7 +124,7 @@ def run_polaris_oh(
     background_polarization = " ".join(str(value) for value in fraction)
     workdir = Path(workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="polaris-oh-", dir=workdir))
+    directory = Path(tempfile.mkdtemp(prefix="polaris-lines-", dir=workdir))
     grid = directory / "grid.dat"
     _write_octree(grid, density, temperature, magnetic_field, velocity, abundance, cell_length_m)
 
@@ -124,7 +133,7 @@ def run_polaris_oh(
     detectors = "\n".join(
         f'<detector_line nr_pixel = "{n}" vel_channels = "{channels}"> '
         f'1 {transition} 1 {velocity_max_m_s} 0 0 {DISTANCE_M}'
-        for transition in OH_TRANSITIONS
+        for transition in transitions
     )
     command.write_text(f'''<task> 1
 <cmd> CMD_LINE_EMISSION
@@ -151,8 +160,8 @@ def run_polaris_oh(
     if result.returncode:
         raise RuntimeError(f"POLARIS exited with code {result.returncode}. See {log}")
 
-    cube = np.empty((len(OH_TRANSITIONS), channels, n, n, 5))
-    for line, (transition, rest_hz) in enumerate(zip(OH_TRANSITIONS, OH_REST_HZ, strict=True)):
+    cube = np.empty((len(transitions), channels, n, n, 5))
+    for line, (transition, rest_hz) in enumerate(zip(transitions, rest_frequencies_hz, strict=True)):
         for channel in range(channels):
             filename = f"vel_channel_maps_species_0001_line_{line + 1:04d}_vel_{channel + 1:04d}.fits.gz"
             image = output / "data" / filename
@@ -162,16 +171,16 @@ def run_polaris_oh(
                 header, values = hdus[0].header, hdus[0].data
                 if (
                     values.shape != (5, n, n) or not np.isfinite(values).all()
-                    or header["GAS_SPECIES"] != "OH" or header["TRANS"] != transition
+                    or header["GAS_SPECIES"] != species or header["TRANS"] != transition
                     or header["FREQ"] != rest_hz or header["VCH"] != channel
                     or bool(header["ZEEMAN"]) != (zeeman is not None)
                 ):
-                    raise RuntimeError(f"Unexpected OH data in {image}")
+                    raise RuntimeError(f"Unexpected {species} data in {image}")
                 cube[line, channel] = values.transpose(2, 1, 0)
 
     # Positive velocity is projected along light propagation toward the observer.
     channel_velocity = _channel_velocities(channels, velocity_max_m_s)
-    frequency = np.asarray(OH_REST_HZ)[:, None] * (1 + channel_velocity / LIGHT_SPEED)
+    frequency = np.asarray(rest_frequencies_hz)[:, None] * (1 + channel_velocity / LIGHT_SPEED)
     solid_angle = (cell_length_m / DISTANCE_M) ** 2
     return frequency, cube[..., :4] * (1e-26 / solid_angle), cube[..., 4]
 

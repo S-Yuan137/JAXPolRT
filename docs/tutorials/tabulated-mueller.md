@@ -157,12 +157,15 @@ directions = [
 weights = np.repeat(weight, phi.size) * (2 * np.pi / phi.size)
 subprocess.run([
     "jaxpolrt", "forward", "--config", "examples/mueller_scattering.toml",
+    "--set", 'illumination.volume_geometry="sweep"',
     "--set", f"illumination.directions={json.dumps(directions)}",
     "--set", f"illumination.weights_sr={json.dumps(weights.tolist())}",
     "--set", 'run.output="../build/mueller_scattering/refined.npz"',
 ], check=True)
 PY
 ```
+
+Here `"sweep"` propagates the full grid for each of the 16 diffuse directions while the camera stays fixed. To check the implementation, keep those 16 directions and weights, switch to `"streamed"` and save as `refined_streamed.npz`. Compare `illumination_diffuse_iquv` and `illumination_relative_residual` in both files. To check angular convergence, compare the six- and 16-direction solutions. [Sweep algorithm and memory cost](../scattering_scalability.md#oblique-sweeps)
 
 Compare the angular conservation errors and the separate diffuse I, Q and U images. These are the approximate results for the supplied scene in FP64.
 
@@ -221,3 +224,98 @@ PY
 The FP64 example gives approximately $2.88843\times10^{-17}$ W m⁻² Hz⁻¹ sr⁻¹ for the observable and $7.80881\times10^{-18}$ in the same units for the derivative with respect to the dimensionless scale. The centered finite difference checks this derivative independently. When varying physical table entries in JAX, keep the prepared cosine nodes fixed and preserve the normalization, endpoint and coherency constraints in the parameterization.
 
 This solver uses scalar extinction on a fixed Cartesian grid, steady elastic scattering, and a common angle-only phase matrix per band. The separate dust-polarization model uses supplied alignment and produces its own `dust_iquv` product. The three-dimensional solution stores diffuse IQUV at every cell and ordinate. Increasing the angular rule increases both the radiation state and the number of incident-to-outgoing direction pairs. Model grain temperatures and dust properties externally, then supply their material fields to the transport. [Tutorials by module](README.md) · [Milestone and validation cases](../../benchmarks/milestones.md#m21a-validation-for-tabulated-polarized-scattering)
+
+## 6. Reduce the scattering workspace
+
+Complete step 1 first. All 27 cells of the original scene scatter. Create a separate cloud with a vacuum layer, then solve that same new scene twice. Both table bands have positive scattering opacity, so the nonzero density count supplies the bound in this example. Count even very weak nonzero scattering in a physical model.
+
+```sh
+python - <<'PY'
+from pathlib import Path
+import numpy as np
+
+root = Path("build/mueller_scattering")
+with np.load(root / "cloud.npz") as source:
+    cloud = dict(source)
+cloud["density"][0] = 0.
+np.savez(root / "masked.npz", **cloud)
+print(np.count_nonzero(cloud["density"]))
+PY
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'run.output="../build/mueller_scattering/full.npz"'
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set illumination.mueller_active_cells=18 \
+  --set 'run.output="../build/mueller_scattering/restricted.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "restricted"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+Compare diffuse IQUV to keep the direct stellar signal from masking errors. The peak-relative difference on CPU in FP64 was about $4.6\times10^{-12}$. With a fresh output path and a bound of 17 the CLI refuses to write a product. For dense clouds omit `mueller_active_cells`. At high optical depth try `mueller_preconditioner = "isotropic"` alone, then test `krylov_restart = 4` and verify convergence. Refine the mesh if local escape and absorption are unresolved in every direction. [Equations and limits](../scattering_scalability.md#mueller-solver-controls)
+
+## 7. Keep the full angular field with a smaller GMRES basis
+
+Use the original dense scene from step 1. The command below combines two optional settings so you can check the output against the original file. To tune a larger model, change one at a time. You can also put these keys in `[illumination]` without the `illumination.` prefix.
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'illumination.mueller_preconditioner="diffusion"' \
+  --set illumination.mueller_angular_rank=9 \
+  --set 'run.output="../build/mueller_scattering/dense-modes.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("products", "dense-modes"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as result:
+        assert result["illumination_converged"].all()
+        print(name, result["illumination_relative_residual"])
+        images.append(result["illumination_diffuse_iquv"])
+print(np.max(np.abs(images[0] - images[1])) / np.max(np.abs(images[0])))
+PY
+```
+
+Both bands converged on CPU in FP64. The diffuse image changed by $1.66\times10^{-11}$ of the reference peak. This small example checks the configuration and the observable. For performance, compare the [larger synthetic clouds](../../benchmarks/extreme_mueller.md).
+
+* If memory is tight, try `krylov_restart = 4` first. If a short restart stalls, restore the original restart and try `mueller_angular_rank = 9`. With six directions this stores 9 of 24 coefficients per cell in each GMRES vector. The solution still returns all six IQUV directions.
+* For a high-albedo, optically thick cloud, compare `"diffusion"` with `"isotropic"` using the same iteration budget. The diffusion correction couples adjacent cells. It can add overhead in transparent regions.
+* Keep the tolerance fixed. If the full residual fails, raise the rank or omit it and recheck the reference. Check each weak polarization component and the gradients you intend to use. [Solver equations and limitations](../scattering_scalability.md#dense-angular-fields-and-high-optical-depth)
+
+## 8. Render one view of a scattering core
+
+Complete step 6 first to create `masked.npz` and `full.npz`. This example has 18 scatterers in a grid of 27 cells. For your own scene count cells with nonzero `density * kappa_sca_m2_kg` per band, including weak scatterers. Use the largest count across bands. Keep all original absorbing and emitting cells in the file.
+
+```sh
+jaxpolrt forward --config examples/mueller_scattering.toml \
+  --set 'input.path="../build/mueller_scattering/masked.npz"' \
+  --set illumination.mueller_active_cells=18 \
+  --set illumination.mueller_camera_only=true \
+  --set 'illumination.mueller_preconditioner="isotropic"' \
+  --set 'run.output="../build/mueller_scattering/camera.npz"'
+python - <<'PY'
+import numpy as np
+
+images = []
+for name in ("full", "camera"):
+    with np.load(f"build/mueller_scattering/{name}.npz") as d:
+        assert d["illumination_converged"].all() and d["illumination_camera_valid"].all()
+        print(name, d["illumination_relative_residual"])
+        images.append(d["illumination_diffuse_iquv"])
+print(np.max(abs(images[1] - images[0])) / np.max(abs(images[0])))
+PY
+```
+
+The peak-relative difference in this FP64 CPU example was about $4.63\times10^{-12}$. The compact result checks the residual on selected cells. The full result uses the entire angular grid, so the reported residuals can differ. Both must converge. The direct stellar image and boundary treatment are unchanged.
+
+Use this mode with GMRES and one viewing direction when the scattering volume is small. Omit `mueller_angular_rank` and choose `"diagonal"` or `"isotropic"`. If you need a diffuse mean intensity for excitation, several views, or higher derivatives across changes in scattering support, remove `mueller_camera_only`. A new scatterer can exceed the declared capacity even if its opacity is tiny. Increase the capacity before changing the scene. [How first derivatives at zero scattering are preserved](../scattering_scalability.md#one-camera-with-localized-scattering)

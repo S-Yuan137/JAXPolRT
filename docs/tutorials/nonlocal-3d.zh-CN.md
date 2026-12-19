@@ -221,6 +221,8 @@ PY
 
 自动微分包括收敛的耦合能级布居的变化及其对相机有序传输的影响。每单位丰度缩放因子对应的导数约为 $2.14\times10^{-15}$，单位为积分强度。可用中心有限差分比较，并减小步长直到差异稳定。从空体素切换到有分子的体素会改变真空拓扑。本教程在同一网格上改变正丰度场。
 
+检验微弱梯度时，可在 `[lines.co.nonlocal_excitation]` 下加入 `linear_tolerance = 1e-12`，保持丰度扰动步长和非线性容差不变，用 FP64 再运行上述 Python 计算。将梯度及其有限差分与第一次的结果比较。该参数控制隐式导数求解。只运行正演的 CLI 不计算梯度。多能级计算中，[自动局部速率矩阵预条件](../nonlocal_cartesian.zh-CN.md#隐式求解中的局部速率矩阵)可以减少三维传输的重复计算，求导期间每个体素需额外保存一个小矩阵。
+
 ## 改用偏振谱线配置
 
 以支持碰撞的 M19 `zeeman_escape_probability` 谱线为起点，使用与之匹配的 `zeeman_catalog` 和场景中以 T 为单位的 XYZ `magnetic_field`。将模式改为 `zeeman_nonlocal`，去掉 `escape_length_m`，并设置 `excitation_radiation = "blackbody"` 或省略该键以使用默认值。在 `[lines.<name>.nonlocal_excitation]` 中提供能解析线型的激发速度网格和适当的角度求积。相机速度网格、选中的跃迁和 Zeeman 分量设置均留在同一谱线组中。相机将选定的偏振跃迁合并到同一个窗内，返回 `(channel, camera_x, camera_y, stokes)`。激发诊断记录标量速率方程中使用的完整辐射跃迁列表。OH 气体与 Zeeman 谱表设置见 M19 指南。[M19 非 LTE Zeeman 示例](../forward.zh-CN.md#non-lte-polarized-spectra)

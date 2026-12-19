@@ -45,10 +45,19 @@ class Cloud(NamedTuple):
     variance_m2_s2: np.ndarray
 
 
-def cloud():
-    x, y, z = np.indices((2, 2, 3))
+def cloud(size=None):
+    """Evaluate the benchmark fields on the original box or a cubic grid of the same extent."""
+    if size is None:
+        x, y, z = np.indices((2, 2, 3))
+        spacing = np.array([0.021, 0.018, 0.025]) * parsec
+    else:
+        if size < 2:
+            raise ValueError("the scaling grid needs at least two samples on each axis")
+        x, y, z = np.indices((size,) * 3) / (size - 1)
+        z *= 2
+        spacing = np.array([0.042, 0.036, 0.075]) * parsec / size
     return Cloud(
-        np.array([0.021, 0.018, 0.025]) * parsec,
+        spacing,
         1e9 * (1.6 + 0.63 * x + 0.34 * y + 0.51 * z + 0.36 * x * z),
         1e-5 * (2.15 + 0.16 * x - 0.25 * y + 0.21 * z),
         9.6 + 1.5 * x + 2.7 * y + 2.3 * z,
@@ -70,12 +79,16 @@ def perturb(scene, parameters, xp):
     )
 
 
-def angular_rule():
-    mu, weights = np.polynomial.legendre.leggauss(4)
+def angular_rule(*, cartesian_axes=False, polar_nodes=4):
+    if cartesian_axes:
+        return np.concatenate((np.eye(3), -np.eye(3))), np.full(6, 4 * np.pi / 6)
+
+    mu, weights = np.polynomial.legendre.leggauss(polar_nodes)
     azimuth = (np.arange(4) + 0.25) * np.pi / 2
     transverse = np.sqrt(1 - mu**2)[:, None]
     directions = np.stack((
-        transverse * np.cos(azimuth), transverse * np.sin(azimuth), np.broadcast_to(mu[:, None], (4, 4)),
+        transverse * np.cos(azimuth), transverse * np.sin(azimuth),
+        np.broadcast_to(mu[:, None], (mu.size, azimuth.size)),
     ), axis=-1).reshape(-1, 3)
     return directions, np.repeat(weights * np.pi / 2, azimuth.size)
 
@@ -202,11 +215,11 @@ def reference(catalog, scene, directions, angular_weights, geometry):
     return fractions.reshape(*shape, levels), occupation(fractions).reshape(*shape, upper.size), float(error)
 
 
-def reference_spectrum(catalog, scene, fractions):
+def reference_spectrum(catalog, scene, fractions, *, channels=CHANNELS):
     """Render the +z photon direction with independently ordered z segments."""
     shape = scene.hydrogen_m3.shape
-    profile = profiles(catalog, scene, CHANNELS, np.array([[0., 0., 1.]]))[0]
-    profile = profile.reshape(*shape, 1, CHANNELS.size)
+    profile = profiles(catalog, scene, channels, np.array([[0., 0., 1.]]))[0]
+    profile = profile.reshape(*shape, 1, channels.size)
     strength = line_strength(catalog, scene).reshape(*shape, -1, 1)
     ratio = catalog.weights[catalog.upper] / catalog.weights[catalog.lower]
     upper = fractions[..., catalog.upper, None]
@@ -214,7 +227,7 @@ def reference_spectrum(catalog, scene, fractions):
     coefficients = strength * profile * scene.spacing_m[2]
     depth = coefficients * difference
     source = coefficients * upper
-    outgoing = np.broadcast_to(background(catalog)[:, None], (*shape[:2], depth.shape[-2], CHANNELS.size))
+    outgoing = np.broadcast_to(background(catalog)[:, None], (*shape[:2], depth.shape[-2], channels.size))
     for site in range(shape[2]):
         tau = depth[:, :, site]
         outgoing = np.exp(-tau) * outgoing + source[:, :, site] * exprel(-tau)
@@ -234,7 +247,7 @@ def jax_inputs(catalog, scene):
     return down, scene.hydrogen_m3 * scene.abundance, width
 
 
-def jax_spectrum(catalog, scene, molecules, width, fractions):
+def jax_spectrum(catalog, scene, molecules, width, fractions, *, channels=CHANNELS):
     unit = 2 * h * catalog.frequency_hz * (catalog.frequency_hz / c)**2
     sigma_z = jnp.sqrt(width**2 + scene.variance_m2_s2[..., 2])
     spectra = []
@@ -246,7 +259,7 @@ def jax_spectrum(catalog, scene, molecules, width, fractions):
             catalog.weights[upper] / catalog.weights[lower], frequency, a,
         )
         spectrum = render_gaussian_spectrum(
-            (frequency / c) * CHANNELS, (frequency / c) * scene.velocity_m_s[..., 2],
+            (frequency / c) * channels, (frequency / c) * scene.velocity_m_s[..., 2],
             (frequency / c) * sigma_z, extinction, emission, scene.spacing_m[2],
             intensity_in=unit[i] * background(catalog)[i],
         )
@@ -254,19 +267,22 @@ def jax_spectrum(catalog, scene, molecules, width, fractions):
     return jnp.stack(spectra, axis=-2)
 
 
-def predict(catalog, scene, paths, directions, angular_weights):
+def predict(catalog, scene, paths, directions, angular_weights, *, channels=CHANNELS,
+            ray_batch_size=RAY_BATCH_SIZE, spectral_batch_size=64, linear_tolerance=None):
     down, molecules, width = jax_inputs(catalog, scene)
+    geometry = {"cell_size_m": scene.spacing_m} if paths is None else {"paths": paths}
     result = solve_nonlocal_cartesian(
         catalog.energies_k, catalog.weights, catalog.upper, catalog.lower, catalog.frequency_hz,
         catalog.einstein_a_s, down, molecules, width, scene.kinetic_k,
         velocity_m_s=scene.velocity_m_s, velocity_variance_m2_s2=scene.variance_m2_s2,
-        channel_velocity_m_s=CHANNELS, directions=directions, angle_weights=angular_weights, paths=paths,
-        background_temperature_k=BACKGROUND_K, ray_batch_size=RAY_BATCH_SIZE,
+        channel_velocity_m_s=channels, directions=directions, angle_weights=angular_weights,
+        background_temperature_k=BACKGROUND_K, ray_batch_size=ray_batch_size,
+        spectral_batch_size=spectral_batch_size, linear_tolerance=linear_tolerance, **geometry,
     )
-    return result, jax_spectrum(catalog, scene, molecules, width, result.fractions)
+    return result, jax_spectrum(catalog, scene, molecules, width, result.fractions, channels=channels)
 
 
-def plane_parallel_limit(catalog, scene):
+def plane_parallel_limit(catalog, scene, *, streamed=False):
     # Even the most oblique ordinates reach a z face before the side faces.
     dz = scene.spacing_m[2]
     velocity = np.zeros((1, 1, 3, 3))
@@ -278,7 +294,7 @@ def plane_parallel_limit(catalog, scene):
     directions = np.column_stack((np.sqrt(1 - mu**2), np.zeros_like(mu), mu))
     directions = np.concatenate((directions, -directions))
     angular_3d = 2 * np.pi * np.tile(angular, 2)
-    paths = cell_center_ray_paths(slab.hydrogen_m3.shape, slab.spacing_m, directions)
+    paths = None if streamed else cell_center_ray_paths(slab.hydrogen_m3.shape, slab.spacing_m, directions)
     result, spectrum = jax.jit(lambda: predict(catalog, slab, paths, directions, angular_3d))()
     down, molecules, sigma = jax_inputs(catalog, slab)
     reference_slab = jax.jit(lambda: solve_nonlocal_slab(
@@ -311,15 +327,31 @@ def device_environment():
             "jax_device_kind": jax.devices()[0].device_kind}
 
 
-def benchmark(catalog_path):
-    catalog = load_lamda_catalog(catalog_path, levels=3)
+def co_catalog(catalog_path, *, levels=3):
+    if levels not in (3, 6):
+        raise ValueError("the CO fixtures use three or six levels")
+    catalog = load_lamda_catalog(catalog_path, levels=levels)
     if {partner.lamda_id for partner in catalog.partners} != COLLIDER_FRACTIONS.keys():
         raise ValueError("supply the CO catalog with LAMDA para- and ortho-H2 partner IDs 2 and 3")
+    digest = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+    source = CO_CATALOG_SOURCE if digest == CO_CATALOG_SHA256 else None
+    return catalog, {"catalog_sha256": digest, "catalog_source": source}
+
+
+def depth_check(peak_depth, levels):
+    """The original two thick lines or a mixed ladder with one thin upper line."""
+    if levels == 3:
+        return peak_depth.min() > 1
+    return peak_depth[:4].min() > 1 and 0 < peak_depth[4] < 1
+
+
+def benchmark(catalog_path, *, streamed=False, cartesian_axes=False, levels=3):
+    catalog, provenance = co_catalog(catalog_path, levels=levels)
     scene = cloud()
-    directions, angular = angular_rule()
+    directions, angular = angular_rule(cartesian_axes=cartesian_axes)
     shape = scene.hydrogen_m3.shape
     geometry = intersect_voxels(shape, scene.spacing_m, directions)
-    paths = cell_center_ray_paths(shape, scene.spacing_m, directions)
+    paths = None if streamed else cell_center_ray_paths(shape, scene.spacing_m, directions)
     parameters = np.zeros(6)
 
     def calculate(p):
@@ -364,7 +396,7 @@ def benchmark(catalog_path):
     emitter = np.eye(6)[-1]
     remote_slope = (independent(step * emitter)[0][remote_voxel] - independent(-step * emitter)[0][remote_voxel]) / (2 * step)
     remote_error = relative(gradient[-1], remote_slope)
-    slab = plane_parallel_limit(catalog, scene)
+    slab = plane_parallel_limit(catalog, scene, streamed=streamed)
 
     population_error = float(np.max(abs(result.fractions - expected_fractions)))
     intensity_error = relative(spectrum, expected_spectrum)
@@ -374,10 +406,16 @@ def benchmark(catalog_path):
     occupation_error = relative(result.mean_photon_occupation, expected_occupation)
     balance = float(np.max(np.asarray(result.relative_balance_error)))
     peak_depth = depths.max(axis=(0, 1, -1))
+    spectrum_errors = [
+        relative(spectrum[..., i, :], expected_spectrum[..., i, :]) for i in range(peak_depth.size)
+    ]
+    jvp_errors = [
+        relative(tangent[2][..., i, :], reference_tangent[2][..., i, :]) for i in range(peak_depth.size)
+    ]
     checks = {
         "converged_finite_depth_and_resolved_profiles": bool(
             result.converged and balance < 2e-9 and result.minimum_profile_coverage > 0.99999
-            and result.maximum_profile_coverage < 1.00001 and peak_depth.min() > 1
+            and result.maximum_profile_coverage < 1.00001 and depth_check(peak_depth, levels)
         ),
         "populations_radiation_and_spectra_match_independent_solution": (
             population_error < 2e-8 and occupation_error < 2e-7 and max(intensity_error, contrast_error) < 2e-7
@@ -388,17 +426,22 @@ def benchmark(catalog_path):
             slab["max_absolute_fraction_error"], slab["peak_relative_occupation_error"], slab["peak_relative_spectrum_error"],
         ) < 2e-8,
     }
-    digest = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+    if levels == 6:
+        checks["each_transition_spectrum_and_jvp_match_scipy"] = max(spectrum_errors) < 2e-7 and max(jvp_errors) < 2e-5
     return {
         "jax_version": jax.__version__, "backend": jax.default_backend(), "dtype": str(result.fractions.dtype),
         "device_environment": device_environment(),
-        "catalog_sha256": digest, "catalog_source": CO_CATALOG_SOURCE if digest == CO_CATALOG_SHA256 else None,
+        **provenance,
         "grid_shape": list(shape), "cell_size_pc": (scene.spacing_m / parsec).tolist(),
+        "angular_rule": "cartesian_axes" if cartesian_axes else "gauss_legendre_azimuth",
         "angles": int(angular.size), "channels": int(CHANNELS.size), "levels": int(catalog.weights.size),
         "ray_batch_size": RAY_BATCH_SIZE,
         "hydrogen_density_m3_range": [float(scene.hydrogen_m3.min()), float(scene.hydrogen_m3.max())],
         "kinetic_temperature_k_range": [float(scene.kinetic_k.min()), float(scene.kinetic_k.max())],
-        "peak_optical_depth_1_0_and_2_1": peak_depth.tolist(), "iterations": int(result.iterations),
+        "peak_optical_depth_1_0_and_2_1": peak_depth[:2].tolist(), "iterations": int(result.iterations),
+        "peak_optical_depth_by_line": peak_depth.tolist(),
+        "peak_relative_spectrum_error_by_line": spectrum_errors,
+        "peak_relative_spectrum_jvp_error_by_line": jvp_errors,
         "minimum_profile_coverage": float(result.minimum_profile_coverage),
         "maximum_profile_coverage": float(result.maximum_profile_coverage), "relative_balance_error": balance,
         "scipy_scaled_balance_residual": scipy_balance, "max_absolute_population_error": population_error,
@@ -408,7 +451,8 @@ def benchmark(catalog_path):
         "remote_population_partial_derivative": float(remote_slope), "remote_population_partial_relative_error": remote_error,
         "plane_parallel_limit": slab,
         "compile_seconds": compilation_seconds, "warm_median_seconds": float(np.median(execution_seconds)),
-        "measured_path_array_bytes": int(paths.length.nbytes + paths.cell_index.nbytes),
+        "geometry_mode": "streamed" if streamed else "stored",
+        "explicit_path_table_bytes": 0 if paths is None else int(paths.length.nbytes + paths.cell_index.nbytes),
         "compiler_estimated_temporary_bytes": int(compiled_memory.temp_size_in_bytes) if compiled_memory else None,
         "checks": checks,
     }
@@ -417,10 +461,15 @@ def benchmark(catalog_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--co-catalog", type=Path, required=True, help="LAMDA CO table with para- and ortho-H2 colliders")
+    parser.add_argument(
+        "--levels", type=int, choices=(3, 6), default=3, help="two thick lines or a mixed five-line CO ladder",
+    )
+    parser.add_argument("--streamed", action="store_true", help="test the bounded-storage open Cartesian geometry")
+    parser.add_argument("--cartesian-axes", action="store_true", help="use the six signed axis directions for the 3D cloud")
     parser.add_argument("--report", type=Path, help="write the checked benchmark report as JSON")
     args = parser.parse_args()
     jax.config.update("jax_enable_x64", True)
-    report = benchmark(args.co_catalog)
+    report = benchmark(args.co_catalog, streamed=args.streamed, cartesian_axes=args.cartesian_axes, levels=args.levels)
     encoded = json.dumps(report, indent=2, allow_nan=False) + "\n"
     print(encoded, end="")
     if not all(report["checks"].values()):

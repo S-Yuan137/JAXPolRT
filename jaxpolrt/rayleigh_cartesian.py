@@ -1,12 +1,22 @@
 """Self-consistent Rayleigh scattering on a Cartesian voxel grid."""
 
+from operator import index
 from typing import NamedTuple
 
-from jax import Array, lax
+from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
-from .rayleigh_slab import _exponential_integrals, _solve_scattering_linear
+from ._krylov import _solve_scattering_linear
+from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
+from .stokes import _multiply
+from .streamed_cartesian import (
+    is_cartesian_axis_rule,
+    scalar_sweep_axis,
+    scalar_sweep_oblique,
+    volume_ray_block_from_template,
+    volume_ray_template,
+)
 
 
 class RayleighCartesianResult(NamedTuple):
@@ -41,6 +51,23 @@ def _pack(matrix):
     )
 
 
+def _angular_rule(directions, weights):
+    if directions.ndim != 2 or directions.shape[-1] != 3 or not directions.shape[0]:
+        raise ValueError("directions must have nonempty shape (n_angles, 3)")
+    if weights.shape != directions.shape[:1]:
+        raise ValueError("weights must contain one value per direction")
+
+
+def _direction_valid(directions, dtype):
+    tolerance = max(1e-10, 32 * jnp.finfo(dtype).eps)
+    return jnp.all(jnp.abs(jnp.sum(directions**2, axis=-1) - 1) <= tolerance)
+
+
+def _volume_paths_valid(indices, lengths, cells):
+    # Zero-length padding may carry arbitrary sentinel indices.
+    return _nonnegative(lengths) & jnp.all((lengths == 0) | ((indices >= 0) & (indices < cells)))
+
+
 def _material_fields(absorption, scattering, thermal_intensity, *auxiliary):
     inputs = tuple(jnp.asarray(value) for value in (absorption, scattering, thermal_intensity))
     dtype = jnp.promote_types(jnp.result_type(*inputs, *auxiliary, 0.0), jnp.float32)
@@ -69,6 +96,60 @@ def _path_integrals(indices, lengths, extinction, *, include_boundary=False):
 
 def _integrate(indices, integrals, source):
     return jnp.sum(integrals[..., None] * source[indices], axis=-2)
+
+
+def _prepare_volume_paths(cell_index, lengths, extinction, *, include_boundary=False):
+    """Cache path weights one angle at a time and recompute their derivatives."""
+    cells = jnp.arange(extinction.size)
+
+    def prepare(path):
+        indices, distance = path
+        geometry = _path_integrals(indices, distance, extinction, include_boundary=include_boundary)
+        indices, integrals, _ = geometry
+        local = indices == cells[:, None]
+        integral = jnp.sum(jnp.where(local, integrals, 0), axis=-1)
+        length = jnp.sum(jnp.where(local, distance, 0), axis=-1)
+        return geometry, integral, length
+
+    return lax.map(checkpoint(prepare), (jnp.asarray(cell_index), lengths))
+
+
+def _compact_volume_transport(
+    shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False, oblique_sweep=False,
+):
+    """Prepare open ray templates and a bounded formal transport for one ordinate."""
+    cells = extinction.size
+    batch = min(index(ray_batch_size), cells)
+    if batch <= 0:
+        raise ValueError("ray_batch_size must be positive")
+    templates = vmap(lambda direction: volume_ray_template(shape, cell_size_m, direction))(directions)
+    lengths = templates.length.astype(extinction.dtype)
+    valid = jnp.all(jnp.isfinite(lengths)) & jnp.all(lengths[:, 0] > 0)
+    starts = jnp.arange(0, cells, batch)
+    rows = jnp.arange(batch)
+
+    def integrate(template, source, incident=None):
+        if axis_rule:
+            return scalar_sweep_axis(shape, template, extinction, source, incident)
+        if oblique_sweep:
+            return scalar_sweep_oblique(shape, template, extinction, source, incident)
+        if incident is not None:
+            incident = jnp.broadcast_to(incident, source.shape)
+
+        def transport(start):
+            paths = volume_ray_block_from_template(shape, template, start, batch, extinction.dtype)
+            indices, integrals, depth = _path_integrals(
+                *paths, extinction, include_boundary=incident is not None,
+            )
+            propagated = _integrate(indices, integrals, source)
+            if incident is not None:
+                target = jnp.minimum(start + rows, cells - 1)
+                propagated += jnp.exp(-depth[:, None]) * incident[target]
+            return propagated
+
+        return lax.map(checkpoint(transport), starts).reshape(-1, source.shape[-1])[:cells]
+
+    return templates, integrate, valid
 
 
 def _escape_or_absorption(depth, absorption_fraction):
@@ -101,7 +182,7 @@ def rayleigh_point_source_moments(flux: ArrayLike, directions: ArrayLike) -> Arr
         raise ValueError("requires flux (..., source, x, y, z) and directions (source, x, y, z, 3)")
     x, y, z = jnp.moveaxis(directions, -1, 0)
     projector = jnp.stack((y * y + z * z, x * x + z * z, x * x + y * y, -x * y, -x * z, -y * z), axis=-1)
-    return jnp.einsum("...sxyz,sxyzc->...xyzc", flux / (8 * jnp.pi), projector)
+    return jnp.einsum("...sxyz,sxyzc->...xyzc", flux / (8 * jnp.pi), projector, precision=lax.Precision.HIGHEST)
 
 
 def solve_rayleigh_cartesian(
@@ -110,12 +191,17 @@ def solve_rayleigh_cartesian(
     thermal_intensity: ArrayLike,
     directions: ArrayLike,
     weights: ArrayLike,
-    paths,
+    paths=None,
     *,
+    cell_size_m: ArrayLike | None = None,
+    ray_batch_size: int = 64,
+    oblique_sweep: bool = False,
     incident_intensity: ArrayLike | None = None,
     direct_moments: ArrayLike | None = None,
     tol: float | None = None,
     maxiter: int = 32,
+    krylov_restart: int = 24,
+    linear_solver: str = "gmres",
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
 
@@ -124,13 +210,21 @@ def solve_rayleigh_cartesian(
     Absorption and scattering are nonnegative rates in inverse metres.
     Thermal intensity is the unpolarized LTE Planck specific intensity.
     Directions are unit propagation vectors of shape (n_directions, 3).
-    The solid-angle weights in steradians integrate over 4*pi.
+    Positive solid-angle weights in steradians integrate over 4*pi.
+    Invalid material, quadrature or path data give NaN moments and infinite residual.
 
     paths.cell_index and paths.length have shape (n_directions, n_cells,
     n_segments) with C-order flattened XYZ indices and lengths in metres.
     Each ray traces from its voxel centre towards the incoming boundary,
     opposite to its propagation direction. List segments near to far and
-    pad with zero lengths. Optional unpolarized incident_intensity in W m^-2
+    pad with zero lengths. For a regular open box, omit paths and give the
+    scalar or XYZ cell size in metres as cell_size_m. Direction templates
+    and tiles of at most ray_batch_size targets replace the full path table.
+    Set oblique_sweep=True to propagate all translated rays for one
+    direction at once. This ignores the target batch size for the volume
+    solve and can use more memory during differentiation. The default
+    retains bounded ray tiles. Both methods use the same cell chords.
+    Optional unpolarized incident_intensity in W m^-2
     Hz^-1 sr^-1 may be scalar, have shape (n_directions,) for a spatially
     uniform angular field, or have shape (n_directions, n_cells) for one
     boundary sample per path. The default is vacuum irradiation. Optional
@@ -145,7 +239,8 @@ def solve_rayleigh_cartesian(
     diagnostic. Failed solves give NaN moments so camera observables cannot
     use partial iterates. Implicit tangent and adjoint solves check their
     own residual. The default tolerance is 1e-10 in float64 and 1e-6 in float32.
-    maxiter limits GMRES restarts, of up to 24 Krylov steps each. The
+    maxiter limits GMRES restart cycles, with up to krylov_restart steps
+    per cycle (24 by default). The
     spatial scattering source is represented by its values at voxel
     centres, so check spatial and angular convergence independently from
     the solver residual. Implicit derivatives apply to the converged moment
@@ -154,94 +249,156 @@ def solve_rayleigh_cartesian(
     infinite residual and invalid moments. Refine the spatial grid for such
     optically thick, near-conservative cells.
     """
+    axis_rule = paths is None and is_cartesian_axis_rule(directions)
     directions, angular_weights = jnp.asarray(directions), jnp.asarray(weights)
-    lengths = jnp.asarray(paths.length)
+    if oblique_sweep and paths is not None:
+        raise ValueError("oblique_sweep requires an open grid with cell_size_m instead of paths")
+    if (paths is None) == (cell_size_m is None):
+        raise ValueError("provide either explicit paths or cell_size_m for open geometry")
+    lengths = None if paths is None else jnp.asarray(paths.length)
     incident = None if incident_intensity is None else jnp.asarray(incident_intensity)
     direct = None if direct_moments is None else jnp.asarray(direct_moments)
     (absorption, scattering, thermal), dtype = _material_fields(
-        absorption, scattering, thermal_intensity, directions, angular_weights, lengths,
-        *(value for value in (incident, direct) if value is not None),
+        absorption, scattering, thermal_intensity, directions, angular_weights,
+        *(value for value in (lengths, incident, direct) if value is not None),
     )
     if tol is None:
         tol = 1e-10 if dtype == jnp.float64 else 1e-6
+    if not jnp.issubdtype(dtype, jnp.floating):
+        raise ValueError("Rayleigh transport requires real inputs")
+    if not 0 < tol < float("inf") or index(maxiter) < 0:
+        raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     shape, cells = absorption.shape, absorption.size
-    if directions.ndim != 2 or directions.shape[1] != 3 or directions.shape[0] == 0:
-        raise ValueError("directions must have nonempty shape (n_directions, 3)")
-    if angular_weights.shape != directions.shape[:1]:
-        raise ValueError("one solid-angle weight is required per direction")
-    if lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells):
-        raise ValueError("paths must contain one ray per voxel and direction")
+    _angular_rule(directions, angular_weights)
+    if lengths is not None and (
+        lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells) or not lengths.shape[-1]
+    ):
+        raise ValueError("paths must contain one ray per voxel and direction, with a nonempty segment axis")
 
     extinction = (absorption + scattering).ravel()
-    lengths = lengths.astype(dtype)
-    indices, integrals, boundary_depth = _path_integrals(
-        jnp.asarray(paths.cell_index), lengths, extinction,
-        include_boundary=incident is not None,
-    )
+    geometry_directions = directions
     directions = directions.astype(dtype)
     angular_weights = angular_weights.astype(dtype) / (4 * jnp.pi)
     projectors = jnp.eye(3, dtype=dtype) - directions[:, :, None] * directions[:, None, :]
     # A single six-component linear transform per angle represents P M P.
     symmetric_basis = _unpack(jnp.eye(6, dtype=dtype))
-    projection = _pack(projectors[:, None] @ symmetric_basis @ projectors[:, None])
+    projection = _pack(_multiply(_multiply(projectors[:, None], symmetric_basis), projectors[:, None]))
     projection *= (1.5 * angular_weights)[:, None, None]
+    if axis_rule:
+        # Signed-axis projectors are diagonal, as is P M P in the packed basis.
+        projection = jnp.diagonal(projection, axis1=-2, axis2=-1)
     thermal_projection = _pack(projectors) * (0.5 * angular_weights)[:, None]
     local_thermal = (absorption * thermal).ravel()[:, None]
     scattering = scattering.ravel()[:, None]
     zeros = jnp.zeros((cells, 6), dtype=dtype)
-
-    def gather_thermal(accumulated, direction):
-        direction_indices, direction_integrals, factor = direction
-        source = _integrate(direction_indices, direction_integrals, local_thermal)
-        return accumulated + source * factor, None
-
-    rhs, _ = lax.scan(gather_thermal, zeros, (indices, integrals, thermal_projection))
     if incident is not None:
         incident = incident.astype(dtype)
         if incident.ndim < 2:
             incident = jnp.broadcast_to(incident, directions.shape[:1])[:, None]
-        elif incident.shape != lengths.shape[:2]:
+        elif incident.shape != (directions.shape[0], cells):
             raise ValueError("spatial incident_intensity must have shape (n_directions, n_cells)")
-        rhs += (jnp.exp(-boundary_depth) * incident).T @ thermal_projection
+        incident = incident[..., None]
+
+    valid = _nonnegative(absorption) & _nonnegative(scattering) & _nonnegative(thermal)
+    valid &= _direction_valid(directions, dtype) & _normalized_weights(angular_weights)
+    if incident is not None:
+        valid &= _nonnegative(incident)
+    if paths is None:
+        geometry, transport, geometry_valid = _compact_volume_transport(
+            shape, cell_size_m, geometry_directions, extinction, ray_batch_size,
+            axis_rule=axis_rule, oblique_sweep=oblique_sweep,
+        )
+    else:
+        lengths = lengths.astype(dtype)
+        cell_index = jnp.asarray(paths.cell_index)
+        geometry, local_paths, local_length = _prepare_volume_paths(
+            cell_index, lengths, extinction, include_boundary=incident is not None,
+        )
+        geometry_valid = _volume_paths_valid(cell_index, lengths, cells)
+
+        def transport(path, source, incoming=None):
+            indices, integrals, depth = path
+            propagated = _integrate(indices, integrals, source)
+            if incoming is not None:
+                propagated += jnp.exp(-depth[:, None]) * incoming
+            return propagated
+
+    def gather(source, projections, boundary, *, thermal):
+        def direction(total, data):
+            path, factor, incoming = data
+            result = transport(path, source, incoming)
+            return total + (result * factor if thermal or axis_rule else _multiply(result, factor)), None
+
+        # Rematerialize the gathered source for one ordinate. Keeping all
+        # source vectors on all segments would dominate the reverse pass.
+        return lax.scan(checkpoint(direction), zeros, (geometry, projections, boundary))[0]
+
+    rhs = gather(local_thermal, thermal_projection, incident, thermal=True)
     if direct is not None:
         if direct.shape[-1:] != (6,):
             raise ValueError("direct_moments must have six packed coherency components")
-        rhs += jnp.broadcast_to(direct.astype(dtype), (*shape, 6)).reshape(cells, 6)
+        direct = direct.astype(dtype)
+        # Test positivity in relative units, before adding any diffuse light.
+        norm = jnp.max(jnp.abs(direct), axis=-1, keepdims=True)
+        unit = lax.stop_gradient(direct / jnp.where(norm > 0, norm, 1))
+        valid &= jnp.all(jnp.linalg.eigvalsh(_unpack(unit)) >= -32 * jnp.finfo(dtype).eps)
+        rhs += jnp.broadcast_to(direct, (*shape, 6)).reshape(cells, 6)
 
     def operator(moments):
-        source = scattering * moments
-
-        def gather_scattered(accumulated, direction):
-            direction_indices, direction_integrals, factor = direction
-            projected = _integrate(direction_indices, direction_integrals, source) @ factor
-            return accumulated + projected, None
-
-        scattered, _ = lax.scan(gather_scattered, zeros, (indices, integrals, projection))
-        return moments - scattered
+        return moments - gather(scattering * moments, projection, None, thermal=False)
 
     # Approximate the global inverse with the same-voxel blocks. This
     # eliminates the strongest feedback on every Krylov step.
-    is_local = indices == jnp.arange(cells)[None, :, None]
-    local_paths = jnp.sum(jnp.where(is_local, integrals, 0), axis=-1)
-    local_length = jnp.sum(jnp.where(is_local, lengths, 0), axis=-1)
     absorption_fraction = absorption.ravel() / jnp.where(extinction > 0, extinction, 1)
-    loss = _escape_or_absorption(extinction * local_length, absorption_fraction)
     weighted_projectors = (1.5 * angular_weights)[:, None, None] * projectors
-    angular_defect = jnp.eye(3, dtype=dtype) - weighted_projectors.sum(axis=0)
-    projected_loss = angular_defect + jnp.einsum(
-        "ac,aij->cij", loss, weighted_projectors, precision=lax.Precision.HIGHEST,
-    )
-    resolved = _resolved_local_loss(projected_loss)
-    identity = jnp.eye(6, dtype=dtype)
-    local_response = jnp.einsum("dn,dij->nij", local_paths, projection) * scattering[:, :, None]
-    inverse = jnp.linalg.inv(identity - local_response.swapaxes(-1, -2))
-    finite_inverse = jnp.isfinite(inverse).all(axis=(-2, -1))
-    inverse = lax.stop_gradient(jnp.where(finite_inverse[:, None, None], inverse, identity))
+    loss_identity = jnp.eye(3, dtype=dtype)
+    if axis_rule:
+        weighted_projectors = jnp.diagonal(weighted_projectors, axis1=-2, axis2=-1)
+        loss_identity = jnp.ones(3, dtype=dtype)
+    angular_defect = loss_identity - weighted_projectors.sum(axis=0)
+    if paths is None:
+        def local_step(total, data):
+            loss, response = total
+            length, weight, factor = data
+            tau = extinction * length
+            local_loss = _escape_or_absorption(tau, absorption_fraction)
+            mean, _ = _exponential_integrals(tau)
+            return (
+                loss + jnp.einsum("c,...->c...", local_loss, weight, precision=lax.Precision.HIGHEST),
+                response + jnp.einsum("c,...->c...", length * mean, factor, precision=lax.Precision.HIGHEST),
+            ), None
+
+        initial = tuple(jnp.zeros((cells, *factors.shape[1:]), dtype=dtype) for factors in (
+            weighted_projectors, projection,
+        ))
+        (projected_loss, local_response), _ = lax.scan(
+            local_step, initial, (geometry.length[:, 0].astype(dtype), weighted_projectors, projection),
+        )
+    else:
+        loss = _escape_or_absorption(extinction * local_length, absorption_fraction)
+        projected_loss = jnp.einsum("ac,aij->cij", loss, weighted_projectors, precision=lax.Precision.HIGHEST)
+        local_response = jnp.einsum("dn,dij->nij", local_paths, projection, precision=lax.Precision.HIGHEST)
+    loss = angular_defect + projected_loss
+    if axis_rule:
+        loss = lax.stop_gradient(loss)
+        resolved = jnp.all(jnp.isfinite(loss) & (loss >= jnp.sqrt(jnp.finfo(dtype).eps)))
+        inverse = 1 / (1 - local_response * scattering)
+        inverse = jnp.where(jnp.isfinite(inverse).all(axis=-1, keepdims=True), inverse, 1)
+    else:
+        resolved = _resolved_local_loss(loss)
+        identity = jnp.eye(6, dtype=dtype)
+        local_response *= scattering[:, :, None]
+        inverse = jnp.linalg.inv(identity - local_response.swapaxes(-1, -2))
+        finite_inverse = jnp.isfinite(inverse).all(axis=(-2, -1))
+        inverse = jnp.where(finite_inverse[:, None, None], inverse, identity)
+    inverse = lax.stop_gradient(inverse)
 
     # The linear solver rejects a nonfinite right-hand side before iterating,
     # and already invalidates derivatives of a rejected primal solve.
-    rhs *= jnp.where(resolved, 1, jnp.nan)
-    moments, residual = _solve_scattering_linear(operator, rhs, inverse, tol, maxiter)
+    rhs *= jnp.where(valid & resolved & geometry_valid, 1, jnp.nan)
+    moments, residual = _solve_scattering_linear(
+        operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+    )
     return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 
 
@@ -308,7 +465,7 @@ def render_rayleigh_cartesian(
         first = jnp.cross(jnp.cross(direction, sky_x), direction)
     first /= jnp.linalg.norm(first)
     basis = jnp.stack((first, jnp.cross(direction, first)), axis=-1)
-    camera = basis.T @ coherency @ basis
+    camera = _multiply(_multiply(basis.T, coherency), basis)
     intensity = camera[..., 0, 0] + camera[..., 1, 1] + thermal_intensity
     q = camera[..., 0, 0] - camera[..., 1, 1]
     u = camera[..., 0, 1] + camera[..., 1, 0]

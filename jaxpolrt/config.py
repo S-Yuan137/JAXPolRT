@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import tomllib
 
+from ._constants import _LIGHT_SPEED
+from ._krylov import CARTESIAN_SOLVERS
 from .oblique import _sky_basis, _unit_vector
 
 
@@ -88,6 +90,31 @@ class IlluminationConfig:
     weights_sr: tuple[float, ...] | None = None
     phase_function: str = "rayleigh"
     ray_batch_size: int = 64
+    volume_geometry: str = "auto"
+    krylov_restart: int = 24
+    linear_solver: str = "gmres"
+    mueller_preconditioner: str = "diagonal"
+    mueller_active_cells: int | None = None
+    mueller_angular_rank: int | None = None
+    mueller_camera_only: bool = False
+
+    def _validate_camera_only(self, view_count, include_mean_intensity):
+        """Check the compact solve against the requested illumination products."""
+        if not self.mueller_camera_only:
+            return
+        key = "illumination.mueller_camera_only"
+        if self.phase_function != "mueller" or self.linear_solver != "gmres":
+            raise ValueError(f"{key} requires phase_function=mueller and linear_solver=gmres")
+        if self.mueller_active_cells is None:
+            raise ValueError(f"{key} requires an explicit mueller_active_cells bound")
+        if self.mueller_angular_rank is not None:
+            raise ValueError(f"{key} is incompatible with mueller_angular_rank")
+        if self.mueller_preconditioner not in ("diagonal", "isotropic"):
+            raise ValueError(f"{key} requires mueller_preconditioner=diagonal or isotropic")
+        if view_count != 1:
+            raise ValueError(f"{key} requires exactly one camera view")
+        if include_mean_intensity:
+            raise ValueError(f"{key} cannot supply the mean intensity required by excitation_radiation=illumination")
 
 
 @dataclass(frozen=True)
@@ -133,6 +160,7 @@ class NonlocalExcitationConfig:
     tolerance: float | None = None
     linear_max_iterations: int = 16
     linear_tolerance: float | None = None
+    spectral_batch_size: int = 64
 
 
 @dataclass(frozen=True)
@@ -429,13 +457,36 @@ def _angular_quadrature(values, section):
 
 
 def _illumination_config(values, base):
+    def option(key):
+        return values.get(key, getattr(IlluminationConfig, key))
+
     section = "illumination"
     frequency = _vector(_required(values, section, "frequencies_hz"), f"{section}.frequencies_hz", positive=True)
     if len(frequency) != len(set(frequency)):
         raise ValueError("illumination.frequencies_hz must contain distinct frequencies")
     phase = _choice(
-        values.get("phase_function", "rayleigh"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
+        option("phase_function"), f"{section}.phase_function", ("rayleigh", "mueller", "aligned_dipole"),
     )
+    volume_geometry = _choice(
+        option("volume_geometry"), f"{section}.volume_geometry", ("auto", "explicit", "streamed", "sweep"),
+    )
+    if phase == "aligned_dipole" and volume_geometry != "auto":
+        raise ValueError("illumination.volume_geometry is only configurable for rayleigh and mueller")
+    solver = _choice(option("linear_solver"), f"{section}.linear_solver", CARTESIAN_SOLVERS)
+    preconditioner = _choice(
+        option("mueller_preconditioner"), f"{section}.mueller_preconditioner",
+        ("diagonal", "isotropic", "diffusion"),
+    )
+    if phase != "mueller" and any(key.startswith("mueller_") for key in values):
+        raise ValueError("illumination.mueller_* controls require phase_function=mueller")
+    if preconditioner == "diffusion" and solver == "source_iteration":
+        raise ValueError("illumination.mueller_preconditioner=diffusion requires gmres or bicgstab")
+    restrictions = {}
+    for key in ("mueller_active_cells", "mueller_angular_rank"):
+        if values.get(key) is not None:
+            if solver != "gmres":
+                raise ValueError(f"illumination.{key} requires linear_solver=gmres")
+            restrictions[key] = _integer(values[key], f"{section}.{key}", minimum=1)
     optical_model = _path(values.get("optical_model"), f"{section}.optical_model", base)
     opacities = {}
     for key in ("kappa_abs_m2_kg", "kappa_sca_m2_kg"):
@@ -452,6 +503,8 @@ def _illumination_config(values, base):
         opacities[key] = value
 
     directions, weights = _angular_quadrature(values, section)
+    if restrictions.get("mueller_angular_rank", 0) > 4 * (6 if directions is None else len(directions)):
+        raise ValueError("illumination.mueller_angular_rank cannot exceed four times the number of directions")
 
     boundary_direction = values.get("boundary_direction")
     boundary_angle = _optional_number(values, section, "boundary_half_angle_deg", positive=True)
@@ -474,23 +527,30 @@ def _illumination_config(values, base):
         tables.setdefault(name, {}).update(overrides)
     return IlluminationConfig(
         frequencies_hz=frequency,
-        temperature_k=_number(values.get("temperature_k", 0), f"{section}.temperature_k", minimum=0),
+        temperature_k=_number(option("temperature_k"), f"{section}.temperature_k", minimum=0),
         optical_model=optical_model,
         phase_function=phase,
-        ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
+        ray_batch_size=_integer(option("ray_batch_size"), f"{section}.ray_batch_size", minimum=1),
+        volume_geometry=volume_geometry,
+        krylov_restart=_integer(option("krylov_restart"), f"{section}.krylov_restart", minimum=1),
+        linear_solver=solver,
+        mueller_preconditioner=preconditioner,
+        mueller_camera_only=_boolean(option("mueller_camera_only"), f"{section}.mueller_camera_only"),
+        **restrictions,
         boundary=_path(values.get("boundary"), f"{section}.boundary", base),
         boundary_direction=boundary_direction,
         boundary_half_angle_deg=boundary_angle,
         source_model=source_model,
         sources=tuple(_point_source_config(name, source, len(frequency)) for name, source in tables.items()),
-        grid_origin_m=_xyz(values.get("grid_origin_m", (0, 0, 0)), f"{section}.grid_origin_m"),
+        grid_origin_m=_xyz(option("grid_origin_m"), f"{section}.grid_origin_m"),
         directions=directions,
         weights_sr=weights,
         **opacities,
     )
 
 
-def _line_dust_opacities(values, section, dust):
+def _line_radiation(values, section, dust):
+    """Shared gas temperature, incident bath and optional continuum in a line window."""
     intensity = _optional_number(values, section, "dust_kappa_i_m2_kg", minimum=0)
     polarized = _number(values.get("dust_kappa_p_m2_kg", 0), f"{section}.dust_kappa_p_m2_kg")
     if intensity is None:
@@ -500,7 +560,14 @@ def _line_dust_opacities(values, section, dust):
         raise ValueError(f"{section}.dust_kappa_i_m2_kg requires a dust section")
     elif intensity < abs(polarized) * dust.alignment:
         raise ValueError(f"{section}.dust_kappa_i_m2_kg must cover the aligned polarized opacity")
-    return intensity, polarized
+    return {
+        "temperature_k": _optional_number(values, section, "temperature_k", positive=True),
+        "background_temperature_k": _number(
+            values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
+        ),
+        "dust_kappa_i_m2_kg": intensity,
+        "dust_kappa_p_m2_kg": polarized,
+    }
 
 
 def _zeeman_config(values, dust):
@@ -533,38 +600,32 @@ def _zeeman_config(values, dust):
         lte.update(level_energies_k=energies, level_weights=weights, upper_level=upper, lower_level=lower)
     elif any(values.get(key) is not None for key in lte_keys):
         raise ValueError("choose one Zeeman opacity: integrated_extinction_hz_m2_kg or LTE spectroscopy")
-    dust_intensity, dust_polarized = _line_dust_opacities(values, "zeeman", dust)
     return ZeemanConfig(
         rest_frequency_hz=rest,
         coefficient_hz_per_t=coefficient,
-        temperature_k=_optional_number(values, "zeeman", "temperature_k", positive=True),
         sigma_velocity_m_s=sigma,
         micro_sigma_m_s=micro,
         molecular_mass_kg=mass,
         integrated_extinction_hz_m2_kg=extinction,
-        background_temperature_k=_number(
-            values.get("background_temperature_k", 2.725), "zeeman.background_temperature_k", minimum=0,
-        ),
-        dust_kappa_i_m2_kg=dust_intensity,
-        dust_kappa_p_m2_kg=dust_polarized,
+        **_line_radiation(values, "zeeman", dust),
         **lte,
     )
 
 
 def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False, keys=_SAMPLING_KEYS):
-    lower, upper, count = (
-        values.get(key) if values.get(key) is not None else default
+    sampling = {
+        key: default if values.get(key) is None else values[key]
         for key, default in zip(keys, defaults, strict=True)
-    )
-    sampling = dict(zip(keys, (lower, upper, count), strict=True))
+    }
     if required:
         for key in keys:
             _required(sampling, section, key)
     lower = _optional_number(sampling, section, keys[0])
     upper = _optional_number(sampling, section, keys[1])
+    count = sampling[keys[2]]
     if count is not None:
         count = _integer(count, f"{section}.{keys[2]}", minimum=2)
-    if (any(value is not None and abs(value) >= 299_792_458 for value in (lower, upper))
+    if (any(value is not None and abs(value) >= _LIGHT_SPEED for value in (lower, upper))
             or (lower is not None and upper is not None and lower >= upper)):
         raise ValueError(f"{section} line limits must be increasing and between -c and +c")
     return lower, upper, count
@@ -588,6 +649,7 @@ def _nonlocal_excitation_config(settings, section):
         tolerance=_optional_number(values, section, "tolerance", positive=True),
         linear_max_iterations=_integer(values.get("linear_max_iterations", 16), f"{section}.linear_max_iterations", minimum=1),
         linear_tolerance=_optional_number(values, section, "linear_tolerance", positive=True),
+        spectral_batch_size=_integer(values.get("spectral_batch_size", 64), f"{section}.spectral_batch_size", minimum=1),
     )
 
 
@@ -678,7 +740,7 @@ def _observation_config(values, dust, zeeman, named_lines):
         receiver = _vector(receiver, "observation.receiver_velocity_edges_m_s")
         if len(receiver) < 2 or not all(a < b for a, b in zip(receiver, receiver[1:])):
             raise ValueError("observation.receiver_velocity_edges_m_s must contain at least two increasing edges")
-        if max(abs(receiver[0]), abs(receiver[-1])) >= 299_792_458:
+        if max(abs(receiver[0]), abs(receiver[-1])) >= _LIGHT_SPEED:
             raise ValueError("observation.receiver_velocity_edges_m_s must be between -c and +c")
     return ObservationConfig(
         view, dust_frequencies, lower, upper, channels, los_axes, beam,
@@ -691,7 +753,7 @@ def _observation_config(values, dust, zeeman, named_lines):
 def _validate_line_name(name):
     if not _LINE_NAME.fullmatch(name):
         raise ValueError(f"invalid line name {name!r}. Use an ASCII letter followed by letters, digits or underscores")
-    if name in ("dust", "gas", "zeeman"):
+    if name in ("dust", "gas", "zeeman", "illumination"):
         raise ValueError(f"line name {name!r} is reserved")
 
 
@@ -773,20 +835,14 @@ def _line_config(name, settings, observation, base, dust):
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
                                    observation.line_channels), required=True,
     )
-    dust_intensity, dust_polarized = _line_dust_opacities(values, section, dust)
     return LineConfig(
         name=name, mode=mode, catalog=catalog, transitions=transitions,
         line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,
         zeeman_catalog=zeeman_catalog, levels=levels,
-        temperature_k=_optional_number(values, section, "temperature_k", positive=True),
         abundance_per_h2=abundance,
+        **_line_radiation(values, section, dust),
         micro_sigma_m_s=_number(values.get("micro_sigma_m_s", 0), f"{section}.micro_sigma_m_s", minimum=0),
         escape_length_m=length, collider_fractions=colliders, dispersion=dispersion, damping=damping,
-        background_temperature_k=_number(
-            values.get("background_temperature_k", 2.725), f"{section}.background_temperature_k", minimum=0,
-        ),
-        dust_kappa_i_m2_kg=dust_intensity,
-        dust_kappa_p_m2_kg=dust_polarized,
         excitation_radiation=radiation, nonlocal_excitation=nonlocal_excitation,
     )
 
@@ -812,11 +868,15 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     line_tables = {name: settings for name, settings in named_settings.items() if settings is not False}
     if not (has_dust or has_zeeman or line_tables or has_illumination):
         raise ValueError("a dust, zeeman, lines or illumination section is required")
-    for name in line_tables:
-        for suffix in ("beam", "boundary", "contrast", "receiver", "rest"):
+
+    def check_names(name, suffixes):
+        for suffix in suffixes:
             conflict = f"{name}_{suffix}"
             if conflict in line_tables:
                 raise ValueError(f"line names {name!r} and {conflict!r} produce the same output key")
+
+    for name in line_tables:
+        check_names(name, ("beam", "boundary", "contrast", "receiver", "rest"))
     observation_values = _section(mapping, "observation", ObservationConfig, extra_keys=("los_axis",))
     if dust_setting is False:
         observation_values.pop("dust_frequencies_hz", None)
@@ -827,14 +887,10 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
     dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
     lines = tuple(_line_config(name, settings, observation, base, dust) for name, settings in line_tables.items())
-    if len(observation.los_axes or ()) <= 1:
-        for line in lines:
-            if _has_excitation_transition_axis(line):
-                for ending in ("excitation", "excitation_rest"):
-                    conflict = f"{line.name}_{ending}"
-                    if conflict in line_tables:
-                        raise ValueError(f"line names {line.name!r} and {conflict!r} produce the same output key")
     for line in lines:
+        # Only a single view shares its output namespace with the volume diagnostics.
+        if len(observation.los_axes or ()) <= 1 and _has_excitation_transition_axis(line):
+            check_names(line.name, ("excitation", "excitation_rest"))
         if line.excitation_radiation == "illumination" and not has_illumination:
             raise ValueError(f"lines.{line.name}.excitation_radiation requires an illumination section")
     zeeman = _zeeman_config(_section(mapping, "zeeman", ZeemanConfig), dust) if has_zeeman else None
@@ -842,6 +898,13 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         line is not None and line.dust_kappa_i_m2_kg is not None for line in (zeeman, *lines)
     ):
         raise ValueError("observation.dust_frequencies_hz is required for standalone dust")
+    illumination = None
+    if has_illumination:
+        illumination = _illumination_config(_section(mapping, "illumination", IlluminationConfig), base)
+        illumination._validate_camera_only(
+            len(observation.los_axes) if observation.los_axes else 1,
+            any(line.excitation_radiation == "illumination" for line in lines),
+        )
     run = _section(mapping, "run", RunConfig)
     return ForwardConfig(
         input=_input_config(_section(mapping, "input", InputConfig), base),
@@ -856,10 +919,7 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         ),
         schema_version=version,
         lines=lines,
-        illumination=(
-            _illumination_config(_section(mapping, "illumination", IlluminationConfig), base)
-            if has_illumination else None
-        ),
+        illumination=illumination,
     )
 
 
@@ -934,9 +994,15 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         result.pop("illumination")
     else:
         illumination = result["illumination"]
-        if illumination["phase_function"] == "rayleigh":
-            illumination.pop("phase_function")
-        if illumination["ray_batch_size"] == 64 and config.illumination.phase_function != "aligned_dipole":
-            illumination.pop("ray_batch_size")
+        # Solver options are optional in resolved mappings. In particular,
+        # other phase functions reject even default-valued mueller_* options.
+        for key in (
+            "phase_function", "ray_batch_size", "volume_geometry", "krylov_restart", "linear_solver",
+            "mueller_preconditioner", "mueller_camera_only", "mueller_active_cells", "mueller_angular_rank",
+        ):
+            if key == "ray_batch_size" and config.illumination.phase_function == "aligned_dipole":
+                continue  # Preserve the explicit batch size in aligned-grain metadata.
+            if illumination[key] == getattr(IlluminationConfig, key):
+                illumination.pop(key)
         illumination["sources"] = {source.pop("name"): source for source in illumination["sources"]}
     return result

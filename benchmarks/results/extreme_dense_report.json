@@ -1,0 +1,1601 @@
+{
+  "runtime_sha256": "e6071f75a3618aa034b6cb197f0271eb9663c513d13be71f510fb803e681b7df",
+  "driver_sha256": {
+    "mueller_thick": "a575a3c793b4882c1374b08e96ec6a5271bffee79b52e6def452c6ade07f360c",
+    "mueller_cartesian": "04d88055cefb830c14962f5eb756450c14d362286846eb652136f7f877cdf14c",
+    "solver_resources": "25c511171a741da5fd37f14a52f434347d2a662c058d8e0b1796bc37a8648360",
+    "cuda_parity": "9d89ab5c09fc1cc898e30f743d337a46f37cd4d2972785e6f112a7835dcab62b"
+  },
+  "measurement": "JAX 0.12.1 CPU FP64 on shared AMD EPYC 9V74. Each resource case uses one fresh process, pinned to one CPU with OPENBLAS_NUM_THREADS=1. Other cores concurrently running tests. Synchronized wall times. Peak RSS is cumulative per process including JAX and compilation. XLA estimates are not allocator data. No CUDA hardware run.",
+  "resources_scope": "GMRES, tol=1e-10, up to 32 restart cycles. Camera agreement at fixed sampling includes all pixels. Gradient runs differentiate a scalar Stokes projection with respect to three log scales for absorption, scattering and thermal intensity.",
+  "dense_angular_cases": [
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        8,
+        8,
+        8
+      ],
+      "cell_size_m": [
+        10000000000000.0,
+        12500000000000.0,
+        15000000000000.0
+      ],
+      "angle_count": 8,
+      "quadrature": [
+        2,
+        4
+      ],
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.873760851106116,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "gradient",
+      "geometry": "sweep",
+      "ray_batch_size": null,
+      "reference": "full",
+      "reference_camera_peak_iquv": [
+        8.654235769119726e-17,
+        1.883696214307523e-18,
+        4.904732355613518e-19,
+        0.0
+      ],
+      "runs": {
+        "full": {
+          "tracing_and_lowering_seconds": 2.66396492900094,
+          "compilation_seconds": 14.548906517997239,
+          "first_execution_seconds": 0.07312206799906562,
+          "warm_execution_seconds": [
+            0.0582932739998796,
+            0.03500607300156844,
+            0.03639449999900535,
+            0.060514289001730504,
+            0.03388520400039852
+          ],
+          "warm_execution_median_seconds": 0.03639449999900535,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 31960,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 4976368,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 183750656,
+            "after_fixture_setup": 186015744,
+            "before_tracing": 186691584,
+            "after_tracing_and_lowering": 243933184,
+            "after_compilation": 605306880,
+            "after_first_execution": 610607104,
+            "after_warm_executions": 610947072,
+            "after_result_transfer": 610947072
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7053226627979163,
+          "gradient": [
+            0.27226228538012814,
+            -0.033543337519841676,
+            0.5543075428627602
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 1.4255338270543703e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 3145728,
+          "camera_sha256_float64_le": "49231234d75457dc10e18b0f3fa3d3fcaca236305235eac351b92c163db10c17"
+        },
+        "rank9": {
+          "tracing_and_lowering_seconds": 2.4859092260012403,
+          "compilation_seconds": 15.697017156999209,
+          "first_execution_seconds": 0.10521150599743123,
+          "warm_execution_seconds": [
+            0.0543317619994923,
+            0.06777612600126304,
+            0.0924903750019439,
+            0.07489270899895928,
+            0.059494977998838294
+          ],
+          "warm_execution_median_seconds": 0.06777612600126304,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 31960,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 2799672,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182714368,
+            "after_fixture_setup": 185040896,
+            "before_tracing": 185446400,
+            "after_tracing_and_lowering": 248328192,
+            "after_compilation": 652443648,
+            "after_first_execution": 657108992,
+            "after_warm_executions": 657108992,
+            "after_result_transfer": 657108992
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7053226627945899,
+          "gradient": [
+            0.2722622853805191,
+            -0.03354333752230083,
+            0.5543075428602131
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 9.701678755914785e-11,
+          "mueller_angular_rank": 9,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 884736,
+          "camera_sha256_float64_le": "8d63c588d00275dade22677f21b774ea7811bf38a032901893354991c143d980",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              1.301923439393197e-11,
+              6.709225028327866e-12,
+              4.229925106568517e-12,
+              1.102748531680809e-22
+            ],
+            "max_gradient_difference_over_peak": 4.595055030174213e-12,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              1.301923439393197e-11,
+              3.082408659220738e-10,
+              7.463561006762375e-10,
+              null
+            ]
+          }
+        }
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        20,
+        20,
+        20
+      ],
+      "cell_size_m": [
+        4000000000000.0,
+        5000000000000.0,
+        6000000000000.0
+      ],
+      "angle_count": 32,
+      "quadrature": [
+        4,
+        8
+      ],
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.788635766978813,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "forward",
+      "geometry": "sweep",
+      "ray_batch_size": null,
+      "reference": "full",
+      "reference_camera_peak_iquv": [
+        8.557036950617854e-17,
+        7.214855719784602e-19,
+        5.953787326364415e-19,
+        0.0
+      ],
+      "runs": {
+        "full": {
+          "tracing_and_lowering_seconds": 1.2043230929994024,
+          "compilation_seconds": 5.511561366998649,
+          "first_execution_seconds": 2.735971611997229,
+          "warm_execution_seconds": [
+            2.6478217339972616,
+            2.8231191630002286,
+            2.9377285789996677
+          ],
+          "warm_execution_median_seconds": 2.8231191630002286,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 236872,
+            "output_bytes": 3249,
+            "alias_bytes": 0,
+            "temporary_bytes": 287434928,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182587392,
+            "after_fixture_setup": 185249792,
+            "before_tracing": 186048512,
+            "after_tracing_and_lowering": 225472512,
+            "after_compilation": 507928576,
+            "after_first_execution": 798208000,
+            "after_warm_executions": 806277120,
+            "after_result_transfer": 806277120
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7962681657505566,
+          "gradient": null,
+          "converged": true,
+          "relative_scattering_balance_error": 7.682740471228837e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 196608000,
+          "camera_sha256_float64_le": "88a171d633ca3604959e703f38bb1cdef2170f95968135d9ab524a332534743b"
+        },
+        "rank9": {
+          "tracing_and_lowering_seconds": 1.20957606400043,
+          "compilation_seconds": 7.141479472000356,
+          "first_execution_seconds": 4.458895837997261,
+          "warm_execution_seconds": [
+            4.5839371080001,
+            4.846402938997926,
+            4.5834961929977
+          ],
+          "warm_execution_median_seconds": 4.5839371080001,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 236872,
+            "output_bytes": 3249,
+            "alias_bytes": 0,
+            "temporary_bytes": 105782720,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182595584,
+            "after_fixture_setup": 185266176,
+            "before_tracing": 185921536,
+            "after_tracing_and_lowering": 229355520,
+            "after_compilation": 515903488,
+            "after_first_execution": 627896320,
+            "after_warm_executions": 635994112,
+            "after_result_transfer": 635994112
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7962681657464413,
+          "gradient": null,
+          "converged": true,
+          "relative_scattering_balance_error": 1.699023032262863e-11,
+          "mueller_angular_rank": 9,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 13824000,
+          "camera_sha256_float64_le": "f6791be678c03b6edce049bb05453b75ead98299434115212e511beae443625f",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              1.1828800423573979e-11,
+              8.046340536883859e-12,
+              4.430308457575629e-12,
+              4.84660248501827e-23
+            ],
+            "max_gradient_difference_over_peak": null,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              1.1828800423573979e-11,
+              9.54320307508867e-10,
+              6.367428175715301e-10,
+              null
+            ]
+          }
+        }
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        20,
+        20,
+        20
+      ],
+      "cell_size_m": [
+        4000000000000.0,
+        5000000000000.0,
+        6000000000000.0
+      ],
+      "angle_count": 32,
+      "quadrature": [
+        4,
+        8
+      ],
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.788635766978813,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "gradient",
+      "geometry": "sweep",
+      "ray_batch_size": null,
+      "reference": "full",
+      "reference_camera_peak_iquv": [
+        8.557036950617854e-17,
+        7.214855719784602e-19,
+        5.953787326364415e-19,
+        0.0
+      ],
+      "runs": {
+        "full": {
+          "tracing_and_lowering_seconds": 1.9266931410020334,
+          "compilation_seconds": 11.080778838000697,
+          "first_execution_seconds": 9.80114514899833,
+          "warm_execution_seconds": [
+            9.473852579998493,
+            9.767570324998815,
+            9.833497083000111
+          ],
+          "warm_execution_median_seconds": 9.767570324998815,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 236872,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 297673264,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182624256,
+            "after_fixture_setup": 185155584,
+            "before_tracing": 185745408,
+            "after_tracing_and_lowering": 242356224,
+            "after_compilation": 645382144,
+            "after_first_execution": 952262656,
+            "after_warm_executions": 953212928,
+            "after_result_transfer": 953212928
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7962681657505566,
+          "gradient": [
+            0.2794989414795999,
+            -0.07415463402034445,
+            0.6615743049543479
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 7.682740471228837e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 196608000,
+          "camera_sha256_float64_le": "88a171d633ca3604959e703f38bb1cdef2170f95968135d9ab524a332534743b"
+        },
+        "rank9": {
+          "tracing_and_lowering_seconds": 2.607379046999995,
+          "compilation_seconds": 12.80046433300231,
+          "first_execution_seconds": 14.258886567000445,
+          "warm_execution_seconds": [
+            14.219620644002134,
+            13.136385109002731,
+            12.8504124889987
+          ],
+          "warm_execution_median_seconds": 13.136385109002731,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 236872,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 116128696,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182906880,
+            "after_fixture_setup": 185307136,
+            "before_tracing": 185720832,
+            "after_tracing_and_lowering": 248147968,
+            "after_compilation": 699232256,
+            "after_first_execution": 827396096,
+            "after_warm_executions": 829575168,
+            "after_result_transfer": 829575168
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7962681657464413,
+          "gradient": [
+            0.2794989414863772,
+            -0.0741546340273378,
+            0.6615743049693468
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 1.699023032262863e-11,
+          "mueller_angular_rank": 9,
+          "krylov_restart": 24,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 13824000,
+          "camera_sha256_float64_le": "f6791be678c03b6edce049bb05453b75ead98299434115212e511beae443625f",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              1.1828800423573979e-11,
+              8.046340536883859e-12,
+              4.430308457575629e-12,
+              4.84660248501827e-23
+            ],
+            "max_gradient_difference_over_peak": 2.26715138507623e-11,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              1.1828800423573979e-11,
+              9.54320307508867e-10,
+              6.367428175715301e-10,
+              null
+            ]
+          }
+        },
+        "restart4": {
+          "tracing_and_lowering_seconds": 2.5800643560032768,
+          "compilation_seconds": 13.208353792000707,
+          "first_execution_seconds": 10.826365021999663,
+          "warm_execution_seconds": [
+            8.940131164999912,
+            9.853746927998145,
+            10.26899361300093
+          ],
+          "warm_execution_median_seconds": 9.853746927998145,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 236872,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 133823600,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182792192,
+            "after_fixture_setup": 185454592,
+            "before_tracing": 186126336,
+            "after_tracing_and_lowering": 243179520,
+            "after_compilation": 603451392,
+            "after_first_execution": 746332160,
+            "after_warm_executions": 754577408,
+            "after_result_transfer": 754577408
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.7962681657428415,
+          "gradient": [
+            0.2794989414789761,
+            -0.0741546340304051,
+            0.6615743049529832
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 6.807157545318357e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 4,
+          "mueller_preconditioner": "diagonal",
+          "fp64_basis_bytes": 32768000,
+          "camera_sha256_float64_le": "d426e3ef2ab9e67341bbf035327004d25598a0861faf60316cd292580d197d43",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              2.562755511586528e-11,
+              1.237236968995455e-11,
+              9.035026820293374e-12,
+              0.0
+            ],
+            "max_gradient_difference_over_peak": 1.520715143041401e-11,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              2.562755511586528e-11,
+              1.4674004403625996e-09,
+              1.2985525702054883e-09,
+              null
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "thick_cloud_cases": [
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera, optically thick polarized cloud",
+      "grid_shape": [
+        12,
+        12,
+        12
+      ],
+      "cell_size_m": [
+        6666666666666.667,
+        8333333333333.333,
+        10000000000000.0
+      ],
+      "angle_count": 6,
+      "quadrature": "six signed axes",
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 112.4780910345819,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "gradient",
+      "geometry": "streamed",
+      "ray_batch_size": 64,
+      "cell_y_tau_range": [
+        3.9999999999999996,
+        7.999999999999999
+      ],
+      "albedo_range": [
+        0.99986,
+        0.9999399999831344
+      ],
+      "reference": "isotropic",
+      "reference_camera_peak_iquv": [
+        4.106015394167797e-17,
+        5.869325448055376e-19,
+        3.1233554934850117e-19,
+        5.624062788737713e-20
+      ],
+      "runs": {
+        "isotropic": {
+          "tracing_and_lowering_seconds": 2.7356881179985066,
+          "compilation_seconds": 11.40820503500072,
+          "first_execution_seconds": 0.21523292399797356,
+          "warm_execution_seconds": [
+            0.2386628339991148,
+            0.24704617699899245,
+            0.21122844100318616,
+            0.22415484299926902,
+            0.21272532200237038
+          ],
+          "warm_execution_median_seconds": 0.22415484299926902,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 64296,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 6275440,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182874112,
+            "after_fixture_setup": 184606720,
+            "before_tracing": 185421824,
+            "after_tracing_and_lowering": 240975872,
+            "after_compilation": 618905600,
+            "after_first_execution": 628629504,
+            "after_warm_executions": 630108160,
+            "after_result_transfer": 630108160
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.34767512313731813,
+          "gradient": [
+            0.02336758376576384,
+            0.05674142441999778,
+            0.03454901124607388
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 9.715968685748071e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "isotropic",
+          "fp64_basis_bytes": 2654208,
+          "camera_sha256_float64_le": "177d5663c1048bb8ea2cb3788b61ef518e8398852937bf7508b6034e44197ddd"
+        },
+        "diffusion": {
+          "tracing_and_lowering_seconds": 2.8358226500022283,
+          "compilation_seconds": 13.509087570000702,
+          "first_execution_seconds": 0.11765011099851108,
+          "warm_execution_seconds": [
+            0.13723271200069576,
+            0.08038692899935995,
+            0.10157684200021322,
+            0.11705882900059805,
+            0.08082191699941177
+          ],
+          "warm_execution_median_seconds": 0.10157684200021322,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 64296,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 6303160,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182599680,
+            "after_fixture_setup": 184463360,
+            "before_tracing": 185339904,
+            "after_tracing_and_lowering": 241754112,
+            "after_compilation": 607383552,
+            "after_first_execution": 614854656,
+            "after_warm_executions": 621731840,
+            "after_result_transfer": 621731840
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.3476751232151713,
+          "gradient": [
+            0.02336758377406464,
+            0.05674142466156673,
+            0.03454901126433522
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 6.183268194313585e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "diffusion",
+          "fp64_basis_bytes": 2654208,
+          "camera_sha256_float64_le": "8c630a096e356754a3799176808970e2dd9d8f4390a3241994062d340c0d7158",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              3.724218591795927e-10,
+              3.4697601561165766e-12,
+              1.2821240701875461e-12,
+              5.629444037073328e-13
+            ],
+            "max_gradient_difference_over_peak": 4.257364964149225e-09,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              3.724218591795927e-10,
+              2.427346846102221e-10,
+              1.6855017561735005e-10,
+              4.1099441356018576e-10
+            ]
+          }
+        },
+        "diffusion_rank9": {
+          "tracing_and_lowering_seconds": 2.3044573619990842,
+          "compilation_seconds": 10.533087138002884,
+          "first_execution_seconds": 0.18137038699933328,
+          "warm_execution_seconds": [
+            0.1408692040022288,
+            0.13929935700070928,
+            0.16854950099877897,
+            0.16829558400058886,
+            0.13780709599814145
+          ],
+          "warm_execution_median_seconds": 0.1408692040022288,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 64296,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 5284656,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182734848,
+            "after_fixture_setup": 184627200,
+            "before_tracing": 185159680,
+            "after_tracing_and_lowering": 247136256,
+            "after_compilation": 637566976,
+            "after_first_execution": 647196672,
+            "after_warm_executions": 648036352,
+            "after_result_transfer": 648167424
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.34767512321858557,
+          "gradient": [
+            0.023367583773939736,
+            0.05674142467447721,
+            0.034549011264202206
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 9.65815654007433e-11,
+          "mueller_angular_rank": 9,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "diffusion",
+          "fp64_basis_bytes": 995328,
+          "camera_sha256_float64_le": "f1fa725476b785e8d2d6dc130e9a63658c7c1b9bd9ace19915d818a05313e243",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              3.7399591872982056e-10,
+              2.2964567588498255e-12,
+              2.3418787621284115e-12,
+              7.723836628273332e-12
+            ],
+            "max_gradient_difference_over_peak": 4.4848967607863925e-09,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              3.7399591872982056e-10,
+              1.6065367114720446e-10,
+              3.0786730068451704e-10,
+              5.639018142051265e-09
+            ]
+          }
+        },
+        "diffusion_rank16": {
+          "tracing_and_lowering_seconds": 2.281112280998059,
+          "compilation_seconds": 11.933064102999197,
+          "first_execution_seconds": 0.27333871700102463,
+          "warm_execution_seconds": [
+            0.16780526699949405,
+            0.16222341599859647,
+            0.16073740299907513,
+            0.15647446699949796,
+            0.15398482700038585
+          ],
+          "warm_execution_median_seconds": 0.16073740299907513,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 64296,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 6255024,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 183357440,
+            "after_fixture_setup": 184881152,
+            "before_tracing": 185589760,
+            "after_tracing_and_lowering": 247992320,
+            "after_compilation": 690552832,
+            "after_first_execution": 702849024,
+            "after_warm_executions": 705179648,
+            "after_result_transfer": 705179648
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.34767512321722455,
+          "gradient": [
+            0.023367583774349963,
+            0.05674142466955529,
+            0.034549011264693785
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 9.321707311000684e-11,
+          "mueller_angular_rank": 16,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "diffusion",
+          "fp64_basis_bytes": 1769472,
+          "camera_sha256_float64_le": "7acf3d3bbc47c322979a6049641bf7e543a50789a6ad165f337764a9c0577aad",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              3.693043597175699e-10,
+              1.1131683246950339e-11,
+              1.6327430863629172e-12,
+              1.4394723026420937e-13
+            ],
+            "max_gradient_difference_over_peak": 4.398153837236054e-09,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              3.693043597175699e-10,
+              7.787413252083585e-10,
+              2.1464313816698593e-10,
+              1.0509298448734385e-10
+            ]
+          }
+        }
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera, optically thick polarized cloud",
+      "grid_shape": [
+        16,
+        16,
+        16
+      ],
+      "cell_size_m": [
+        5000000000000.0,
+        6250000000000.0,
+        7500000000000.0
+      ],
+      "angle_count": 6,
+      "quadrature": "six signed axes",
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 129.1988458876445,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "forward",
+      "geometry": "streamed",
+      "ray_batch_size": 64,
+      "cell_y_tau_range": [
+        4.0,
+        8.0
+      ],
+      "albedo_range": [
+        0.99986,
+        0.9999399999991094
+      ],
+      "reference": "isotropic",
+      "reference_camera_peak_iquv": [
+        3.8251086548845786e-17,
+        5.273967075674071e-19,
+        3.1799147364204207e-19,
+        5.796658398061314e-20
+      ],
+      "runs": {
+        "isotropic": {
+          "tracing_and_lowering_seconds": 1.4124452549986017,
+          "compilation_seconds": 7.224046510000335,
+          "first_execution_seconds": 0.5676352010013943,
+          "warm_execution_seconds": [
+            0.5175581069997861,
+            0.5085898180004733,
+            0.5008279909998237,
+            0.5648616309990757,
+            0.5125939549980103
+          ],
+          "warm_execution_median_seconds": 0.5125939549980103,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 129528,
+            "output_bytes": 3249,
+            "alias_bytes": 0,
+            "temporary_bytes": 13108272,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182657024,
+            "after_fixture_setup": 184811520,
+            "before_tracing": 185335808,
+            "after_tracing_and_lowering": 224370688,
+            "after_compilation": 490622976,
+            "after_first_execution": 508690432,
+            "after_warm_executions": 522657792,
+            "after_result_transfer": 522657792
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.35299293016047073,
+          "gradient": null,
+          "converged": true,
+          "relative_scattering_balance_error": 6.89048009868918e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "isotropic",
+          "fp64_basis_bytes": 6291456,
+          "camera_sha256_float64_le": "c60ddd3880018afad6b3af3a32e5a45f7fea788b84b27b16284db32f65d3cbaf"
+        },
+        "diffusion": {
+          "tracing_and_lowering_seconds": 1.5609430149997934,
+          "compilation_seconds": 7.094446510000125,
+          "first_execution_seconds": 0.16739312099889503,
+          "warm_execution_seconds": [
+            0.11707254100110731,
+            0.10505424100119853,
+            0.10382749600103125,
+            0.11299465100091766,
+            0.09194154999931925
+          ],
+          "warm_execution_median_seconds": 0.10505424100119853,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 129528,
+            "output_bytes": 3249,
+            "alias_bytes": 0,
+            "temporary_bytes": 12977400,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182816768,
+            "after_fixture_setup": 184971264,
+            "before_tracing": 185634816,
+            "after_tracing_and_lowering": 225652736,
+            "after_compilation": 504655872,
+            "after_first_execution": 520806400,
+            "after_warm_executions": 521801728,
+            "after_result_transfer": 521801728
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.3529929302185569,
+          "gradient": null,
+          "converged": true,
+          "relative_scattering_balance_error": 7.797345497887697e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "diffusion",
+          "fp64_basis_bytes": 6291456,
+          "camera_sha256_float64_le": "f185956a1cfdc1832ea485a1f83fdacc214adc4331b3f6cccf938d63cc2f27d3",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              2.23815039339105e-10,
+              5.151728846398058e-12,
+              4.954282578635962e-13,
+              8.517905438851681e-13
+            ],
+            "max_gradient_difference_over_peak": null,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              2.23815039339105e-10,
+              3.7364515771947866e-10,
+              5.959489716261e-11,
+              5.620809711080606e-10
+            ]
+          }
+        }
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera, optically thick polarized cloud",
+      "grid_shape": [
+        16,
+        16,
+        16
+      ],
+      "cell_size_m": [
+        5000000000000.0,
+        6250000000000.0,
+        7500000000000.0
+      ],
+      "angle_count": 6,
+      "quadrature": "six signed axes",
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 129.1988458876445,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "platform": "cpu",
+      "operation": "gradient",
+      "geometry": "streamed",
+      "ray_batch_size": 64,
+      "cell_y_tau_range": [
+        4.0,
+        8.0
+      ],
+      "albedo_range": [
+        0.99986,
+        0.9999399999991094
+      ],
+      "reference": "isotropic",
+      "reference_camera_peak_iquv": [
+        3.8251086548845786e-17,
+        5.273967075674071e-19,
+        3.1799147364204207e-19,
+        5.796658398061314e-20
+      ],
+      "runs": {
+        "isotropic": {
+          "tracing_and_lowering_seconds": 2.7094711370009463,
+          "compilation_seconds": 12.403208024999913,
+          "first_execution_seconds": 0.9408184059975611,
+          "warm_execution_seconds": [
+            0.9589659590019437,
+            0.8989122060011141,
+            0.9839608319998661,
+            0.9260465039988048,
+            0.9387886980002804
+          ],
+          "warm_execution_median_seconds": 0.9387886980002804,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 129528,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 15250288,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 182632448,
+            "after_fixture_setup": 184614912,
+            "before_tracing": 185503744,
+            "after_tracing_and_lowering": 240738304,
+            "after_compilation": 630009856,
+            "after_first_execution": 651120640,
+            "after_warm_executions": 653561856,
+            "after_result_transfer": 653561856
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.35299293016047073,
+          "gradient": [
+            0.029822441159626643,
+            0.07261220061821366,
+            0.04599878967330151
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 6.89048009868918e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "isotropic",
+          "fp64_basis_bytes": 6291456,
+          "camera_sha256_float64_le": "c60ddd3880018afad6b3af3a32e5a45f7fea788b84b27b16284db32f65d3cbaf"
+        },
+        "diffusion": {
+          "tracing_and_lowering_seconds": 2.8207556449997355,
+          "compilation_seconds": 11.86252864099879,
+          "first_execution_seconds": 0.23105307999867364,
+          "warm_execution_seconds": [
+            0.2819080599983863,
+            0.21516888499900233,
+            0.1955453539994778,
+            0.2723186040020664,
+            0.27946876300120493
+          ],
+          "warm_execution_median_seconds": 0.2723186040020664,
+          "compiler_executable_buffer_estimates": {
+            "argument_bytes": 129528,
+            "output_bytes": 3281,
+            "alias_bytes": 0,
+            "temporary_bytes": 14923896,
+            "host_argument_bytes": 0,
+            "host_output_bytes": 0,
+            "host_alias_bytes": 0,
+            "host_temporary_bytes": 0
+          },
+          "process_peak_rss_bytes": {
+            "before_fixture_setup": 183320576,
+            "after_fixture_setup": 185106432,
+            "before_tracing": 185683968,
+            "after_tracing_and_lowering": 242515968,
+            "after_compilation": 639418368,
+            "after_first_execution": 656437248,
+            "after_warm_executions": 657879040,
+            "after_result_transfer": 657879040
+          },
+          "allocator_peak_in_use_bytes": null,
+          "observable": 0.3529929302185569,
+          "gradient": [
+            0.029822441204770404,
+            0.07261220088773382,
+            0.04599878974456378
+          ],
+          "converged": true,
+          "relative_scattering_balance_error": 7.797345497887697e-11,
+          "mueller_angular_rank": null,
+          "krylov_restart": 8,
+          "mueller_preconditioner": "diffusion",
+          "fp64_basis_bytes": 6291456,
+          "camera_sha256_float64_le": "f185956a1cfdc1832ea485a1f83fdacc214adc4331b3f6cccf938d63cc2f27d3",
+          "parity": {
+            "camera_iquv_differences_over_peak_i": [
+              2.23815039339105e-10,
+              5.151728846398058e-12,
+              4.954282578635962e-13,
+              8.517905438851681e-13
+            ],
+            "max_gradient_difference_over_peak": 3.711775072211164e-09,
+            "camera_relative_tolerance_per_component": 5e-09,
+            "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+            "gradient_tolerance": 5e-08,
+            "pass": true,
+            "camera_differences_over_own_peak": [
+              2.23815039339105e-10,
+              3.7364515771947866e-10,
+              5.959489716261e-11,
+              5.620809711080606e-10
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "independent_high_depth": {
+    "jax_version": "0.12.1",
+    "backend": "cpu",
+    "dtype": "float64",
+    "grid_shape": [
+      4,
+      4,
+      4
+    ],
+    "angular_rule": "six signed axes, equal solid angles",
+    "cell_tau_range": [
+      8.0,
+      24.0
+    ],
+    "albedo_range": [
+      0.99986,
+      0.9999388468109245
+    ],
+    "phase_p11_linear_slope": 0.45,
+    "tol": 1e-12,
+    "timing_scope": "radiation + fixed-extinction JVP + VJP, five warm runs",
+    "runs": {
+      "gmres_diagonal_1": {
+        "linear_solver": "gmres",
+        "restart": 24,
+        "maxiter": 1,
+        "mueller_preconditioner": "diagonal",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.8267667449981673,
+        "compilation_seconds": 7.696233749000385,
+        "first_execution_seconds": 0.00824315199861303,
+        "warm_median_seconds": 0.0011861710008815862,
+        "compiler_estimated_temporary_bytes": 487664,
+        "solver_relative_residual": 0.022411116972129125,
+        "invalidated": [
+          "radiation",
+          "jvp",
+          "adjoint",
+          "voxel_vjp"
+        ],
+        "relative_errors": {},
+        "dense_relative_residuals": {}
+      },
+      "gmres_isotropic_1": {
+        "linear_solver": "gmres",
+        "restart": 24,
+        "maxiter": 1,
+        "mueller_preconditioner": "isotropic",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.2954926410020562,
+        "compilation_seconds": 8.818317072000355,
+        "first_execution_seconds": 0.006754434998583747,
+        "warm_median_seconds": 0.003176144000462955,
+        "compiler_estimated_temporary_bytes": 463792,
+        "solver_relative_residual": 4.847932604116221e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 6.803971875090933e-13,
+          "jvp": 1.1053150899641296e-11,
+          "adjoint": 1.6067406080245529e-12,
+          "voxel_vjp": 1.9882989232524525e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 4.877843030248356e-13,
+          "tangent": 2.4517773973555254e-12,
+          "adjoint": 2.4713400437282878e-12
+        }
+      },
+      "gmres_diagonal_48": {
+        "linear_solver": "gmres",
+        "restart": 24,
+        "maxiter": 48,
+        "mueller_preconditioner": "diagonal",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.8823356540015084,
+        "compilation_seconds": 9.427264631998696,
+        "first_execution_seconds": 0.11016591400039033,
+        "warm_median_seconds": 0.1011573200012208,
+        "compiler_estimated_temporary_bytes": 487664,
+        "solver_relative_residual": 9.802461558031821e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 3.1989738029621346e-11,
+          "jvp": 2.2657362303634666e-10,
+          "adjoint": 1.1208342921743072e-11,
+          "voxel_vjp": 8.647286031212343e-10
+        },
+        "dense_relative_residuals": {
+          "forward": 9.74036144562032e-13,
+          "tangent": 5.466750640537785e-11,
+          "adjoint": 2.6708401573314775e-12
+        }
+      },
+      "gmres_isotropic_48": {
+        "linear_solver": "gmres",
+        "restart": 24,
+        "maxiter": 48,
+        "mueller_preconditioner": "isotropic",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 2.2507502930020564,
+        "compilation_seconds": 10.199836937998043,
+        "first_execution_seconds": 0.009254669002984883,
+        "warm_median_seconds": 0.004331678999733413,
+        "compiler_estimated_temporary_bytes": 463792,
+        "solver_relative_residual": 4.847932604116221e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 6.803971875090933e-13,
+          "jvp": 1.1053150899641296e-11,
+          "adjoint": 1.6067406080245529e-12,
+          "voxel_vjp": 1.9882989232524525e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 4.877843030248356e-13,
+          "tangent": 2.4517773973555254e-12,
+          "adjoint": 2.4713400437282878e-12
+        }
+      },
+      "source_iteration_diagonal_48": {
+        "linear_solver": "source_iteration",
+        "restart": 24,
+        "maxiter": 48,
+        "mueller_preconditioner": "diagonal",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.860402507998515,
+        "compilation_seconds": 9.090853543999401,
+        "first_execution_seconds": 0.04968355800156132,
+        "warm_median_seconds": 0.026345498001319356,
+        "compiler_estimated_temporary_bytes": 130992,
+        "solver_relative_residual": 0.05284434494705307,
+        "invalidated": [
+          "radiation",
+          "jvp",
+          "adjoint",
+          "voxel_vjp"
+        ],
+        "relative_errors": {},
+        "dense_relative_residuals": {}
+      },
+      "source_iteration_isotropic_48": {
+        "linear_solver": "source_iteration",
+        "restart": 24,
+        "maxiter": 48,
+        "mueller_preconditioner": "isotropic",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.81960537499981,
+        "compilation_seconds": 6.163539033001143,
+        "first_execution_seconds": 0.025849549998383736,
+        "warm_median_seconds": 0.029015939999226248,
+        "compiler_estimated_temporary_bytes": 131696,
+        "solver_relative_residual": 8.066681200261105e-13,
+        "invalidated": [
+          "jvp"
+        ],
+        "relative_errors": {
+          "radiation": 7.480955923999042e-13,
+          "adjoint": 2.8546723169908642e-12,
+          "voxel_vjp": 2.424259909145489e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 8.109566464012903e-13,
+          "adjoint": 2.549142257789539e-12
+        }
+      },
+      "gmres_isotropic_48_restart4": {
+        "linear_solver": "gmres",
+        "restart": 4,
+        "maxiter": 48,
+        "mueller_preconditioner": "isotropic",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.6120491250003397,
+        "compilation_seconds": 9.342729306001274,
+        "first_execution_seconds": 0.005884538000827888,
+        "warm_median_seconds": 0.0028242559965292457,
+        "compiler_estimated_temporary_bytes": 208368,
+        "solver_relative_residual": 8.226038677320007e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 6.76646819886565e-13,
+          "jvp": 1.1397935886544263e-11,
+          "adjoint": 7.768705556129418e-12,
+          "voxel_vjp": 2.125163621367307e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 8.236254932114474e-13,
+          "tangent": 2.4766788382501398e-12,
+          "adjoint": 2.642710164390331e-12
+        }
+      },
+      "gmres_diffusion_48_restart4": {
+        "linear_solver": "gmres",
+        "restart": 4,
+        "maxiter": 48,
+        "mueller_preconditioner": "diffusion",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.5802874529981636,
+        "compilation_seconds": 8.579207905000658,
+        "first_execution_seconds": 0.00499112299803528,
+        "warm_median_seconds": 0.002447864000714617,
+        "compiler_estimated_temporary_bytes": 220664,
+        "solver_relative_residual": 6.862125598139925e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 6.867698448750308e-13,
+          "jvp": 1.3223445406418738e-11,
+          "adjoint": 3.810184124177104e-12,
+          "voxel_vjp": 2.5200457255883217e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 6.87319702404201e-13,
+          "tangent": 2.4994625750371716e-12,
+          "adjoint": 2.5199920991217366e-12
+        }
+      },
+      "gmres_diffusion_48_rank4": {
+        "linear_solver": "gmres",
+        "restart": 24,
+        "maxiter": 48,
+        "mueller_preconditioner": "diffusion",
+        "mueller_angular_rank": 4,
+        "lowering_seconds": 1.9700648409998394,
+        "compilation_seconds": 11.032422407999547,
+        "first_execution_seconds": 0.017663981001533102,
+        "warm_median_seconds": 0.0026153460021305364,
+        "compiler_estimated_temporary_bytes": 236336,
+        "solver_relative_residual": 5.54637109048994e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 9.333902202785519e-13,
+          "jvp": 1.3527915901322944e-11,
+          "adjoint": 1.9581579211681696e-12,
+          "voxel_vjp": 2.1683449415131632e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 5.554363455445007e-13,
+          "tangent": 3.463477239879778e-12,
+          "adjoint": 2.4787044315386043e-12
+        }
+      },
+      "source_iteration_isotropic_512": {
+        "linear_solver": "source_iteration",
+        "restart": 24,
+        "maxiter": 512,
+        "mueller_preconditioner": "isotropic",
+        "mueller_angular_rank": null,
+        "lowering_seconds": 1.3542629240000679,
+        "compilation_seconds": 6.816640363998886,
+        "first_execution_seconds": 0.07013176400141674,
+        "warm_median_seconds": 0.06168168299700483,
+        "compiler_estimated_temporary_bytes": 131696,
+        "solver_relative_residual": 8.066681200261105e-13,
+        "invalidated": [],
+        "relative_errors": {
+          "radiation": 7.480955923999042e-13,
+          "jvp": 1.3045502722866044e-11,
+          "adjoint": 2.8546723169908642e-12,
+          "voxel_vjp": 2.424259909145489e-11
+        },
+        "dense_relative_residuals": {
+          "forward": 8.109566464012903e-13,
+          "tangent": 2.6718925504134745e-12,
+          "adjoint": 2.549142257789539e-12
+        }
+      }
+    },
+    "checks": {
+      "gmres_diagonal_1_accurate_or_rejected": true,
+      "gmres_isotropic_1_accurate": true,
+      "gmres_diagonal_48_accurate": true,
+      "gmres_isotropic_48_accurate": true,
+      "source_iteration_diagonal_48_accurate_or_rejected": true,
+      "source_iteration_isotropic_48_accurate_or_rejected": true,
+      "gmres_isotropic_48_restart4_accurate": true,
+      "gmres_diffusion_48_restart4_accurate": true,
+      "gmres_diffusion_48_rank4_accurate": true,
+      "source_iteration_isotropic_512_accurate_or_rejected": true
+    }
+  },
+  "independent_mueller_rank9": {
+    "jax_version": "0.12.1",
+    "backend": "cpu",
+    "dtype": "float64",
+    "grid_shape": [
+      2,
+      2,
+      2
+    ],
+    "angles": 8,
+    "linear_solver": "gmres",
+    "finite_depth_oblique_sweep": true,
+    "mueller_angular_rank": 9,
+    "finite_depth": {
+      "converged": true,
+      "relative_residual": 4.681338507271126e-11,
+      "peak_camera_optical_depth": 2.273036301073962,
+      "angular_conservation_error": 0.0034602076124565784,
+      "angular_conservation_reference_error": 5.551115123125783e-16,
+      "camera_peak_iquv": [
+        1.0874422439246292,
+        0.07419902324245362,
+        0.06527214761459312,
+        0.00557223522953916
+      ],
+      "radiation_relative_errors_iquv": [
+        5.606984388266687e-11,
+        1.214918847921966e-10,
+        3.272633867742356e-10,
+        2.5460648401469373e-09
+      ],
+      "camera_relative_errors_iquv": [
+        1.491953548682171e-11,
+        2.4945184379147033e-11,
+        2.6446021764754245e-11,
+        9.907539555204375e-11
+      ],
+      "contrast_relative_errors_iquv": [
+        2.1706128826467434e-11,
+        5.029775663807866e-11,
+        1.7591219969976818e-11,
+        9.907539555204375e-11
+      ],
+      "radiation_jvp_relative_errors_iquv": [
+        6.09661079601295e-11,
+        3.232195144551089e-10,
+        3.079592899910829e-10,
+        1.008406159294052e-09
+      ],
+      "camera_jvp_relative_errors_iquv": [
+        4.364687262887782e-12,
+        2.3005207168002533e-11,
+        1.805471395093201e-11,
+        2.4093042550255306e-10
+      ],
+      "camera_projected_vjp_relative_errors": {
+        "voxel_absorption": 1.915604193902632e-12,
+        "scattering_scale": 1.7243465130817262e-10,
+        "thermal_intensity_scale": 4.388618435548176e-11,
+        "stellar_luminosity_scale": 3.4599018951053375e-13,
+        "phase_mixture": 1.5806113060408663e-10
+      }
+    },
+    "rayleigh": {
+      "legacy_and_tabulated_converged": true,
+      "matched_rayleigh_stokes_relative_errors": [
+        1.8300411708584464e-11,
+        7.662337599922358e-10,
+        5.051576501923205e-10
+      ],
+      "matched_rayleigh_circular_peak": 4.0160720648948985e-18,
+      "conservative_equilibrium_converged": true,
+      "conservative_equilibrium_absolute_error": 4.039489739822604e-12,
+      "conservative_angular_conservation_error": 1.1102230246251565e-16
+    },
+    "resources": {
+      "tracing_and_lowering_seconds": 1.2065108880015032,
+      "compilation_seconds": 5.516958600997896,
+      "first_execution_seconds": 0.005677369001205079,
+      "warm_execution_median_seconds": 0.0012509780026448425,
+      "measured_path_array_bytes": 912,
+      "compiler_estimated_forward_temporary_bytes": 71744,
+      "linux_process_peak_rss_bytes": 745799680,
+      "rss_scope": "process high-water mark including references, compiler and forward/derivative checks"
+    },
+    "checks": {
+      "finite_depth_converges_and_generates_circular_polarization": true,
+      "independent_radiation_and_camera_agree": true,
+      "implicit_derivatives_agree": true,
+      "recovers_legacy_rayleigh": true,
+      "conservative_quadrature_and_equilibrium": true
+    }
+  },
+  "tutorial": {
+    "products_residuals": [
+      3.893592222037242e-12,
+      6.303714314621526e-11
+    ],
+    "dense-modes_residuals": [
+      1.794281697528771e-11,
+      7.792788071787222e-11
+    ],
+    "peak_relative_difference": 1.65622343323624e-11
+  },
+  "baseline_checks": {
+    "default": {
+      "finite_depth_converges_and_generates_circular_polarization": true,
+      "independent_radiation_and_camera_agree": true,
+      "implicit_derivatives_agree": true,
+      "recovers_legacy_rayleigh": true,
+      "conservative_quadrature_and_equilibrium": true
+    },
+    "restricted": {
+      "finite_depth_converges_and_generates_circular_polarization": true,
+      "independent_radiation_and_camera_agree": true,
+      "implicit_derivatives_agree": true,
+      "recovers_legacy_rayleigh": true,
+      "conservative_quadrature_and_equilibrium": true
+    }
+  },
+  "cuda_target_exports": {
+    "scope": "CPU-only jax.export, CUDA target. A 3-cubed, eight-direction solve with nine scattering cells. The sparse flag indicates active-cell restriction. No CUDA execution or VRAM measurement.",
+    "records": [
+      {
+        "operation": "forward",
+        "sparse": false,
+        "rank": null,
+        "sweep": true,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 92808
+      },
+      {
+        "operation": "jvp",
+        "sparse": false,
+        "rank": null,
+        "sweep": true,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 113965
+      },
+      {
+        "operation": "value_and_grad",
+        "sparse": false,
+        "rank": null,
+        "sweep": true,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 203013
+      },
+      {
+        "operation": "forward",
+        "sparse": true,
+        "rank": 9,
+        "sweep": true,
+        "preconditioner": "diffusion",
+        "linear_solver": "gmres",
+        "export_bytes": 121911
+      },
+      {
+        "operation": "jvp",
+        "sparse": true,
+        "rank": 9,
+        "sweep": true,
+        "preconditioner": "diffusion",
+        "linear_solver": "gmres",
+        "export_bytes": 148867
+      },
+      {
+        "operation": "value_and_grad",
+        "sparse": true,
+        "rank": 9,
+        "sweep": true,
+        "preconditioner": "diffusion",
+        "linear_solver": "gmres",
+        "export_bytes": 246404
+      },
+      {
+        "operation": "forward",
+        "sparse": false,
+        "rank": 9,
+        "sweep": false,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 107261
+      },
+      {
+        "operation": "jvp",
+        "sparse": false,
+        "rank": 9,
+        "sweep": false,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 131030
+      },
+      {
+        "operation": "value_and_grad",
+        "sparse": false,
+        "rank": 9,
+        "sweep": false,
+        "preconditioner": "diagonal",
+        "linear_solver": "gmres",
+        "export_bytes": 190112
+      },
+      {
+        "operation": "forward",
+        "sparse": false,
+        "rank": null,
+        "sweep": false,
+        "preconditioner": "diffusion",
+        "linear_solver": "bicgstab",
+        "export_bytes": 94769
+      },
+      {
+        "operation": "jvp",
+        "sparse": false,
+        "rank": null,
+        "sweep": false,
+        "preconditioner": "diffusion",
+        "linear_solver": "bicgstab",
+        "export_bytes": 121614
+      },
+      {
+        "operation": "value_and_grad",
+        "sparse": false,
+        "rank": null,
+        "sweep": false,
+        "preconditioner": "diffusion",
+        "linear_solver": "bicgstab",
+        "export_bytes": 169879
+      }
+    ]
+  }
+}

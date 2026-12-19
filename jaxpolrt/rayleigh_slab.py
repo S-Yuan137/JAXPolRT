@@ -1,11 +1,13 @@
 """Self-consistent polarized Rayleigh scattering in a plane-parallel slab."""
 
+from operator import index
 from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.scipy.sparse.linalg import gmres
 from jax.typing import ArrayLike
+
+from ._krylov import _solve_scattering_linear
 
 
 class RayleighSlabResult(NamedTuple):
@@ -18,51 +20,13 @@ class RayleighSlabResult(NamedTuple):
         return jnp.all(jnp.isfinite(self.emergent))
 
 
-def _solve_scattering_linear(operator, rhs, inverse, tol, maxiter):
-    """Check the actual linear equations in primal, JVP and VJP solves."""
-    def krylov(matvec, vector, preconditioner):
-        scale = jnp.max(jnp.abs(vector))
+def _nonnegative(value):
+    return jnp.all(jnp.isfinite(value) & (value >= 0))
 
-        def apply_inverse(value):
-            return jnp.einsum("dij,dj->di", preconditioner, value)
 
-        def nonzero(value):
-            normalized = value / scale
-            solution, _ = gmres(
-                lambda x: matvec(apply_inverse(x)), normalized,
-                tol=tol, maxiter=maxiter, restart=24, solve_method="incremental",
-            )
-            physical = apply_inverse(solution)
-            # GMRES's stopping logic is not an acceptance test. Re-evaluate
-            # A x - b (or A^T x - b in reverse mode) in the unpreconditioned
-            # equations and return the residual before invalidating output.
-            residual = jnp.linalg.norm(matvec(physical) - normalized) / jnp.linalg.norm(normalized)
-            valid = jnp.isfinite(residual) & (residual <= tol)
-            return scale * jnp.where(valid, physical, jnp.nan), residual
-
-        def zero_or_invalid(value):
-            zero = jnp.all(value == 0)
-            return jnp.where(zero, jnp.zeros_like(value), jnp.nan), jnp.where(
-                zero, jnp.asarray(0, dtype=value.dtype), jnp.inf,
-            )
-
-        return lax.cond(jnp.isfinite(scale) & (scale > 0), nonzero, zero_or_invalid, vector)
-
-    # The implicit JVP invokes solve with db - dA x. The VJP invokes
-    # transpose_solve. Neither derivative includes the preconditioner or
-    # residual gate, which are numerical controls, not model coefficients.
-    solution, residual = lax.custom_linear_solve(
-        operator,
-        rhs,
-        solve=lambda matvec, vector: krylov(matvec, vector, inverse),
-        transpose_solve=lambda matvec, vector: krylov(matvec, vector, inverse.swapaxes(-1, -2)),
-        has_aux=True,
-    )
-    residual = lax.stop_gradient(residual)
-    # A tangent with an easier right-hand side could otherwise converge
-    # even though the primal state being differentiated was invalid.
-    usable = jnp.isfinite(residual) & (residual <= tol)
-    return solution * jnp.where(usable, 1, jnp.nan), residual
+def _normalized_weights(weights):
+    tolerance = max(1e-10, 32 * jnp.finfo(weights.dtype).eps)
+    return jnp.all(weights > 0) & (jnp.abs(weights.sum() - 1) <= tolerance)
 
 
 def _exponential_integrals(tau):
@@ -116,7 +80,7 @@ def _phase_defect(mu, weights, angular_shape):
     mixed, mixed_low = _two_product(weights, legendre)
     mixed_low += weights * (legendre_low - three_mu_sq_low - 3 * mu_sq_low)
     cross = -0.25 * (_compensated_sum(mixed, zero) + jnp.sum(mixed_low))
-    anisotropy = 1 - 0.125 * ((angular_shape**2 + 1) @ weights)
+    anisotropy = 1 - 0.125 * jnp.dot(angular_shape**2 + 1, weights, precision=lax.Precision.HIGHEST)
     return jnp.stack((isotropic, cross, 0.5 * cross, anisotropy)).reshape(2, 2)
 
 
@@ -148,7 +112,8 @@ def solve_rayleigh_slab(
     """Solve a 1D slab with LTE emission and coherent Rayleigh scattering.
 
     Use nonzero direction cosines and quadrature weights for integration in
-    mu on [-1, 1], such as an even-order Gauss-Legendre rule. The slab is
+    mu on [-1, 1], with positive weights summing to 2, such as an even-order
+    Gauss-Legendre rule. Invalid data give NaN Stokes and infinite residual. The slab is
     axisymmetric and uses Stokes (I, Q) with Q = I_theta - I_phi and U = V = 0.
     The low boundary supplies incident radiation for positive mu, the high
     boundary for negative mu. Each incident array broadcasts to (angles, 2).
@@ -184,6 +149,10 @@ def solve_rayleigh_slab(
     dtype = jnp.promote_types(jnp.result_type(*inputs, *boundaries, 0.0), jnp.float32)
     if tol is None:
         tol = 1e-10 if dtype == jnp.float64 else 1e-6
+    if not jnp.issubdtype(dtype, jnp.floating):
+        raise ValueError("Rayleigh transport requires real inputs")
+    if not 0 < tol < float("inf") or index(maxiter) < 0:
+        raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     mu, weights, ds, absorption, scattering, thermal_intensity = (
         value.astype(dtype) for value in inputs
     )
@@ -201,7 +170,11 @@ def solve_rayleigh_slab(
     i, q = jnp.moveaxis(incident, -1, 0)
     boundary = 0.5 * jnp.stack((i + q, i - q), axis=-1)
     zero_boundary = jnp.zeros_like(boundary)
-    abs_mu = jnp.abs(mu)
+    valid_mu = (jnp.abs(mu) > 0) & (jnp.abs(mu) <= 1)
+    valid = jnp.all(valid_mu) & _normalized_weights(0.5 * weights)
+    valid &= _nonnegative(ds) & _nonnegative(absorption) & _nonnegative(scattering)
+    valid &= _nonnegative(thermal_intensity) & _nonnegative(boundary)
+    abs_mu = jnp.where(valid_mu, jnp.abs(mu), 1)
     angular_shape = 2 - 3 * mu**2
     ones = jnp.ones_like(mu)
     phase = 1.5 * jnp.stack((ones, angular_shape, ones, -ones), axis=-1).reshape(-1, 2, 2)
@@ -245,9 +218,9 @@ def solve_rayleigh_slab(
     # functions in thick cells and emissivities times ds in thin cells.
     thermal = jnp.stack((thermal_intensity / 3, jnp.zeros_like(thermal_intensity)), axis=-1)
     eye = jnp.eye(2, dtype=dtype)
-    angular_response = jnp.einsum("aij,ajk->aik", projection, phase)
+    angular_response = jnp.einsum("aij,ajk->aik", projection, phase, precision=lax.Precision.HIGHEST)
     mean_blocks = eye - jnp.einsum(
-        "da,aij->dij", source_scattering[:, None] * average_source, angular_response,
+        "da,aij->dij", source_scattering[:, None] * average_source, angular_response, precision=lax.Precision.HIGHEST,
     )
 
     # In thick scattering-dominated cells, express q - omega P(mean) as a
@@ -260,24 +233,25 @@ def solve_rayleigh_slab(
     escape = abs_mu * extinguished
     flux_blocks = (
         absorption_loss[:, None, None] * eye + normal_tau[:, None, None] * defect
-        + jnp.einsum("da,aij->dij", escape, angular_response)
+        + jnp.einsum("da,aij->dij", escape, angular_response, precision=lax.Precision.HIGHEST)
     )
     local = jnp.where(balanced[:, None, None], flux_blocks, mean_blocks)
     inflow_coeff = jnp.where(balanced[:, None], escape, source_scattering[:, None] * mean)
     thermal_coeff = jnp.where(balanced, absorption_loss, source_absorption)
 
     def source(moments):
-        return jnp.einsum("aij,dj->dai", phase, moments)
+        return jnp.einsum("aij,dj->dai", phase, moments, precision=lax.Precision.HIGHEST)
 
     def inflow(entering):
-        return jnp.einsum("aij,da,daj->di", projection, inflow_coeff, entering)
+        return jnp.einsum("aij,da,daj->di", projection, inflow_coeff, entering, precision=lax.Precision.HIGHEST)
 
     def operator(moments):
         _, entering = sweep(source(moments), zero_boundary)
-        return jnp.einsum("dij,dj->di", local, moments) - inflow(entering)
+        return jnp.einsum("dij,dj->di", local, moments, precision=lax.Precision.HIGHEST) - inflow(entering)
 
     _, entering = sweep(jnp.zeros((ds.size, mu.size, 2), dtype=dtype), boundary)
     rhs = thermal_coeff[:, None] * thermal + inflow(entering)
+    rhs *= jnp.where(valid, 1, jnp.nan)
     preconditioner = _local_preconditioner(local)
     moments, residual = _solve_scattering_linear(operator, rhs, preconditioner, tol, maxiter)
     exiting, _ = sweep(source(moments), boundary)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
@@ -13,26 +14,24 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 import numpy as np
 
+from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
-from .coupled import render_lte_pair
-from .dust import _LIGHT_SPEED, _render_thermal_dust_pair, planck_nu, render_thermal_dust
+from .coupled import _planck_boundary, _render_triplet_channel
+from .dust import _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
-from .line_model import prepare_cloud_line, render_cloud_line
-from .molecular import gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
+from .line_model import _line_spectrum, _render_line_images, prepare_cloud_line
+from .molecular import _map_channels, gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .oblique import ObliqueCamera, prepare_oblique_camera
 from .parameters import _bind_parameters
 from .projection import ConservativeProjection, prepare_conservative_projection, project_column
-from .stokes import propagation_matrix
-from .zeeman import _triplet_lte_terms, render_zeeman_triplet
 
 if TYPE_CHECKING:
     from .config import ForwardConfig, NonlocalExcitationConfig, ObliqueConfig
 
 
 _AXES = {"x": (1, 2, 0), "y": (2, 0, 1), "z": (0, 1, 2)}
-_MASS_PER_H2_KG = 2.8 * 1.6735575e-27
 
 
 @dataclass(frozen=True, eq=False)
@@ -49,7 +48,11 @@ class _NonlocalGeometry:
     spacing: np.ndarray
     directions: np.ndarray
     weights: np.ndarray
-    paths: RayPaths
+
+    @cached_property
+    def paths(self) -> RayPaths:
+        """Materialize explicit paths when requested by callers comparing geometry."""
+        return cell_center_ray_paths(self.shape, self.spacing, self.directions)
 
 
 def _cell_size_value(config, fields):
@@ -127,10 +130,10 @@ def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, Arr
 
 
 def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayLike]):
-    """Prepare fixed open-boundary paths for each configured non-local line group.
+    """Prepare fixed open-boundary geometry for each configured non-local line group.
 
     Supply the same SI fields and configuration as render_forward. Models
-    with identical angular rules share paths. Call outside JIT and reuse
+    with identical angular rules share directions and weights. Call outside JIT and reuse
     until the cloud grid or excitation angular rule changes.
     """
     lines = tuple(line for line in config.lines if line.mode in _NONLOCAL_LINE_MODES)
@@ -157,7 +160,7 @@ def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayL
             else:
                 directions = np.asarray(settings.directions, dtype=np.float64)
                 weights = np.asarray(settings.weights_sr, dtype=np.float64)
-            rules[key] = directions, weights, cell_center_ray_paths(shape, spacing, directions)
+            rules[key] = directions, weights
         geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *rules[key])
     return geometries
 
@@ -252,18 +255,42 @@ def _vector_field(fields, name, shape, dtype):
         raise ValueError(f"{name} must broadcast to the density grid {shape} with a final XYZ axis") from error
 
 
-def _boundary(frequency: Array, temperature) -> Array:
-    intensity = planck_nu(frequency, jnp.asarray(temperature, dtype=frequency.dtype))
-    zero = jnp.zeros_like(intensity)
-    return jnp.stack((intensity, zero, zero, zero), axis=-1)
+def _prepare_spectra(config, prepared, dtype):
+    """Build differentiable channel grids and boundaries once for all views and tiles."""
+    observation = config.observation
+    spectra = {}
+    if config.dust is not None and observation.dust_frequencies_hz is not None:
+        frequency = jnp.asarray(observation.dust_frequencies_hz, dtype=dtype)
+        spectra["dust"] = {
+            "frequency_hz": frequency,
+            "boundary_iquv": _planck_boundary(frequency, config.dust.background_temperature_k),
+        }
+    if config.zeeman is not None:
+        line = config.zeeman
+        rest = jnp.asarray(line.rest_frequency_hz, dtype=dtype)
+        velocity = jnp.linspace(
+            observation.line_velocity_min_m_s, observation.line_velocity_max_m_s, observation.line_channels, dtype=dtype,
+        )
+        offsets = radio_frequency_offset(rest, -velocity)
+        frequency = rest + offsets
+        spectra["zeeman"] = {
+            "frequency_hz": frequency,
+            "frequency_offset_hz": offsets,
+            "velocity_receding_m_s": velocity,
+            "boundary_iquv": _planck_boundary(frequency, line.background_temperature_k),
+        }
+    for line, state in zip(config.lines, prepared, strict=True):
+        velocity = jnp.linspace(line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype)
+        spectra["line_" + line.name] = _line_spectrum(line, state, velocity)
+    return spectra
 
 
-def _render_dust(dust, frequency, density, temperature, field, alignment, ds, *, output_contrast):
+def _render_dust(dust, spectrum, density, temperature, field, alignment, ds, *, output_contrast):
+    frequency, boundary = spectrum["frequency_hz"], spectrum["boundary_iquv"]
     kappa_i, kappa_p = (
         jnp.broadcast_to(jnp.asarray(value, dtype=density.dtype), frequency.shape)
         for value in (dust.kappa_i_m2_kg, dust.kappa_p_m2_kg)
     )
-    boundary = _boundary(frequency, dust.background_temperature_k)
 
     if output_contrast:
         def image(band):
@@ -273,8 +300,7 @@ def _render_dust(dust, frequency, density, temperature, field, alignment, ds, *,
                 dust.background_temperature_k,
             )
 
-        absolute, contrast = lax.map(checkpoint(image), (frequency, kappa_i, kappa_p, boundary))
-        return absolute, boundary, contrast
+        return lax.map(checkpoint(image), (frequency, kappa_i, kappa_p, boundary))
 
     def image(band):
         nu, opacity, dichroic_opacity, incident = band
@@ -283,21 +309,12 @@ def _render_dust(dust, frequency, density, temperature, field, alignment, ds, *,
             alignment, stokes_in=incident,
         )
 
-    return lax.map(checkpoint(image), (frequency, kappa_i, kappa_p, boundary)), boundary, None
+    return lax.map(checkpoint(image), (frequency, kappa_i, kappa_p, boundary)), None
 
 
-def _render_zeeman(line, observation, run, density, temperature, velocity, field, ds, *, continuum=None):
+def _render_zeeman(line, spectrum, run, density, temperature, velocity, field, ds, *, output_contrast, continuum=None):
     dtype = density.dtype
     rest = jnp.asarray(line.rest_frequency_hz, dtype=dtype)
-    channel_velocity = jnp.linspace(
-        observation.line_velocity_min_m_s,
-        observation.line_velocity_max_m_s,
-        observation.line_channels,
-        dtype=dtype,
-    )
-    frequency_offset = radio_frequency_offset(rest, -channel_velocity)
-    frequency = rest + frequency_offset
-    boundary = _boundary(frequency, line.background_temperature_k)
     if line.sigma_velocity_m_s is None:
         _, sigma = gaussian_doppler_offsets(
             rest, 0.0, temperature,
@@ -322,43 +339,32 @@ def _render_zeeman(line, observation, run, density, temperature, velocity, field
     # Convert the coefficient so the public relation is V=C B_los dI/dnu
     # for the receding-positive B_los.
     coefficient = jnp.asarray(-line.coefficient_hz_per_t, dtype=dtype)
-    compute_contrast = observation.output_contrast or continuum is not None
+    compute_contrast = output_contrast or continuum is not None
 
     def spectrum_channel(channel):
         nu, channel_velocity_receding, incident = channel
         detuning = radio_frequency_offset(rest, velocity - channel_velocity_receding)
-        if compute_contrast:
-            eta, _, attenuation_minus = _triplet_lte_terms(
-                nu, None, sigma, strength, field, coefficient, temperature, detuning,
-                stable_modes=True,
-            )
-            matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
-            return render_lte_pair(
-                matrix, nu, temperature, ds, incident, continuum=continuum,
-                background_temperature_k=line.background_temperature_k,
-                unpolarized_background=True, dispersion=False,
-                attenuation_minus=attenuation_minus,
-            )
-        return render_zeeman_triplet(
-            nu, None, sigma, strength, field, coefficient, temperature, ds,
-            stokes_in=incident, detuning_hz=detuning,
+        return _render_triplet_channel(
+            nu, detuning, sigma, strength, field, coefficient, temperature, ds, incident,
+            direct=compute_contrast, continuum=continuum, background=line.background_temperature_k,
         )
 
-    rendered = lax.map(
-        checkpoint(spectrum_channel), (frequency, channel_velocity, boundary),
-        batch_size=min(run.channel_batch_size, observation.line_channels),
+    channels = spectrum["frequency_hz"], spectrum["velocity_receding_m_s"], spectrum["boundary_iquv"]
+
+    def spectrum_block(data):
+        # Explicit channel and ray axes keep the matrix response's early
+        # skip scalar across the whole coupled line and dust block.
+        nu, channel_v, incident = data
+        volume_shape = (nu.size,) + (1,) * density.ndim
+        boundary_shape = (nu.size,) + (1,) * (density.ndim - 1) + (4,)
+        return spectrum_channel((
+            nu.reshape(volume_shape), channel_v.reshape(volume_shape), incident.reshape(boundary_shape),
+        ))
+
+    coupled = continuum is not None
+    return _map_channels(
+        spectrum_block if coupled else spectrum_channel, channels, run.channel_batch_size, batched=coupled,
     )
-    cube, contrast = rendered if compute_contrast else (rendered, None)
-    outputs = {
-        "zeeman_iquv": cube,
-        "zeeman_boundary_iquv": boundary,
-        "line_frequency_hz": frequency,
-        "line_frequency_offset_hz": frequency_offset,
-        "line_velocity_receding_m_s": channel_velocity,
-    }
-    if contrast is not None:
-        outputs["zeeman_contrast_iquv"] = contrast
-    return outputs
 
 
 def _beam(observation, pixel_size):
@@ -395,7 +401,7 @@ def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges)
         outputs[stem + "_receiver_iquv"] = contrast
 
 
-def _render_transport(config, fields, density, prepared, orient, ds, velocity, field, los_variance):
+def _render_transport(config, fields, density, prepared, spectra, orient, ds, velocity, field, los_variance):
     outputs = {}
     observation = config.observation
     dtype, shape = density.dtype, density.shape
@@ -407,12 +413,11 @@ def _render_transport(config, fields, density, prepared, orient, ds, velocity, f
         ))
         alignment = orient(_scalar_field(fields, "dust_alignment", dust.alignment, shape, dtype))
         if observation.dust_frequencies_hz is not None:
-            frequency = jnp.asarray(observation.dust_frequencies_hz, dtype=dtype)
-            cube, boundary, contrast = _render_dust(
-                dust, frequency, camera_density, dust_temperature, field, alignment, ds,
+            cube, contrast = _render_dust(
+                dust, spectra["dust"], camera_density, dust_temperature, field, alignment, ds,
                 output_contrast=observation.output_contrast,
             )
-            outputs.update(dust_iquv=cube, dust_boundary_iquv=boundary, dust_frequency_hz=frequency)
+            outputs["dust_iquv"] = cube
             if contrast is not None:
                 outputs["dust_contrast_iquv"] = contrast
 
@@ -431,24 +436,30 @@ def _render_transport(config, fields, density, prepared, orient, ds, velocity, f
         temperature = _scalar_field(
             fields, "gas_temperature_k", fields.get("temperature_k", line.temperature_k), shape, dtype,
         )
-        products = _render_zeeman(
-            line, observation, config.run, camera_density, orient(temperature), velocity, field, ds,
-            continuum=line_continuum(line),
+        cube, contrast = _render_zeeman(
+            line, spectra["zeeman"], config.run, camera_density, orient(temperature), velocity, field, ds,
+            output_contrast=observation.output_contrast, continuum=line_continuum(line),
         )
-        outputs.update(products)
+        outputs["zeeman_iquv"] = cube
+        if contrast is not None:
+            outputs["zeeman_contrast_iquv"] = contrast
     for line, state in zip(config.lines, prepared, strict=True):
-        channels = jnp.linspace(line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype)
-        products = render_cloud_line(
-            line, state, channels, velocity, field, ds, orient=orient,
+        prefix = "line_" + line.name
+        products = _render_line_images(
+            line, state, spectra[prefix], velocity, field, ds, orient=orient,
             channel_batch_size=config.run.channel_batch_size, velocity_variance=los_variance,
             output_contrast=observation.output_contrast, continuum=line_continuum(line),
         )
-        prefix = "line_" + line.name
         outputs.update({prefix + "_" + key: value for key, value in products.items()})
     return outputs
 
 
-def _apply_observation(config, outputs, pixel_size):
+def _apply_observation(config, outputs, pixel_size, spectra):
+    for stem, spectrum in spectra.items():
+        for key, value in spectrum.items():
+            # The original triplet API uses line_* coordinates and zeeman_* intensities.
+            prefix = "line" if stem == "zeeman" and key != "boundary_iquv" else stem
+            outputs[prefix + "_" + key] = value
     outputs["pixel_size_m"] = pixel_size
     observation = config.observation
     beam = _beam(observation, pixel_size)
@@ -475,7 +486,7 @@ def _apply_observation(config, outputs, pixel_size):
     return outputs
 
 
-def _render_view(config, fields, density, cell_size, world_velocity, world_field, variance, prepared, los_axis):
+def _render_view(config, fields, density, cell_size, world_velocity, world_field, variance, prepared, spectra, los_axis):
     axes, sign = _view(None, los_axis)
 
     def orient(value):
@@ -489,13 +500,13 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
     velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
     los_variance = None if variance is None else orient(variance[..., axes[2]])
     products = _render_transport(
-        config, fields, density, prepared, orient, cell_size[axes[2]], velocity, field, los_variance,
+        config, fields, density, prepared, spectra, orient, cell_size[axes[2]], velocity, field, los_variance,
     )
     pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
-    return _apply_observation(config, products, pixel_size)
+    return _apply_observation(config, products, pixel_size, spectra)
 
 
-def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, geometry):
+def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry):
     camera = geometry.camera
     basis = jnp.asarray(camera.basis, dtype=density.dtype)
     world_los_velocity = None if world_velocity is None else world_velocity @ -basis[2]
@@ -505,8 +516,6 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     count = nx * ny
     batch = min(geometry.settings.ray_batch_size, count)
     padding = (-count) % batch
-    stems = ("dust", "zeeman", *(f"line_{line.name}" for line in config.lines))
-    images = {f"{stem}_{product}" for stem in stems for product in ("iquv", "contrast_iquv")}
 
     def ray_tiles(value):
         flat = jnp.asarray(value).reshape(count, nsub, nseg)
@@ -523,12 +532,9 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         velocity = None if world_los_velocity is None else orient(world_los_velocity)
         los_variance = None if world_los_variance is None else orient(world_los_variance)
         products = _render_transport(
-            config, fields, density, prepared, orient, lengths, velocity, field, los_variance,
+            config, fields, density, prepared, spectra, orient, lengths, velocity, field, los_variance,
         )
-        return {
-            key: product.mean(axis=-2) if key in images else product
-            for key, product in products.items()
-        }
+        return {key: product.mean(axis=-2) for key, product in products.items()}
 
     # Bound material gathers and transport intermediates separately from the
     # output cube. Reverse-mode AD recomputes each pixel tile as needed.
@@ -537,18 +543,15 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     ))
     outputs = {}
     for name, value in tiles.items():
-        if name in images:
-            pixels = jnp.moveaxis(value, 0, -3)
-            pixels = pixels.reshape(*pixels.shape[:-3], count + padding, 4)[..., :count, :]
-            outputs[name] = pixels.reshape(*pixels.shape[:-2], nx, ny, 4)
-        else:
-            outputs[name] = value[0]
+        pixels = jnp.moveaxis(value, 0, -3)
+        pixels = pixels.reshape(*pixels.shape[:-3], count + padding, 4)[..., :count, :]
+        outputs[name] = pixels.reshape(*pixels.shape[:-2], nx, ny, 4)
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:
         outputs["column_density_kg_m2"] = project_column(density, geometry.projection)
     pixel_size = jnp.asarray(camera.pixel_size_m, dtype=density.dtype)
-    return _apply_observation(config, outputs, pixel_size)
+    return _apply_observation(config, outputs, pixel_size, spectra)
 
 
 def render_forward(
@@ -721,15 +724,16 @@ def render_forward(
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
 
+    spectra = _prepare_spectra(config, prepared, dtype)
     if oblique is not None:
-        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, camera)
+        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, spectra, camera)
         add_illumination(products, 0)
         outputs.update(products)
         return outputs
 
     views = config.observation.los_axes or (config.observation.los_axis,)
     for index, los_axis in enumerate(views):
-        products = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, los_axis)
+        products = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, spectra, los_axis)
         add_illumination(products, index)
         prefix = view_product_prefix(los_axis) if len(views) > 1 else ""
         outputs.update({prefix + key: value for key, value in products.items()})

@@ -2,7 +2,7 @@
 
 English · [简体中文](nonlocal_cartesian.zh-CN.md)
 
-M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md)
+M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md) · [Rate equations and collision data](references/excitation.md)
 
 ## Model assumptions
 
@@ -75,6 +75,8 @@ $$
 
 The stable limits at zero optical depth are $\beta=1$ and $\gamma=1/2$. Emissivity and opacity enter independently, so a transparent segment can still emit. At the boundary the input is $[\exp(h\nu_0/k_B T_{\rm bg})-1]^{-1}$ with the physical zero-temperature limit.
 
+During upstream propagation, the solver evaluates $T=\exp(-\tau)$ explicitly, preserving small transmitted signals and $dT/d\tau=-T$ even if $1-T$ rounds to one. For $0\leq\tau<1/4$ it evaluates $\beta$ as $\sum_{k=0}^{p}(-\tau)^k/(k+1)!$ with $p=12$ in FP64 and $p=6$ in FP32. The first omitted term bounds the absolute truncation error by $1.8\times10^{-19}$ and $1.6\times10^{-9}$, respectively, before roundoff. At larger depths it reuses $T$ in $(1-T)/\tau$. The target chord still uses the separate joint evaluation of $\beta,\gamma$ for its mean occupation. [Formal solution](references/README.md) · [Implementation](../jaxpolrt/nonlocal_transport.py)
+
 The Gaussian and angular average of $n_{\rm mean}$ is $\bar n$. For a fixed $\bar n$ the downward and upward radiative rates are $A_{ul}(1+\bar n)$ and $A_{ul}r\,\bar n$. The net downward contribution to the rate equations is $A_{ul}(f_u-\Delta\bar n)$. The local segment contributes $\Delta\gamma Q=f_u(1-\beta)$ ray by ray. Substituting this identity gives the same radiative balance through
 
 $$
@@ -93,22 +95,37 @@ The JVP and VJP differentiate the converged rate equations $F(f,\theta)=0$. The 
 
 Use FP64 for quantitative convergence and derivative checks. Applications should verify angle, frequency, spatial and iteration convergence separately. Match the forward observable and its discretization before interpreting a comparison of JVPs or VJPs. An exact solve of the discrete balance equations certifies the stated model at its sampling resolution.
 
+### Local rate blocks in the implicit solve
+
+Strongly coupled rotational levels can make GMRES apply the expensive radiation operator many times. The Cartesian solver automatically constructs a block diagonal right preconditioner $P$ with one normalized rate matrix per cell. Each block uses the supplied collision rates, spontaneous emission and the blackbody bath. In this auxiliary calculation the escape factor is one and the photon occupation is the background occupation. Empty cells use identity blocks. The converged populations, both derivative operators and the residual tests still include the complete spatial and spectral exchange.
+
+Writing $J=F_f$, the tangent calculation solves $J P^{-1} y=b$ and returns $P^{-1}y$. The adjoint solves $J^T P^{-T} z=g$ and returns $P^{-T}z$. The two applications use the same pivoted LU factors with opposite solve orientations. A block falls back to the identity if any factor is nonfinite or a pivot magnitude is at most $\sqrt{\epsilon}$ in the normalized system. This check protects the numerical solve. The physical rates, including their density and temperature dependence, are differentiated through $F$. The preconditioner itself is held fixed because it cancels out of the exact solution. After the original relative residual test at unit right-hand-side scale, a nonfinite rescaled vector invalidates the whole derivative.
+
+This is automatic for Python, TOML and CLI runs. Factoring the blocks adds $O(N L^2)$ storage for $N$ cells with $L$ levels, and can save repeated full-grid transport evaluations in a JVP or VJP. Forward-only runs do not need the factors. The gain depends on the rate hierarchy and radiation coupling. [Rate model and GMRES references](references/excitation.md#non-local-transport-and-differentiation) · [Independent three- and six-level CO checks](../benchmarks/results/extreme_multiline_report.json) · [Transpose and overflow regression](../tests/test_population_integrity.py)
+
+The [independent SciPy benchmark](../benchmarks/nonlocal_cartesian.py) solves the full rate equations on a $2\times2\times3$ cloud. With `--levels 6 --streamed`, all five CO lines share one excitation state. Four peak optical depths exceed one and the fifth is about 0.27. The largest errors across lines in the spectrum and its directional derivative were $7.59\times10^{-11}$ and $3.44\times10^{-9}$ or less, each relative to the corresponding reference peak. The projected adjoint for a population in a different cell agreed within $6.05\times10^{-10}$. This comparison uses the same discrete angular and spectral grids on both sides.
+
+For a weak response, vary `linear_tolerance` independently of the nonlinear tolerance. Right preconditioning changes the intermediate GMRES iterates. Agreement with a previous approximate solution can be worse than the residual target, particularly if the observable samples an ill-conditioned mode. Compare the same quantity after tightening the tolerance on both calculations. [Residual and gradient comparisons](../benchmarks/results/extreme_multiline_report.json)
+
 ## Low-level Python API
 
-Prepare the geometric paths once outside JIT. The forward and reverse calculations use JAX arrays for the material properties, coefficients and radiation fields.
+Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
+
+For multiple streamed batches with more than one target per batch, the oblique solver groups targets by distance to the upstream box boundary. Rays of similar lengths finish together. Empty tail steps can then be skipped for the entire batch. The solver restores the cell order before angular accumulation. The per-direction permutation uses $O(N)$ additional space for $N$ voxels. Segment order, chord lengths and quadrature are unchanged. The reverse pass recomputes local attenuation from the saved incident state. [Scaling and independent checks](../benchmarks/extreme.md#streamed-co-transport)
+
+With generated paths and a fixed host NumPy array of signed coordinate unit vectors, each direction propagates through every column once per spectral tile and evaluates the same full-cell average occupation at each layer. `ray_batch_size` bounds the number of columns in a block in this case. General quadratures and dynamic direction arrays use target-ray blocks. Choose the angular rule by convergence of the excitation and camera observables. Six signed axes are useful for transport checks, while a molecular cloud can require finer angular sampling.
 
 ```python
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from jaxpolrt import cell_center_ray_paths, solve_nonlocal_cartesian
+from jaxpolrt import solve_nonlocal_cartesian
 
 jax.config.update("jax_enable_x64", True)
 shape = (2, 2, 2)
 directions = np.concatenate((np.eye(3), -np.eye(3)))
 angle_weights = np.full(6, 4 * np.pi / 6)
-paths = cell_center_ray_paths(shape, 1e14, directions)
 
 
 def populations(molecule_density_m3):
@@ -126,7 +143,7 @@ def populations(molecule_density_m3):
         channel_velocity_m_s=jnp.linspace(-1200, 1200, 81),
         directions=directions,
         angle_weights=angle_weights,
-        paths=paths,
+        cell_size_m=1e14,
     )
 
 
@@ -161,6 +178,7 @@ The `[lines.<name>.nonlocal_excitation]` table is required for `mode = "nonlocal
 | `polar_order`, `azimuth_count` | `4`, `8` | Gauss–Legendre nodes in direction cosine and uniform azimuths over the full sphere. |
 | `directions`, `weights_sr` | Generated rule | Optional paired arrays of unit XYZ directions and strictly positive weights summing to $4\pi$. The pair overrides the generated rule. |
 | `ray_batch_size` | `64` | Maximum number of target rays in a spectral transport block. |
+| `spectral_batch_size` | `64` | Maximum excitation channels per profile and transport tile. The full grid and quadrature weights are retained. |
 | `minimum_profile_coverage` | `0.995` | Lower endpoint of the profile area acceptance interval. The upper endpoint is `2 - minimum_profile_coverage`. |
 | `max_iterations` | `500` | Maximum number of global population iterations. |
 | `tolerance` | `2e-10` in FP64, `2e-5` in FP32 | Relative population update target. |
@@ -171,6 +189,6 @@ On the command line, a change like `--set lines.co.nonlocal_excitation.channels=
 
 ## Working memory and scaling
 
-With $N$ cells, $A$ directions, $L$ padded segments per path, $C$ excitation channels, $T$ radiative transitions and $B$ rays per block, the padded geometry stores $O(ANL)$ indices and lengths. The radiation sweeps stage one direction and transition at a time. They advance the remote recurrence one segment at a time for the current ray block. The radiation state for a segment scales with $BC$, and profiles for one direction scale with $NC$. The nonlinear balance also stores the collision and rate blocks for the retained levels and the population and occupation fields. Changing `ray_batch_size` bounds spectral working sets while the path table size stays fixed.
+With $N$ cells, $A$ directions, $L$ padded segments per path, $C$ excitation channels, $T$ radiative transitions and $B$ rays per block, the open-grid solver stores one characteristic template per direction, $O(AL)$. It translates each template to blocks of $B$ voxel centres and truncates it at each target's exact box exit. A live path block uses $O(BL)$ storage. Explicit `paths` still use $O(ANL)$ indices and lengths. The radiation sweeps stage one direction and transition at a time. For a tile of $S$ channels the per-segment radiation state scales with $BS$ and the profile for one direction scales with $NS$. The tiles retain the original spectral weights and are combined before profile normalization. The rate and population fields still scale with the whole grid.
 
 A transport pass scales approximately as $O(TANLC)$, plus independent dense rate solves in each cell. The implicit tangent and adjoint solves repeatedly apply the linearized radiation and rate operators, and their cost depends on conditioning and the linear tolerance. Checkpointing recomputes transport intermediates in the reverse pass. It does not save every nonlinear iterate. Static path storage, compilations and actual peak memory remain important when increasing grid side length or angular resolution. For a larger cloud, quantify performance at the same angular and spectral accuracy as the independent reference. [Tutorial and convergence workflow](tutorials/nonlocal-3d.md)

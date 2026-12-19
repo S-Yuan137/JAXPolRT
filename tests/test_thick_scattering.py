@@ -8,14 +8,16 @@ from jaxpolrt import (
     cell_center_ray_paths,
     prepare_aligned_material,
     render_aligned_rays,
+    render_mueller_cartesian,
     render_rayleigh_cartesian,
     solve_aligned_cartesian,
+    solve_mueller_cartesian,
     solve_rayleigh_cartesian,
 )
 from jaxpolrt.cartesian_rays import RayPaths
 
 
-@pytest.mark.parametrize("model", ["rayleigh", "aligned"])
+@pytest.mark.parametrize("model", ["rayleigh", "aligned", "mueller", "mueller_isotropic"])
 def test_thick_cartesian_scattering_requires_resolved_local_loss(model):
     shape = (1, 1, 1)
     identity = jnp.eye(3)
@@ -36,6 +38,18 @@ def test_thick_cartesian_scattering_requires_resolved_local_loss(model):
             )
             extinction, source = aligned_cartesian_sources(material, intensity, result.moments, directions[2])
             image = render_aligned_rays(extinction, source, camera_path, incident_stokes=intensity * unit_stokes)
+        elif model.startswith("mueller"):
+            alpha = jnp.broadcast_to(absorption, shape)
+            table = jnp.tile(jnp.diag(unit_stokes), (2, 1, 1))
+            boundary = intensity * unit_stokes
+            result = solve_mueller_cartesian(
+                alpha, scattering, intensity, directions, weights, volume_paths, [-1., 1.], table,
+                incident_stokes=boundary, mueller_preconditioner="diagonal" if model == "mueller" else "isotropic",
+            )
+            image = render_mueller_cartesian(
+                alpha, scattering, intensity, result.intensity, directions, weights, directions[2],
+                camera_path, [-1., 1.], table, incident_stokes=boundary,
+            )
         else:
             alpha = jnp.broadcast_to(absorption, shape)
             result = solve_rayleigh_cartesian(

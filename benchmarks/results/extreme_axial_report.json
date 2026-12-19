@@ -1,0 +1,521 @@
+{
+  "baseline_commit": "8476c22e6f08af0eab84e6d062b113a38ce7033b",
+  "driver_sha256": "0e36d68e7198a97f3623b7a75284369a5007b3c7e541ece29d38454cd61c772d",
+  "isolated_runtime_file": "jaxpolrt/streamed_cartesian.py",
+  "before_sha256": "1f57f4050d564be0bedd83c3ee44e95265a3098f90fa886d3e4ea3ad56835bbf",
+  "after_sha256": "e7e40227111912721a1df2f74480b934245ebfdbb9d452146bd2cddb82c28f54",
+  "scope": "Isolated scalar_sweep_axis change only, prior to other work on oblique directions. The same cell-centre affine transfer across half of a homogeneous cell is applied twice to advance the radiation to its exit. The target-dependent incident bath is evaluated separately.",
+  "measurement": "AMD EPYC 9V74, CPU 3, OPENBLAS_NUM_THREADS=1, one process per measurement, nine synchronized warm evaluations per process on a shared host. CPU compiler temporary estimates are separate from cumulative Linux process peak RSS including compilation. No GPU measurements.",
+  "reproduction": "Use the solver_resources.py driver from 8476c22 with each package checkout on PYTHONPATH and flags --fixture <rayleigh-cartesian or mueller-cartesian> --geometry streamed --cartesian-axes --operation gradient --size <12 or 24> --repeats 9. Compare full output cameras and gradients using _compare_cartesian. The timing fixtures generate zero V.",
+  "cases": [
+    {
+      "fixture": "rayleigh-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        12,
+        12,
+        12
+      ],
+      "cell_size_m": [
+        6666666666666.667,
+        8333333333333.333,
+        10000000000000.0
+      ],
+      "angle_count": 6,
+      "geometry": "streamed",
+      "quadrature": "six signed axes",
+      "krylov_restart": 24,
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.8587676449369805,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "operation": "gradient",
+      "before": {
+        "host_geometry_seconds": 0.0029564040000877867,
+        "tracing_and_lowering_seconds": 1.383343694999894,
+        "compilation_seconds": 6.582122546999926,
+        "first_execution_seconds": 0.024424548000297364,
+        "warm_execution_seconds": [
+          0.015473283999654086,
+          0.014724703999945632,
+          0.013955454000097234,
+          0.014926803999969707,
+          0.013987992000238592,
+          0.014542293999966205,
+          0.015208121000341634,
+          0.015252356000019063,
+          0.016219261000060214
+        ],
+        "warm_execution_median_seconds": 0.014926803999969707,
+        "observable": 0.7948664509637038,
+        "gradient": [
+          0.2828714399338302,
+          -0.0622158369084818,
+          0.6605127361687237
+        ],
+        "relative_scattering_balance_error": 5.738144946929985e-11,
+        "converged": true,
+        "temporary_bytes": 3464560,
+        "process_peak_rss_bytes": 590565376
+      },
+      "after": {
+        "host_geometry_seconds": 0.00290455699996528,
+        "tracing_and_lowering_seconds": 1.544076953000058,
+        "compilation_seconds": 7.799491168000259,
+        "first_execution_seconds": 0.018927550000171323,
+        "warm_execution_seconds": [
+          0.012435826000000816,
+          0.011272272000041994,
+          0.011142018000100506,
+          0.011389975999918533,
+          0.011449294000158261,
+          0.011559356999896409,
+          0.011508050999964325,
+          0.020288769000217144,
+          0.030970023999998375
+        ],
+        "warm_execution_median_seconds": 0.011508050999964325,
+        "observable": 0.7948664509637038,
+        "gradient": [
+          0.2828714399338302,
+          -0.06221583690848177,
+          0.6605127361687237
+        ],
+        "relative_scattering_balance_error": 5.7381450678822374e-11,
+        "converged": true,
+        "temporary_bytes": 3461736,
+        "process_peak_rss_bytes": 589578240
+      },
+      "comparison": {
+        "camera_iquv_differences_over_peak_i": [
+          1.3948518500574345e-16,
+          1.0461388875430758e-16,
+          8.17296005893028e-18,
+          0.0
+        ],
+        "max_gradient_difference_over_peak": 4.202125726844263e-17,
+        "camera_relative_tolerance_per_component": 5e-09,
+        "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+        "gradient_tolerance": 5e-08,
+        "pass": true,
+        "difference_over_each_peak": [
+          1.3948518500574345e-16,
+          3.2120349366480785e-15,
+          2.268254609992649e-15,
+          null
+        ]
+      }
+    },
+    {
+      "fixture": "rayleigh-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        24,
+        24,
+        24
+      ],
+      "cell_size_m": [
+        3333333333333.3335,
+        4166666666666.6665,
+        5000000000000.0
+      ],
+      "angle_count": 6,
+      "geometry": "streamed",
+      "quadrature": "six signed axes",
+      "krylov_restart": 24,
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.7627933999021415,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "operation": "gradient",
+      "before": {
+        "host_geometry_seconds": 0.004443528000138031,
+        "tracing_and_lowering_seconds": 1.2869412850000117,
+        "compilation_seconds": 7.45789952999985,
+        "first_execution_seconds": 0.1990359360002003,
+        "warm_execution_seconds": [
+          0.15632411499973387,
+          0.1223410640000111,
+          0.12138055500008704,
+          0.11624733999997261,
+          0.11643475700020645,
+          0.16123606599967388,
+          0.11235570999997435,
+          0.1123004480000418,
+          0.11159661400006371
+        ],
+        "warm_execution_median_seconds": 0.11643475700020645,
+        "observable": 0.7996832825582642,
+        "gradient": [
+          0.2806276011774578,
+          -0.0664408585718959,
+          0.6673237505104056
+        ],
+        "relative_scattering_balance_error": 5.603231323322454e-11,
+        "converged": true,
+        "temporary_bytes": 28208048,
+        "process_peak_rss_bytes": 643760128
+      },
+      "after": {
+        "host_geometry_seconds": 0.005862260999947466,
+        "tracing_and_lowering_seconds": 1.4038486240001475,
+        "compilation_seconds": 7.289920656000049,
+        "first_execution_seconds": 0.17622385100003157,
+        "warm_execution_seconds": [
+          0.11933072800002265,
+          0.10488259400017341,
+          0.10487399099974937,
+          0.10334434300011708,
+          0.10563850400012598,
+          0.10680099900037021,
+          0.10773609500029124,
+          0.10684056699983557,
+          0.10683602000017345
+        ],
+        "warm_execution_median_seconds": 0.10680099900037021,
+        "observable": 0.7996832825582642,
+        "gradient": [
+          0.2806276011774578,
+          -0.06644085857189588,
+          0.6673237505104056
+        ],
+        "relative_scattering_balance_error": 5.603231602160485e-11,
+        "converged": true,
+        "temporary_bytes": 28198312,
+        "process_peak_rss_bytes": 596185088
+      },
+      "comparison": {
+        "camera_iquv_differences_over_peak_i": [
+          1.4420987544393513e-16,
+          1.0815740658295134e-16,
+          9.013117215245945e-18,
+          0.0
+        ],
+        "max_gradient_difference_over_peak": 2.079618445649502e-17,
+        "camera_relative_tolerance_per_component": 5e-09,
+        "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+        "gradient_tolerance": 5e-08,
+        "pass": true,
+        "difference_over_each_peak": [
+          1.4420987544393513e-16,
+          5.314354901139831e-15,
+          3.6962260367284586e-15,
+          null
+        ]
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        12,
+        12,
+        12
+      ],
+      "cell_size_m": [
+        6666666666666.667,
+        8333333333333.333,
+        10000000000000.0
+      ],
+      "angle_count": 6,
+      "geometry": "streamed",
+      "quadrature": "six signed axes",
+      "krylov_restart": 24,
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.8587676449369805,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "operation": "gradient",
+      "before": {
+        "host_geometry_seconds": 0.002720412999678956,
+        "tracing_and_lowering_seconds": 1.4562186559996917,
+        "compilation_seconds": 6.551809235000292,
+        "first_execution_seconds": 0.051344227000299725,
+        "warm_execution_seconds": [
+          0.03237316899958387,
+          0.033446591000029,
+          0.029108708999956434,
+          0.033911519999946904,
+          0.03280611099989983,
+          0.03188474499984295,
+          0.030567070999950374,
+          0.02832245299987335,
+          0.033041751000382646
+        ],
+        "warm_execution_median_seconds": 0.03237316899958387,
+        "observable": 0.7948018820768137,
+        "gradient": [
+          0.2828887488586938,
+          -0.06233188205720699,
+          0.6604624211000486
+        ],
+        "relative_scattering_balance_error": 2.243224133456107e-11,
+        "converged": true,
+        "temporary_bytes": 12486576,
+        "process_peak_rss_bytes": 650530816
+      },
+      "after": {
+        "host_geometry_seconds": 0.004126376999920467,
+        "tracing_and_lowering_seconds": 1.342628784000226,
+        "compilation_seconds": 5.877481058000285,
+        "first_execution_seconds": 0.0558689479998975,
+        "warm_execution_seconds": [
+          0.031079165999926772,
+          0.02578062000020509,
+          0.0264221610000277,
+          0.025951934999739024,
+          0.025691958999686904,
+          0.02625239999997575,
+          0.026647254999716097,
+          0.025685609999982262,
+          0.027065235000009125
+        ],
+        "warm_execution_median_seconds": 0.02625239999997575,
+        "observable": 0.7948018820768137,
+        "gradient": [
+          0.2828887488586938,
+          -0.062331882057207015,
+          0.6604624211000486
+        ],
+        "relative_scattering_balance_error": 2.2432246900513752e-11,
+        "converged": true,
+        "temporary_bytes": 12482088,
+        "process_peak_rss_bytes": 626499584
+      },
+      "comparison": {
+        "camera_iquv_differences_over_peak_i": [
+          2.789897574942124e-16,
+          1.9071565453705923e-17,
+          1.9071565453705925e-18,
+          0.0
+        ],
+        "max_gradient_difference_over_peak": 4.2024458514081644e-17,
+        "camera_relative_tolerance_per_component": 5e-09,
+        "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+        "gradient_tolerance": 5e-08,
+        "pass": true,
+        "difference_over_each_peak": [
+          2.789897574942124e-16,
+          5.8595700203995e-16,
+          5.334503586586819e-16,
+          null
+        ]
+      }
+    },
+    {
+      "fixture": "mueller-cartesian in a nonuniform finite-depth cloud with an oblique Stokes camera",
+      "grid_shape": [
+        24,
+        24,
+        24
+      ],
+      "cell_size_m": [
+        3333333333333.3335,
+        4166666666666.6665,
+        5000000000000.0
+      ],
+      "angle_count": 6,
+      "geometry": "streamed",
+      "quadrature": "six signed axes",
+      "krylov_restart": 24,
+      "linear_solver": "gmres",
+      "nominal_camera_peak_optical_depth": 2.7627933999021415,
+      "jax": "0.12.1",
+      "precision": "float64",
+      "operation": "gradient",
+      "before": {
+        "host_geometry_seconds": 0.005803414000183693,
+        "tracing_and_lowering_seconds": 1.5301170120001188,
+        "compilation_seconds": 7.689133796000078,
+        "first_execution_seconds": 0.6703534110001783,
+        "warm_execution_seconds": [
+          0.4190767519999099,
+          0.40249104199983776,
+          0.43539940100026797,
+          0.4143820690001121,
+          0.4109141349999845,
+          0.48944010100012747,
+          0.4450012410002273,
+          0.44935791299985794,
+          0.4162771559999783
+        ],
+        "warm_execution_median_seconds": 0.4190767519999099,
+        "observable": 0.7996175911113412,
+        "gradient": [
+          0.28064616088151473,
+          -0.06655952221774562,
+          0.6672730760612116
+        ],
+        "relative_scattering_balance_error": 2.1005956974242707e-11,
+        "converged": true,
+        "temporary_bytes": 99476144,
+        "process_peak_rss_bytes": 690585600
+      },
+      "after": {
+        "host_geometry_seconds": 0.0052197899999555375,
+        "tracing_and_lowering_seconds": 1.650339097000142,
+        "compilation_seconds": 7.593946351999875,
+        "first_execution_seconds": 0.5448486959999173,
+        "warm_execution_seconds": [
+          0.40046559800020987,
+          0.46736376099988775,
+          0.48693761300000915,
+          0.46212586000001465,
+          0.4786415179996766,
+          0.5057734410002013,
+          0.46188552399962646,
+          0.40905199400003767,
+          0.4672228729996277
+        ],
+        "warm_execution_median_seconds": 0.4672228729996277,
+        "observable": 0.7996175911113412,
+        "gradient": [
+          0.28064616088151473,
+          -0.06655952221774565,
+          0.6672730760612116
+        ],
+        "relative_scattering_balance_error": 2.1005956107562624e-11,
+        "converged": true,
+        "temporary_bytes": 99475560,
+        "process_peak_rss_bytes": 716455936
+      },
+      "comparison": {
+        "camera_iquv_differences_over_peak_i": [
+          2.884399031618761e-16,
+          1.5210698018302063e-17,
+          2.253436743452157e-18,
+          0.0
+        ],
+        "max_gradient_difference_over_peak": 4.159552754543147e-17,
+        "camera_relative_tolerance_per_component": 5e-09,
+        "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+        "gradient_tolerance": 5e-08,
+        "pass": true,
+        "difference_over_each_peak": [
+          2.884399031618761e-16,
+          7.477525698365259e-16,
+          9.34967771369459e-16,
+          null
+        ]
+      },
+      "reverse_order_repeat": {
+        "measurement": "Repeat with the optimized process first to investigate shared host timing variations.",
+        "before": {
+          "host_geometry_seconds": 0.0038434749999396445,
+          "tracing_and_lowering_seconds": 1.7800172239999483,
+          "compilation_seconds": 6.986663760000283,
+          "first_execution_seconds": 0.5432925469999645,
+          "warm_execution_seconds": [
+            0.40914390699981595,
+            0.3903031820000251,
+            0.4185533380000379,
+            0.3865895539997837,
+            0.41270928299991283,
+            0.4786354510001729,
+            0.4466385430000628,
+            0.3950776169999699,
+            0.47940149299984114
+          ],
+          "warm_execution_median_seconds": 0.41270928299991283,
+          "observable": 0.7996175911113412,
+          "gradient": [
+            0.28064616088151473,
+            -0.06655952221774562,
+            0.6672730760612116
+          ],
+          "relative_scattering_balance_error": 2.1005956974242707e-11,
+          "converged": true,
+          "temporary_bytes": 99476144,
+          "process_peak_rss_bytes": 734887936
+        },
+        "after": {
+          "host_geometry_seconds": 0.003789974000028451,
+          "tracing_and_lowering_seconds": 1.7454008999998223,
+          "compilation_seconds": 8.674705380999967,
+          "first_execution_seconds": 1.0962115669999548,
+          "warm_execution_seconds": [
+            0.7245183089999045,
+            0.5212438489998021,
+            0.5817509119997339,
+            0.6149005470001612,
+            0.6438009810003678,
+            0.5476153319996229,
+            0.6294809209998675,
+            0.8082356559998516,
+            0.7074948149997908
+          ],
+          "warm_execution_median_seconds": 0.6294809209998675,
+          "observable": 0.7996175911113412,
+          "gradient": [
+            0.28064616088151473,
+            -0.06655952221774565,
+            0.6672730760612116
+          ],
+          "relative_scattering_balance_error": 2.1005956107562624e-11,
+          "converged": true,
+          "temporary_bytes": 99475560,
+          "process_peak_rss_bytes": 732700672
+        },
+        "comparison": {
+          "camera_iquv_differences_over_peak_i": [
+            2.884399031618761e-16,
+            1.5210698018302063e-17,
+            2.253436743452157e-18,
+            0.0
+          ],
+          "max_gradient_difference_over_peak": 4.159552754543147e-17,
+          "camera_relative_tolerance_per_component": 5e-09,
+          "camera_absolute_tolerance_over_stokes_peak": 5e-12,
+          "gradient_tolerance": 5e-08,
+          "pass": true
+        }
+      },
+      "interleaved_repeat": {
+        "measurement": "To probe time variation between processes, lower and compile each 24^3 Mueller gradient executable in one process on the same core. Use one untimed execution per executable. Then alternate the order for ten consecutive pairs, beginning with baseline first. The new executable was faster in eight pairs. The separate serial runs were slower, so the end-to-end speed effect at this size is inconclusive.",
+        "base": {
+          "compile_and_lowering_seconds": 8.68821313000035,
+          "residual": 2.1005956974242707e-11,
+          "signal": 0.7996175911113412,
+          "gradient": [
+            0.28064616088151473,
+            -0.06655952221774562,
+            0.6672730760612116
+          ],
+          "warm_execution_seconds": [
+            0.42297779900036403,
+            0.4909843639998144,
+            0.48288630899969576,
+            0.45299716499994247,
+            0.46657074499989903,
+            0.42661535200022627,
+            0.4267920409997714,
+            0.4638812900002449,
+            0.4549495900000693,
+            0.5453782350000438
+          ],
+          "warm_execution_median_seconds": 0.4594154400001571
+        },
+        "new": {
+          "compile_and_lowering_seconds": 7.3643981949999215,
+          "residual": 2.1005956107562624e-11,
+          "signal": 0.7996175911113412,
+          "gradient": [
+            0.28064616088151473,
+            -0.06655952221774565,
+            0.6672730760612116
+          ],
+          "warm_execution_seconds": [
+            0.3875291379999908,
+            0.47875156400004926,
+            0.46197223500030304,
+            0.4214607869998872,
+            0.39441780200013454,
+            0.39909745800014207,
+            0.40392313799975454,
+            0.430348370000047,
+            0.5012330320000729,
+            0.6443625769998107
+          ],
+          "warm_execution_median_seconds": 0.4259045784999671
+        }
+      }
+    }
+  ]
+}

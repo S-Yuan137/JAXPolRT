@@ -1,4 +1,8 @@
-"""Exact piecewise-constant LTE transport with magneto-optical dispersion."""
+"""Exact piecewise-constant LTE transport with magneto-optical dispersion.
+
+Jones (1948), doi:10.1364/JOSA.38.000671, describes differential propagation.
+See docs/references/README.md for our Pauli basis and LTE source integral.
+"""
 
 from math import factorial
 

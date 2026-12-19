@@ -37,7 +37,10 @@ def _oriented_faces(spacing, basis):
 
 
 def _clip_polygon(vertices, count, axis, bound, sign):
-    """Clip a batch of ordered face polygons against one pixel edge."""
+    """Clip ordered faces against one pixel edge, carrying depth at each vertex.
+
+    Sutherland & Hodgman (1974), doi:10.1145/360767.360802.
+    """
     rows = np.arange(count.size)[:, None]
     column = np.arange(vertices.shape[1])[None, :]
     last = column == count[:, None] - 1
@@ -167,7 +170,9 @@ def project_column(field: ArrayLike, projection: ConservativeProjection) -> Arra
     closed over by the traced function.
     """
     field = jnp.broadcast_to(jnp.asarray(field), projection.grid_shape).reshape(-1)
-    weights = jnp.asarray(projection.weights_m)
+    # Keep intersections in host FP64 until the field sets the working precision.
+    dtype = jnp.promote_types(jnp.result_type(field, 0.0), jnp.float32)
+    weights = jnp.asarray(projection.weights_m, dtype=dtype)
     contribution = field[projection.cell_index] * weights
     image = jnp.zeros(prod(projection.image_shape), dtype=contribution.dtype)
     return image.at[projection.pixel_index].add(contribution).reshape(projection.image_shape)

@@ -6,6 +6,13 @@ import jax.numpy as jnp
 from .dispersive import _formal_solve_lte_dispersive
 from .dust import _aligned_dust_vector, planck_nu, planck_nu_difference
 from .stokes import _formal_solve_lte_dichroic, _formal_solve_rays, propagation_matrix
+from .zeeman import _triplet_lte_terms, render_zeeman_triplet
+
+
+def _planck_boundary(frequency, temperature):
+    intensity = planck_nu(frequency, jnp.asarray(temperature, dtype=frequency.dtype))
+    zero = jnp.zeros_like(intensity)
+    return jnp.stack((intensity, zero, zero, zero), axis=-1)
 
 
 def _lte_intensity_difference(frequency, temperature, incident, background_temperature_k):
@@ -104,4 +111,19 @@ def render_lte_pair(
     return render_line_pair(
         matrix, eta * thermal[..., None], source, frequency, ds, incident,
         continuum=continuum, background_temperature_k=background_temperature_k,
+    )
+
+
+def _render_triplet_channel(
+    frequency, detuning, sigma, strength, field, coefficient, temperature, ds, incident, *, direct, continuum, background,
+):
+    """Solve a normal Zeeman channel, including direct contrast when requested."""
+    arguments = (frequency, None, sigma, strength, field, coefficient, temperature)
+    if not direct:
+        return render_zeeman_triplet(*arguments, ds, stokes_in=incident, detuning_hz=detuning), None
+    eta, _, attenuation_minus = _triplet_lte_terms(*arguments, detuning, stable_modes=True)
+    matrix = propagation_matrix(eta, jnp.zeros(3, dtype=eta.dtype))
+    return render_lte_pair(
+        matrix, frequency, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
+        unpolarized_background=background is not None, dispersion=False, attenuation_minus=attenuation_minus,
     )

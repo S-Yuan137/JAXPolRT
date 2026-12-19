@@ -53,7 +53,10 @@ from .molecular import (
     render_gaussian_line,
     render_gaussian_spectrum,
 )
-from .mueller_cartesian import mueller_cartesian_emissivity, render_mueller_cartesian, solve_mueller_cartesian
+from .mueller_cartesian import (
+    mueller_cartesian_emissivity, render_mueller_cartesian, render_mueller_emissivity,
+    solve_mueller_camera, solve_mueller_cartesian,
+)
 from .mueller_phase import mueller_phase_matrix
 from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .nonlocal_excitation import solve_nonlocal_slab
@@ -123,6 +126,7 @@ __all__ = [
     "render_gaussian_line",
     "render_gaussian_spectrum",
     "render_mueller_cartesian",
+    "render_mueller_emissivity",
     "render_rayleigh_cartesian",
     "render_thermal_dust",
     "render_thermal_dust_contrast",
@@ -136,6 +140,7 @@ __all__ = [
     "solve_escape_probability",
     "solve_nonlocal_slab",
     "solve_nonlocal_cartesian",
+    "solve_mueller_camera",
     "solve_mueller_cartesian",
     "solve_rayleigh_cartesian",
     "solve_rayleigh_slab",

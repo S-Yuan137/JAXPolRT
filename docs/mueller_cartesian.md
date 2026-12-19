@@ -2,7 +2,7 @@
 
 English · [简体中文](mueller_cartesian.zh-CN.md)
 
-The tabulated solver propagates Stokes IQUV through a Cartesian cloud whose dust absorption, scattering, temperature and phase matrices are supplied by the user. A phase table can represent a randomly oriented, mirror-symmetric ensemble whose response depends on scattering angle and frequency. The optional `[illumination]` mode uses the same data files, sources, camera and archive as the analytic Rayleigh mode. [Runnable tutorial](tutorials/tabulated-mueller.md) · [Illumination workflow](forward.md#illumination-from-toml-and-model-files)
+The tabulated solver propagates Stokes IQUV through a Cartesian cloud whose dust absorption, scattering, temperature and phase matrices are supplied by the user. A phase table can represent a randomly oriented, mirror-symmetric ensemble whose response depends on scattering angle and frequency. The optional `[illumination]` mode uses the same data files, sources, camera and archive as the analytic Rayleigh mode. [Runnable tutorial](tutorials/tabulated-mueller.md) · [Illumination workflow](forward.md#illumination-from-toml-and-model-files) · [Phase matrix references](references/scattering.md)
 
 ## Optical coefficients and phase file
 
@@ -107,7 +107,7 @@ $$
 
 The target outgoing-power row is $(1,0,0,0)$. Its first component measures integrated unpolarized power, and the remaining components measure spurious polarization dependence of that power in the sampled rule. The solver uses the supplied phase and weight normalization directly. The dimensionless `angular_conservation_error` measures diffuse angular quadrature only. The archive stores it per frequency as `illumination_angular_conservation_error`. Inspect this error along with observables when refining the number and placement of ordinates. Concentrated forward scattering can require many more angles than the six default Cartesian directions. In an optically thick, high-albedo cloud, a small per-scatter power error can accumulate over many scatterings. Angular refinement matters especially where the fractional absorption $\alpha/(\alpha+\sigma)$ is comparable to the quadrature error.
 
-At fixed material the discrete transfer equation is $A S=b$, where $A=I-\Lambda\mathcal{S}$. Segment attenuation and geometric factors are in the formal transport $\Lambda$, and $\mathcal{S}$ is the local angular scattering operation. The source vector $b$ includes the boundary, thermal and direct-star scattering contributions. GMRES solves the diffuse linear equation with a diagonal preconditioner built from same-angle, same-cell coupling. The reported `relative_residual` measures the unpreconditioned forward equation, separately from angular conservation. A small residual says that the discrete transport equation has been solved to the requested accuracy. Its accuracy as a cloud model also depends on spatial resolution, optical and spectral interpolation, and angular quadrature.
+At fixed material the discrete transfer equation is $A S=b$, where $A=I-\Lambda\mathcal{S}$. Segment attenuation and geometric factors are in the formal transport $\Lambda$, and $\mathcal{S}$ is the local angular scattering operation. The source vector $b$ includes the boundary, thermal and direct-star scattering contributions. By default, GMRES solves the diffuse linear equation with a diagonal preconditioner built from same-angle, same-cell coupling. The reported `relative_residual` measures the unpreconditioned forward equation, separately from angular conservation. A small residual says that the discrete transport equation has been solved to the requested accuracy. Its accuracy as a cloud model also depends on spatial resolution, optical and spectral interpolation, and angular quadrature.
 
 The solver rejects a Stokes field that violates $I\geq\sqrt{Q^2+U^2+V^2}$ beyond a tolerance scaled to the solved intensity and linear-solver accuracy. It also rejects same-angle, same-cell intensity feedback of one or more, including in a dark scene. A normalized but severely undersampled forward lobe can trigger this condition. The physical checks leave the equation residual available and mark the Stokes field invalid. Angular convergence of positive solutions still requires refinement. [Invalid transport regression](../tests/test_mueller_workflow.py)
 
@@ -154,14 +154,36 @@ print(solution.intensity.shape, solution.angular_conservation_error)
 | --- | --- |
 | `incident_stokes` | Broadcastable to `(n_angle, flat_cell, 4)`. For angle-specific but spatially uniform boundary values, supply `(n_angle, 4)` or `(n_angle, 1, 4)`. The canonical sky axes apply separately to each angle. Use physical Stokes intensities with $I\ge\sqrt{Q^2+U^2+V^2}$. The default is vacuum. |
 | `direct_flux`, `direct_directions` | Paired unpolarized point-source fluxes `(n_source, nx, ny, nz)` and unit directions `(n_source, nx, ny, nz, 3)`. Use attenuated fluxes from `point_source_flux` at this frequency. |
-| `tol`, `maxiter` | Relative residual tolerance (default $10^{-10}$ in FP64 and $10^{-6}$ in FP32) and maximum GMRES restart cycles (default 32). The restart subspace uses at most 24 vectors. Treat these as static options when tracing. |
+| `tol`, `maxiter` | Relative residual tolerance (default $10^{-10}$ in FP64 and $10^{-6}$ in FP32) and maximum GMRES restart cycles (default 32). Treat these as static options when tracing. |
+| `linear_solver`, `krylov_restart` | Default `"gmres"` keeps up to 24 basis vectors per cycle. Set a shorter restart or select `"bicgstab"` or [`"source_iteration"`](scattering_scalability.md#source-iteration) to save memory. For source iteration the restart length multiplies the sweep budget. |
+| `mueller_preconditioner` | Default `"diagonal"`. Try `"isotropic"` for local trapping or `"diffusion"` for spatial coupling (GMRES or BiCGSTAB). |
+| `mueller_active_cells` | Optional upper bound on nonzero scattering cells per band, GMRES only. [Mueller solver controls](scattering_scalability.md#mueller-solver-controls) |
+| `mueller_angular_rank` | Optional GMRES basis rank per cell, 1 to four times the direction count. The full field and residual are retained. |
 
 The result provides `intensity` on `(n_angle, nx, ny, nz, 4)` in the canonical sky bases, `relative_residual`, `angular_conservation_error` and `converged`. The diffuse angular field excludes the unscattered point-source beams themselves. To render a parallel view call `render_mueller_cartesian` with the material, angular solution, input directions and weights, camera direction and paths, and one-band phase table. `sky_x` selects the camera's positive-Q reference. Supply the same direct source fields that entered the diffuse solve. The camera's optional `incident_stokes` is evaluated on its own rays in its sky basis. `return_contrast=True` returns `(absolute, contrast)`.
 
 When tiling many camera rays, compute `mueller_cartesian_emissivity` once per viewing direction. It combines the diffuse field, thermal source, phase table and optional direct beams into a cell-grid emissivity with trailing IQUV. Pass that emissivity, scalar extinction and camera path tiles to `render_mueller_emissivity`. This avoids repeating the angular scattering calculation for every image tile. The configured forward workflow handles the band loop and camera preparation.
 
+### Camera emissivity without the complete angular field
+
+For a single camera, `solve_mueller_camera` takes the same material, quadrature, path and illumination inputs. Give `direction` the photon propagation vector **towards the observer**. `sky_x` is the positive-Q axis. Count every cell where `sigma` is nonzero in `capacity`. The following fragment assumes array-valued coefficients on the same XYZ grid and precomputed camera rays.
+
+```python
+from jaxpolrt import render_mueller_emissivity, solve_mueller_camera
+
+source = solve_mueller_camera(
+    alpha, sigma, thermal, directions, weights, paths, cosine, table,
+    direction=photon, sky_x=sky_x, mueller_active_cells=capacity,
+)
+if not bool(source.converged):
+    raise RuntimeError("Invalid Mueller camera solution")
+image = render_mueller_emissivity(alpha + sigma, source.emissivity, camera_paths)
+```
+
+`source.emissivity` has shape `(nx, ny, nz, 4)`. Reuse it across all ray tiles for that view. Pass the diffuse incident field to the solver and the camera boundary to the renderer. Add any direct stellar image separately. In configured runs set `illumination.mueller_camera_only = true` and `illumination.mueller_active_cells`. [Requirements, derivative scope and residual](scattering_scalability.md#one-camera-with-localized-scattering)
+
 ## Working memory and scaling
 
-For $N$ cells, $A$ diffuse directions and $L$ padded segments per cell ray, geometry stores $O(ANL)$ indices and lengths. The diffuse state carries $4AN$ intensities and the angular phase operator carries $16A^2$ coefficients. A full angular source evaluation costs approximately $O(NA^2)$ and a formal transport evaluation costs $O(ANL)$. The implementation stages ray transport direction by direction and avoids materializing an angle-pair tensor in every cell. Camera rendering reuses the emissivity for each viewing direction and works on ray blocks. The reverse pass solves the transpose equation rather than storing the iteration history. Memory still includes Krylov vectors, the geometry and compiled intermediate buffers, so report host and device memory separately when scaling a cloud. [Geometry storage estimates and streaming investigation](scattering_scalability.md)
+For $N$ cells, $A$ diffuse directions and up to $L$ segments per cell-centre ray, explicit paths store $O(ANL)$ indices and lengths. An open regular grid can use `cell_size_m` with bounded batches controlled by `ray_batch_size`. Axial sweeps cost $O(AN)$ for the formal transport. General oblique sweeps cost approximately $O(ANL)$. The diffuse state still carries $4AN$ intensities and the number of Krylov vectors is controlled by `krylov_restart`. The angular scattering source costs about $O(NA^2)$. By default it reuses buffers direction by direction. With `oblique_sweep=True` and `cell_size_m`, one matrix product forms all directions together. A uniform boundary is stored once per ordinate. [Propagation and memory limits](scattering_scalability.md#oblique-sweeps) [Illumination memory controls](forward.md#illumination-memory-controls)
 
 The independent benchmark uses a finite-depth Cartesian cube, a star and polarized boundary illumination. It compares the complete angular field, the camera's absolute Stokes and contrast, and the derivatives of five physical controls. [Benchmark and reproduction command](../benchmarks/milestones.md#m21a-validation-for-tabulated-polarized-scattering) · [Numerical and resource report](../benchmarks/results/mueller_cartesian_report.json)

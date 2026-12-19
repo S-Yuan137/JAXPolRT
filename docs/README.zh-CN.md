@@ -6,6 +6,7 @@
 
 | 参考文档 | 内容 |
 | --- | --- |
+| [科学文献与实现说明](references/README.zh-CN.md) | 各物理模型的文献出处、公式推导、符号约定与数值选择。 |
 | [正向计算工作流](forward.zh-CN.md) | 场景文件与数组、TOML 和命令行设置、物理模型、相机坐标、输出字段与可微参数树。 |
 | [NVIDIA CUDA](cuda.zh-CN.md) | 安装、强制选择 CUDA 设备，以及如何在 GPU 上运行科学回归。 |
 | [底层传输 API](transport.zh-CN.md) | 给定系数时的 Stokes 传播、尘埃热辐射、正常及重叠 Zeeman 谱线、局域谱线激发，以及 Rayleigh 源项和传输函数。 |
