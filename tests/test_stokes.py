@@ -88,6 +88,7 @@ def test_dispersion_rotates_polarization_with_right_handed_sign(axis):
     np.testing.assert_allclose(result, expected, rtol=2e-12, atol=3e-13)
 
 
+@pytest.mark.smoke
 def test_noncommuting_segments_follow_input_order():
     matrices = propagation_matrix(
         jnp.zeros(4), (np.pi / 2) * jnp.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])

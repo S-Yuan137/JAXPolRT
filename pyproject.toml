@@ -34,3 +34,4 @@ include = ["jaxpolrt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["smoke: fast scientific regressions with analytic or independent references"]

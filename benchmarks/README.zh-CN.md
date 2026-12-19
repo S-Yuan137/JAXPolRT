@@ -4,6 +4,8 @@
 
 这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。[输入数据、参考程序与文献算例](provenance.zh-CN.md)
 
+改动传输、求解器或输入输出前，可按[回归测试备忘](regressions.zh-CN.md)选择算例。先运行 `python -m pytest -q -m smoke`，再运行完整测试。
+
 ## 从仓库检出目录运行
 
 使用 Python 3.12 或更新版本，以及软件包锁定的 JAX 0.12.1。以下脚本启用 FP64。`prototype` 可选依赖提供 SciPy 和 Matplotlib。读取 FITS 的外部对照需要 `benchmark` 可选依赖，例如 POLARIS 对照。

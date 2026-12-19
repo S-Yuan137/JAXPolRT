@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import (
     RayPaths, config_from_mapping, point_source_flux, prepare_forward_camera, prepare_point_source_paths,
@@ -88,7 +89,66 @@ def test_single_precision_isotropic_scattering_equilibrium():
     np.testing.assert_allclose(mueller.intensity.reshape(6, 4), np.tile([bath, 0, 0, 0], (6, 1)), atol=1e-6, rtol=0)
 
 
+@pytest.mark.smoke
+def test_narrow_channels_preserve_finite_depth_zeeman_spectrum_and_velocity_derivative():
+    # The 14.1 Hz shift and 2.8 Hz channel spacing both fit inside one
+    # FP32 ULP at the 1667 MHz carrier. Form offsets before adding it.
+    c, h, k = 299792458., 6.62607015e-34, 1.380649e-23
+    rest, coefficient, sigma_v, length = 1.667359e9, 9.81e9, 2.5, 1e14
+    temperature, b_los = 12.0, 1.44e-9
+    config = config_from_mapping({
+        "input": {"cell_size_m": length},
+        "zeeman": {
+            "temperature_k": temperature, "rest_frequency_hz": rest, "coefficient_hz_per_t": coefficient,
+            "sigma_velocity_m_s": sigma_v, "integrated_extinction_hz_m2_kg": 1250.0,
+            "background_temperature_k": 0.0,
+        },
+        "observation": {
+            "los_axis": "+z", "line_velocity_min_m_s": -16.0, "line_velocity_max_m_s": 16.0, "line_channels": 65,
+        },
+        "run": {"precision": "float32"},
+    })
+
+    @jax.jit
+    def render(speed):
+        cube = render_forward(config, {
+            "density": jnp.full((1, 1, 1), 1e-15),
+            "velocity": jnp.stack((0.0, 0.0, speed)),
+            "magnetic_field": jnp.array([0.0, 0.0, b_los]),
+        })
+        return cube["line_frequency_offset_hz"], cube["zeeman_iquv"][:, 0, 0, 3]
+
+    speed = jnp.float32(1.5)
+    (offset, actual), (_, derivative) = jax.jvp(render, (speed,), (jnp.float32(1.0),))
+    assert offset.dtype == actual.dtype == derivative.dtype == jnp.float32
+    channel_offset = -np.linspace(-16.0, 16.0, 65) * (rest / c)
+    assert np.spacing(np.float32(rest)) > np.max(np.abs(np.diff(channel_offset)))
+    np.testing.assert_allclose(offset, channel_offset, rtol=3e-7)
+    nu = rest + channel_offset
+    source = 2 * h * nu**3 / (c**2 * np.expm1(h * nu / (k * temperature)))
+    sigma = rest * sigma_v / c
+    z = (channel_offset + (rest / c) * float(speed) + np.array([[1], [-1]]) * coefficient * b_los) / sigma
+    tau = 1250.0 * 1e-15 * length * np.exp(-0.5 * z**2) / (np.sqrt(2 * np.pi) * sigma)
+    modes = -source * np.expm1(-tau)
+    mode_derivative = -source * np.exp(-tau) * tau * z / sigma_v
+    for found, exact in (
+        (actual, (modes[0] - modes[1]) / 2),
+        (derivative, (mode_derivative[0] - mode_derivative[1]) / 2),
+    ):
+        peak = np.max(np.abs(exact))
+        np.testing.assert_allclose(found / peak, exact / peak, atol=3e-6, rtol=0)
+
+    # A nonzero projection of the velocity response also checks reverse
+    # mode. Normalize in FP64 before reducing tiny SI values in FP32.
+    slope = (mode_derivative[0] - mode_derivative[1]) / 2
+    weights = jnp.asarray(slope / np.linalg.norm(slope), dtype=jnp.float32)
+    gradient = jax.grad(lambda v: jnp.dot(weights, render(v)[1], precision=jax.lax.Precision.HIGHEST))(speed)
+    assert gradient.dtype == jnp.float32
+    np.testing.assert_allclose(gradient, np.linalg.norm(slope), rtol=3e-6, atol=0)
+
+
 if __name__ == "__main__":
     assert not jax.config.x64_enabled
     test_single_precision_geometry_and_radiance()
     test_single_precision_isotropic_scattering_equilibrium()
+    test_narrow_channels_preserve_finite_depth_zeeman_spectrum_and_velocity_derivative()

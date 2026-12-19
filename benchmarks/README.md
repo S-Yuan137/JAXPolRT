@@ -4,6 +4,8 @@ English · [简体中文](README.zh-CN.md)
 
 Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md). [Input data, reference solvers and published test cases](provenance.md)
 
+Before changing transport, solvers or I/O, find the relevant cases in the [regression playbook](regressions.md). Start with `python -m pytest -q -m smoke`, then run the full suite.
+
 ## Run from a checkout
 
 Use Python 3.12 or later and the package-pinned JAX 0.12.1. The drivers below enable FP64. The `prototype` extra provides SciPy and Matplotlib. Add `benchmark` for external comparisons that read FITS, including POLARIS.

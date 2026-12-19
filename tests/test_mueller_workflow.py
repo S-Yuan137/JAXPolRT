@@ -25,7 +25,7 @@ from jaxpolrt.workflow import load_forward_fields, main
 @pytest.mark.parametrize("solver,geometry", [
     ("bicgstab", "streamed"), ("source_iteration", "streamed"), ("bicgstab", "sweep"), ("gmres", "sweep"),
 ])
-def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, solver, geometry):
+def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, capsys, monkeypatch, solver, geometry):
     examples = Path(__file__).resolve().parents[1] / "examples"
     runpy.run_path(str(examples / "mueller_scattering_scene.py"))["make_scene"](tmp_path)
     path = examples / "mueller_scattering.toml"
@@ -55,7 +55,23 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         "--set", model_override, "--set", f'illumination.volume_geometry="{geometry}"',
         *(arg for key in solver_overrides for arg in ("--set", key)),
     ]
-    main([*cli, "--set", f"run.output={json.dumps(str(output))}"])
+
+    def reject_volume_table(*args, **kwargs):
+        pytest.fail(f"{geometry} unexpectedly built a full volume path table")
+
+    # Correct images alone cannot detect a fallback to O(N^4) volume storage.
+    # Keep camera rays and the explicit reference below unrestricted.
+    compact_path = tmp_path / "camera-only.npz"
+    with monkeypatch.context() as guard:
+        guard.setattr("jaxpolrt.illumination_forward.cell_center_ray_paths", reject_volume_table)
+        guard.setattr("jaxpolrt.illumination_forward.prepare_point_source_paths", reject_volume_table)
+        main([*cli, "--set", f"run.output={json.dumps(str(output))}"])
+        if solver == "gmres":
+            main([
+                *cli, "--set", "illumination.mueller_camera_only=true",
+                "--set", f"run.output={json.dumps(str(compact_path))}",
+            ])
+
     config = load_config(path, (*overrides, model_override, *solver_overrides))
     with np.load(optical_model, allow_pickle=False) as optical:
         tables = {key: optical[key] for key in optical.files}
@@ -90,11 +106,6 @@ def test_mueller_tutorial_uses_model_file_and_matches_native_table(tmp_path, cap
         np.testing.assert_allclose(archive["illumination_direct_iquv"], direct, rtol=2e-14)
 
     if solver == "gmres":
-        compact_path = tmp_path / "camera-only.npz"
-        main([
-            *cli, "--set", "illumination.mueller_camera_only=true",
-            "--set", f"run.output={json.dumps(str(compact_path))}",
-        ])
         with np.load(output, allow_pickle=False) as full, np.load(compact_path, allow_pickle=False) as compact:
             settings = json.loads(compact["metadata_json"].item())["config"]
             assert config_from_mapping(settings).illumination.mueller_camera_only

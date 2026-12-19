@@ -3,10 +3,12 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import cell_center_ray_paths, planck_nu, solve_dust_equilibrium
 
 
+@pytest.mark.smoke
 def test_opaque_cell_equilibrates_to_its_blackbody_bath():
     frequency = np.array([230e9])
     spacing = 1e15

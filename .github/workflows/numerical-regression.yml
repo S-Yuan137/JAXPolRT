@@ -48,7 +48,12 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[test,prototype]'
-      - run: python -m pytest -q
+      - name: Check historical regressions first
+        run: python -m pytest -q --strict-markers -m smoke
+        env:
+          JAX_ENABLE_X64: '1'
+      - name: Run the remaining CPU tests
+        run: python -m pytest -q --strict-markers -m 'not smoke'
         env:
           JAX_ENABLE_X64: '1'
       - run: python benchmarks/scattering_decimal_audit.py --strict --report benchmarks/results/local/scattering_decimal_report.json

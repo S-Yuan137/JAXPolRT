@@ -1,9 +1,9 @@
 """Whole-workflow checks for observer conventions and array archives."""
 
 import hashlib
-from importlib import metadata as import_metadata
 import json
 from pathlib import Path
+import tomllib
 
 import jax
 import jax.numpy as jnp
@@ -53,6 +53,7 @@ def test_corefinder_override_at_zero_keeps_magnetic_field(tmp_path, monkeypatch)
     assert np.max(np.abs(tangent)) > 0
 
 
+@pytest.mark.smoke
 def test_illumination_cannot_alias_a_line_temperature_and_options_roundtrip():
     with pytest.raises(ValueError, match="line name 'illumination' is reserved"):
         config_from_mapping({"lines": {"illumination": {"mode": "lte", "catalog": "cloud.dat", "transitions": [1]}}})
@@ -75,6 +76,7 @@ def test_conflicting_line_names_refused(other):
     assert len(config_from_mapping({**settings, "lines": {"co": specification, other: specification}}).lines) == 2
 
 
+@pytest.mark.smoke
 def test_forward_zeeman_matches_circular_modes_from_opposite_views():
     rest, coefficient, sigma_v, opacity, length = 1.667359e9, 9.81e9, 95.0, 5e5, 1e14
     density = np.array([[[1.4e-16, 2e-16]]])
@@ -129,51 +131,7 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
         np.testing.assert_allclose(actual / peak, expected / peak, rtol=0, atol=1e-9)
 
 
-def test_narrow_channels_preserve_finite_depth_zeeman_spectrum_and_velocity_derivative():
-    rest, coefficient, sigma_v, length = 1.667359e9, 9.81e9, 2.5, 1e14
-    temperature, b_los = 12.0, 1.44e-9
-    config = config_from_mapping({
-        "input": {"cell_size_m": length},
-        "zeeman": {
-            "temperature_k": temperature, "rest_frequency_hz": rest, "coefficient_hz_per_t": coefficient,
-            "sigma_velocity_m_s": sigma_v, "integrated_extinction_hz_m2_kg": 1250.0,
-            "background_temperature_k": 0.0,
-        },
-        "observation": {
-            "los_axis": "+z", "line_velocity_min_m_s": -16.0, "line_velocity_max_m_s": 16.0, "line_channels": 65,
-        },
-        "run": {"precision": "float32"},
-    })
-
-    @jax.jit
-    def render(speed):
-        cube = render_forward(config, {
-            "density": jnp.full((1, 1, 1), 1e-15),
-            "velocity": jnp.stack((0.0, 0.0, speed)),
-            "magnetic_field": jnp.array([0.0, 0.0, b_los]),
-        })
-        return cube["line_frequency_offset_hz"], cube["zeeman_iquv"][:, 0, 0, 3]
-
-    speed = jnp.float32(1.5)
-    (offset, actual), (_, derivative) = jax.jvp(render, (speed,), (jnp.float32(1.0),))
-    channel_offset = -np.linspace(-16.0, 16.0, 65) * (rest / _C)
-    assert np.spacing(np.float32(rest)) > np.max(np.abs(np.diff(channel_offset)))
-    np.testing.assert_allclose(offset, channel_offset, rtol=3e-7)
-    nu = rest + channel_offset
-    source = 2 * _H * nu**3 / (_C**2 * np.expm1(_H * nu / (_K * temperature)))
-    sigma = rest * sigma_v / _C
-    z = (channel_offset + (rest / _C) * float(speed) + np.array([[1], [-1]]) * coefficient * b_los) / sigma
-    tau = 1250.0 * 1e-15 * length * np.exp(-0.5 * z**2) / (np.sqrt(2 * np.pi) * sigma)
-    modes = -source * np.expm1(-tau)
-    mode_derivative = -source * np.exp(-tau) * tau * z / sigma_v
-    for found, exact in (
-        (actual, (modes[0] - modes[1]) / 2),
-        (derivative, (mode_derivative[0] - mode_derivative[1]) / 2),
-    ):
-        peak = np.max(np.abs(exact))
-        np.testing.assert_allclose(found / peak, exact / peak, atol=3e-6, rtol=0)
-
-
+@pytest.mark.smoke
 def test_coupled_line_and_dust_preserve_circular_modes_down_to_weak_contrast():
     rest, c_z, width, ds = 1.667359e9, 9.81e9, 85.0, 1e15
     kappa_line, kappa_dust, bath = 1800.0, 1.2, 13.0
@@ -266,7 +224,11 @@ output = "image.npz"
     with np.load(tmp_path / "image.npz", allow_pickle=False) as product:
         metadata = json.loads(product["metadata_json"].item())
         assert metadata["schema_version"] == 1 and metadata["positive_los"] == "away_from_observer"
-        assert metadata["jaxpolrt_version"] == import_metadata.version("JAXPolRT")
+        # A stale checkout egg-info can shadow an updated editable install.
+        # Comparing the archive with importlib.metadata again misses this.
+        project = Path(__file__).resolve().parents[1] / "pyproject.toml"
+        version = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+        assert metadata["jaxpolrt_version"] == version, "check the editable install and stale *.egg-info"
         source_sha256 = workflow._package_source_sha256(Path(workflow.__file__).resolve().parent)
         assert metadata["jaxpolrt_source_sha256"] == source_sha256
         assert metadata["los_axis"] == "+y" and metadata["observer_side"] == "-y"
@@ -567,6 +529,7 @@ def test_named_escape_probability_transmits_through_empty_cells_with_disconnecte
     assert diagnostics["line_mol_excitation_relative_balance_error"][0, 0, 0] == 0
 
 
+@pytest.mark.smoke
 def test_sky_basis_and_linear_dust_polarization_for_opposite_views():
     frequency, gas_density, ds = 350e9, 2e-16, 2e16
     for los_axis, sign in (("+z", 1), ("-z", -1)):
@@ -588,6 +551,7 @@ def test_sky_basis_and_linear_dust_polarization_for_opposite_views():
         np.testing.assert_allclose([fraction, angle], [abs(stokes[2]) / stokes[0], sign * np.pi / 4])
 
 
+@pytest.mark.smoke
 def test_weak_zeeman_fit_recovers_signed_field_on_descending_si_spectra():
     frequency = 1.667359e9 + np.array([640.0, 240.0, 0.0, -360.0, -750.0])
     x = frequency - frequency[2]
