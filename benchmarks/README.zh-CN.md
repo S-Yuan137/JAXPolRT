@@ -27,6 +27,8 @@ python benchmarks/scientific_stress.py --strict \
 
 分模块查看 [CN 线型分组](extreme.zh-CN.md#cn-线型分组)和[三维 CO 流式传输](extreme.zh-CN.md#三维-co-流式传输)。后者含独立的激发核验，以及可直接生成布居、光谱和梯度 NPZ 的[规模测试脚本](nonlocal_cartesian_scaling.py)。
 
+[M22 非局域 OH](milestones.zh-CN.md#m22-oh) 用独立 SciPy 解核验布居和 IQUV。通过扰动视线外的密度，检查三维辐射交换能否影响目标像素的 Zeeman V 谱。
+
 ## 外部软件对照
 
 | 参考软件 | 运行方式 | 对照范围 |

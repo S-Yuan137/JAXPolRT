@@ -377,6 +377,7 @@ python benchmarks/nonlocal_loc.py --loc /path/to/LOC_OT.py \
 | M20 · 三维非局域分子激发 | 使用笛卡尔云体内交换的辐射求解共用的多能级布居。对比平板极限和有三维速度梯度的独立参考算例。在给定精度下检查平衡残差、JVP、VJP 和内存。 | 已完成开放笛卡尔云体的标量激发，并支持标量和塞曼相机。 |
 | M21a · 用户光学表的偏振散射 | 通过 TOML 或原生数组加载表列吸收、散射和随角度变化的 Mueller 矩阵。以独立有限光深解检查 IQUV 和隐式导数，并单独检查守恒极限。 | 已实现标量消光下随机取向且镜面对称的颗粒系综。 |
 | M21b · 随方向变化的尘埃传输与规模扩展 | 接受外部指定的对齐颗粒相矩阵与消光系数。检验偏振基底和线性化传输，并在更大云体上测量内存和角度收敛。 | 已实现互易电偶极张量，体积与恒星路径均按块生成。 |
+| [M22 · 非局域 OH Zeeman 传输](#m22-oh) | 跟踪视线外密度变化经三维激发传至 Stokes V 的过程。核验 IQUV、磁场极性、前向切向响应与失败拒绝。 | 双能级合成云在匹配离散下通过独立对照。 |
 
 尘埃温度、成分、粒径分布或其演化，以及颗粒对齐由用户或选定外部模型提供。核心传输使用所得介质场和光学系数。可以选用现有的吸收与热发射平衡求解器。尘埃加热、颗粒演化、对齐和散射反馈之间的联合物理属于本传输路线图之外。[照明接口](../docs/forward.zh-CN.md#illumination-sources) · [散射存储](../docs/scattering_scalability.zh-CN.md)
 
@@ -453,6 +454,49 @@ python -m benchmarks.aligned_cloud_scaling --size 8 --polar 2 --azimuth 4 --grad
 ```
 
 一个 $8^3$ CATS 裁剪 `34:42, 36:44, 22:30` 以原生场景数组给定光学参数，通过同一 CLI 运行。给定的颗粒对称轴沿 MHD 磁场。设定的 230 GHz 模型具有 $1.41\times10^{-3}$ 的峰值平均消光光深、$4.40\times10^{-16}$ 的相对残差，并给出有限的偏振 IQUV 图像。这项检查覆盖光学薄 MHD 工作流。合成云体提供有限光深对照。[CATS 输入构建](#unified-cloud-workflow) · [对齐颗粒教程](../docs/tutorials/aligned-dipole.zh-CN.md)
+
+<a id="m22-oh"></a>
+### M22 三维非局域激发和 OH Zeeman 光谱
+
+[运行教程](../docs/tutorials/oh-nonlocal.zh-CN.md) · [独立参考实现](oh_nonlocal_reference.py) · [数值报告](results/oh_nonlocal_report.json) · [谱图](results/oh_nonlocal.png) · [角度加密](results/oh_nonlocal_angles.json)
+
+**匹配离散的对照。** 两个求解器读取同一 2×2×3 合成云，使用 12 个方向、81 个激发采样和 51 个相机谱道。参考解逐体素求交，独立构造碰撞和辐射速率，用 SciPy 联立求解所有布居。相机从这些布居出发，以 `wofz` 计算吸收和色散，投影球基偶极子，在每个体素对含自发辐射源的 5×5 增广矩阵做指数传播。最后从绝对光谱扣除边界。未使用 JAXPolRT 的路径、布居或相机系数。[M20 参考方程](nonlocal_cartesian.py) · [偶极强度归一化](polaris_normalization.zh-CN.md) · [Lankhaar 与 Teague 2023，附录 A](https://doi.org/10.1051/0004-6361/202345840)
+
+采用 [POLARIS 固定版本](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas) OH 超精细跃迁 3 的谱线常数。两母能级的 Landé 因子相同，每个磁分支内各分量的频移相同。参考解可直接按三个单位面积分支投影。该检查针对双能级、给定碰撞率、未分裂标量激发及统计磁子能级布居。没有运行 POLARIS 可执行程序，也未检验真实 OH 多能级泵浦。
+
+JAX 0.12.1 CPU FP64 下，参考峰值光深为 2.54048。12 次迭代后，最大相对平衡残差为 1.78×10⁻¹⁴。全盒布居分数的最大绝对差为 1.07×10⁻¹⁴，光子占据数的峰值归一化误差为 8.10×10⁻¹³。四个像素和全部谱道按各 Stokes 分量自身的参考峰值归一化，I、Q、U、V 的最大误差分别为 3.78、3.09、2.80、3.85 × 10⁻¹²。另用纯纵向场检查反号时 I 不变、V 反号，并检查零场 Q、U、V 消失。
+
+**视线外响应。** 相机像素 (0,0) 穿过世界列 (1,0,z)。将世界体素 (0,0,1) 的密度乘以 s，整盒重算。s 从 1 变为 1.01 时，V 差谱绝对峰值为 4.325×10⁻²⁷ W m⁻² Hz⁻¹ sr⁻¹，占基准 V 峰值的 0.01872%。差谱与独立解的最大差除以独立差谱峰值为 1.99×10⁻¹⁰。在 s = 1 处用前向 JVP 检查局部斜率，独立中心差分步长从 0.002 减到 0.001 时相对变化为 3.02×10⁻⁷，JVP 与细步长结果相差 1.01×10⁻⁷。局域逃逸长度取一个体素边长，基准 V 非零，有限变化与切向响应均为零。
+
+[整体验收测试](../tests/test_oh_nonlocal.py)要求布居绝对误差不超过 10⁻⁸，各 Stokes 分量的峰值归一误差不超过 10⁻⁷，非零差谱和前向切向响应的误差分别不超过各自峰值的 10⁻⁵。另检查 CLI 绝对光谱、对比度和边界之间的关系，并将最大迭代数设为 1 验证未收敛时拒绝写入。
+
+**角度分辨率。** 固定云、频率网格和相机，只增加标量激发的方向数。下表针对同一像素的原始 V、有限差谱 ΔV 和切向响应 dV/ds。每列取与 6144 方向谱的最大绝对差，除以该量在 6144 方向下的绝对峰值。最后一次从 3072 加密到 6144 时，ΔV 与 dV/ds 分别变化 0.089% 和 0.089%。最细网格用作本组对照，仍有离散误差。
+
+| 方向数 | V 谱差异 | ΔV 谱差异 | dV/ds 谱差异 |
+| ---: | ---: | ---: | ---: |
+| 12 | 1.145% | 38.957% | 39.010% |
+| 48 | 0.271% | 13.554% | 13.563% |
+| 96 | 0.400% | 2.133% | 2.152% |
+| 192 | 0.025% | 2.415% | 2.417% |
+| 384 | 0.021% | 1.195% | 1.198% |
+| 768 | 0.013% | 0.757% | 0.756% |
+| 1536 | 0.013% | 0.414% | 0.414% |
+| 3072 | 0.007% | 0.089% | 0.089% |
+
+在 6144 个方向下，ΔV 峰值为原 V 峰值的 0.01857%。12 个方向可用于独立实现的回归对照，但会明显改变微弱差谱的形状。此实验没有检查空间或频率的连续极限。
+
+在仓库根目录安装 `.[test,prototype]` 后运行。角度加密可单独运行，耗时较长。
+
+```sh
+python -m benchmarks.oh_nonlocal \
+  --report benchmarks/results/local/oh_nonlocal_report.json \
+  --arrays benchmarks/results/local/oh_nonlocal.npz
+python -m benchmarks.plot_oh_nonlocal \
+  --arrays benchmarks/results/local/oh_nonlocal.npz \
+  --output benchmarks/results/local/oh_nonlocal.png
+python -m benchmarks.oh_nonlocal_angles --report benchmarks/results/local/oh_nonlocal_angles.json
+python -m pytest -q tests/test_oh_nonlocal.py
+```
 
 在各里程碑中，以匹配的数值精度追踪空间、角度和频谱收敛以及工作内存与运行时间。按需对射线或谱道分块，并比较分块与未分块结果。在相同误差容限下单独测量 GPU 表现。支持的网格和散射模型应随项目所需观测量的变化而扩展。[RADMC-3D 能力](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS 能力](https://github.com/polaris-MCRT/POLARIS#readme)
 

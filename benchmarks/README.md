@@ -27,6 +27,8 @@ Recent results cover [scattering workspace](extreme.md#scattering-workspace), [c
 
 See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for earlier comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
 
+[M22 non-local OH](milestones.md#m22-oh) checks the coupled populations and IQUV against a separate SciPy solution. A density perturbation off the camera ray tests whether radiative exchange affects its Zeeman V spectrum.
+
 ## External comparisons
 
 | Reference | What to run | What the comparison tests |

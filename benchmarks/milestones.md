@@ -331,6 +331,7 @@ The package reproduces selected calculations with the same prescribed material f
 | M20 · Three-dimensional non-local molecular excitation | Solve shared multilevel populations using radiation exchanged through a Cartesian cloud. Compare a layered limit and a three-dimensional velocity-gradient case against independent references. Check balance residuals, JVPs and VJPs, and memory at a stated accuracy. | Complete for scalar excitation in an open Cartesian cloud, with scalar and Zeeman cameras. |
 | M21a · Polarized scattering from user-supplied optical tables | Load tabulated absorption, scattering and angle-dependent Mueller matrices through TOML or native arrays. Check IQUV and implicit derivatives against an independent finite-depth solution, with a separate conservative limit. | Implemented for random, mirror-symmetric grain ensembles with scalar extinction. |
 | M21b · Direction-dependent dust transport and scale | Extend the optical model to externally specified aligned-grain phase and extinction coefficients. Verify the polarization basis and linearized transport, and measure the memory and angular convergence on a larger cloud. | Implemented for reciprocal electric-dipole tensors with streamed volume and stellar paths. |
+| [M22 · Non-local OH Zeeman transfer](#m22-oh) | Follow a density change outside the camera ray through excitation to Stokes V. Validate IQUV, polarity, the forward tangent and rejection of a failed solve. | Verified for a two-level synthetic cloud at fixed discretization. |
 
 Dust temperature, composition, size distribution or its evolution, and grain alignment come from the user or a selected external model. The core transport takes the resulting material fields and optical coefficients. The existing absorption and thermal-emission equilibrium solver remains optional. The roadmap leaves joint dust heating, grain evolution, alignment and scattering feedback outside this transport scope. [Illumination interface](../docs/forward.md#illumination-sources) · [Scattering storage](../docs/scattering_scalability.md)
 
@@ -401,6 +402,49 @@ python -m benchmarks.aligned_cloud_scaling --size 8 --polar 2 --azimuth 4 --grad
 ```
 
 An $8^3$ CATS crop `34:42, 36:44, 22:30` exercises the same CLI through native scene optics. The supplied grain symmetry axis follows the MHD magnetic field. The prescribed 230 GHz model has peak mean-extinction depth $1.41\times10^{-3}$, relative residual $4.40\times10^{-16}$ and a finite polarized IQUV image. This is an optically thin MHD workflow check. The synthetic clouds provide the finite-depth comparisons. [CATS input construction](#unified-cloud-workflow) · [Aligned-grain tutorial](../docs/tutorials/aligned-dipole.md)
+
+<a id="m22-oh"></a>
+### M22 three-dimensional non-local excitation and OH Zeeman spectra
+
+[Walkthrough](../docs/tutorials/oh-nonlocal.md) · [Independent reference](oh_nonlocal_reference.py) · [Report](results/oh_nonlocal_report.json) · [Spectra](results/oh_nonlocal.png) · [Angular refinement](results/oh_nonlocal_angles.json)
+
+**Matched discretization.** Both calculations use the same 2×2×3 synthetic cloud, 12 directions, 81 excitation samples and 51 camera channels. The reference intersects rays with individual voxels, assembles collision and radiation rates and solves all populations together with SciPy. Its camera evaluates absorption and dispersion with `wofz`, projects spherical dipoles and propagates an augmented 5×5 matrix exponential including spontaneous emission in depth order. It subtracts the boundary from the final absolute spectrum. It uses no JAXPolRT paths, populations or camera coefficients. [M20 reference equations](nonlocal_cartesian.py) · [Dipole normalization](polaris_normalization.md) · [Lankhaar & Teague 2023, appendix A](https://doi.org/10.1051/0004-6361/202345840)
+
+The [pinned POLARIS tables](https://github.com/polaris-MCRT/POLARIS/tree/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas) supply the spectroscopy of OH hyperfine transition 3. Equal Landé factors give all components in each magnetic branch the same shift, so the reference directly projects three unit-area branches. The comparison covers two levels, prescribed collisions, unsplit scalar excitation and statistical magnetic sublevel populations. It does not run the POLARIS executable or validate multilevel pumping in real OH.
+
+With JAX 0.12.1 on CPU in FP64, the reference peak optical depth is 2.54048. After 12 iterations the maximum relative balance residual is 1.78×10⁻¹⁴. Across the full volume the maximum absolute fraction difference is 1.07×10⁻¹⁴ and the peak-relative photon occupation error is 8.10×10⁻¹³. Across all four pixels and channels, the largest errors in I, Q, U and V divided by each component's own reference peak are 3.78, 3.09, 2.80 and 3.85 × 10⁻¹² respectively. A separate purely longitudinal case checks that reversing the field preserves I and reverses V. The zero-field run checks that Q, U and V vanish.
+
+**Off-ray response.** Camera pixel (0,0) crosses world column (1,0,z). Multiply the density in world cell (0,0,1) by s and re-solve the cloud. From s = 1 to 1.01, the absolute peak of the change in V is 4.325×10⁻²⁷ W m⁻² Hz⁻¹ sr⁻¹, or 0.01872% of the original V peak. The maximum difference from the independent change spectrum divided by its peak is 1.99×10⁻¹⁰. A forward JVP checks the slope at s = 1. Independent central differences change by 3.02×10⁻⁷ relative when the step falls from 0.002 to 0.001. The JVP differs from the finer result by 1.01×10⁻⁷. Local escape with a fixed one-cell escape length has nonzero V, zero finite change and zero tangent.
+
+The [end-to-end test](../tests/test_oh_nonlocal.py) requires fraction errors at most 10⁻⁸ absolute, each Stokes error at most 10⁻⁷ of its peak, and finite change and tangent errors each at most 10⁻⁵ of their respective peaks. It also checks the absolute, contrast and boundary spectra from the CLI and forces a single iteration to verify that a failed solve writes no product.
+
+**Angular resolution.** Keep the cloud, frequency grids and camera fixed and vary only the excitation directions. For the same pixel compare V, its finite change ΔV and the tangent dV/ds. Each column is the largest absolute difference from the 6144-direction spectrum divided by that quantity’s own absolute peak at 6144 directions. On the last step from 3072 to 6144 directions, ΔV and dV/ds change by 0.089% and 0.089% respectively. The finest rule is a numerical comparison point with remaining discretization error.
+
+| Directions | V difference | ΔV difference | dV/ds difference |
+| ---: | ---: | ---: | ---: |
+| 12 | 1.145% | 38.957% | 39.010% |
+| 48 | 0.271% | 13.554% | 13.563% |
+| 96 | 0.400% | 2.133% | 2.152% |
+| 192 | 0.025% | 2.415% | 2.417% |
+| 384 | 0.021% | 1.195% | 1.198% |
+| 768 | 0.013% | 0.757% | 0.756% |
+| 1536 | 0.013% | 0.414% | 0.414% |
+| 3072 | 0.007% | 0.089% | 0.089% |
+
+With 6144 directions the peak of ΔV is 0.01857% of the original V peak. The 12-direction rule works for a matched implementation check but alters the weak difference spectrum substantially. This experiment leaves spatial and spectral discretization errors untested.
+
+From the repository root with `.[test,prototype]` installed, run the following commands. The longer angular study runs separately.
+
+```sh
+python -m benchmarks.oh_nonlocal \
+  --report benchmarks/results/local/oh_nonlocal_report.json \
+  --arrays benchmarks/results/local/oh_nonlocal.npz
+python -m benchmarks.plot_oh_nonlocal \
+  --arrays benchmarks/results/local/oh_nonlocal.npz \
+  --output benchmarks/results/local/oh_nonlocal.png
+python -m benchmarks.oh_nonlocal_angles --report benchmarks/results/local/oh_nonlocal_angles.json
+python -m pytest -q tests/test_oh_nonlocal.py
+```
 
 Track spatial, angular and spectral convergence, working memory and time at matched accuracy across these milestones. Use ray or channel blocks as needed and compare tiled and untiled results. GPU measurements at the same error tolerance are a separate engineering result. Expand the supported grids or scattering models when they change an observable the project needs. [RADMC-3D capabilities](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS capabilities](https://github.com/polaris-MCRT/POLARIS#readme)
 

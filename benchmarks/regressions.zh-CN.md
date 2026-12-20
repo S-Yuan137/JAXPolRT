@@ -41,6 +41,7 @@ python benchmarks/scientific_stress.py --strict --report benchmarks/results/loca
 | 正向图像正常，反向响应失真 | 分别检验原方程、切向方程和转置方程的真实残差。故意限制迭代预算，检验正向已收敛但线性解失败时梯度无效。正向解失败时，诊断和谱线都要反映失败。 | [布居](../tests/test_population_integrity.py) · [散射](../tests/test_scattering_integrity.py) |
 | 极厚网格残差很小却不满足热平衡 | 纯散射单格中心到面光深 36 时，测试中的离散算子无法分辨逃逸，须拒绝结果。吸收尘埃的独立辐射浴算例在光深 24、36、600 时应有 T 等于浴温、斜率为 1，在 800 时拒绝下溢。它们只限定各自的算例。 | [散射假收敛](../tests/test_thick_scattering.py) · [厚尘埃](../tests/test_dust_equilibrium_thick.py) |
 | 温度远离初猜时隐式梯度失败 | 在收敛温度计算热响应和预条件所用斜率，用 5–500 K 的独立普朗克斜率检查。三维非局域分子激发还要检查全盒热平衡，局域逃逸概率不能替代这项验证。 | [温度响应](../tests/test_dust_diagnostic_gradients.py) · [三维全盒](../tests/test_nonlocal_cartesian_workflow.py) |
+| 视线外激发改变，目标 V 谱却不变 | 核对世界到相机的镜像关系。扰动相邻列一个体素的密度，重新求解整盒布居。用独立解分别核对有限变化和切向响应。固定逃逸长度的局域模型中，两者都应为零。 | [非局域 OH 与 CLI 拒绝输出](../tests/test_oh_nonlocal.py) · [适用范围](milestones.zh-CN.md#m22-oh) |
 
 ## 输入、输出与性能
 
