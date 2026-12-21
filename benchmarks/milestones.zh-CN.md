@@ -378,6 +378,7 @@ python benchmarks/nonlocal_loc.py --loc /path/to/LOC_OT.py \
 | M21a · 用户光学表的偏振散射 | 通过 TOML 或原生数组加载表列吸收、散射和随角度变化的 Mueller 矩阵。以独立有限光深解检查 IQUV 和隐式导数，并单独检查守恒极限。 | 已实现标量消光下随机取向且镜面对称的颗粒系综。 |
 | M21b · 随方向变化的尘埃传输与规模扩展 | 接受外部指定的对齐颗粒相矩阵与消光系数。检验偏振基底和线性化传输，并在更大云体上测量内存和角度收敛。 | 已实现互易电偶极张量，体积与恒星路径均按块生成。 |
 | [M22 · 非局域 OH Zeeman 传输](#m22-oh) | 跟踪视线外密度变化经三维激发传至 Stokes V 的过程。核验 IQUV、磁场极性、前向切向响应与失败拒绝。 | 双能级合成云在匹配离散下通过独立对照。 |
+| [M23 · CO 分辨率](#m23-co) | 固定孔径，比较三视角的两条谱线，分别加密能级、方向、频谱和空间网格。 | 独立对照已通过，空间加密仍未达标。 |
 
 尘埃温度、成分、粒径分布或其演化，以及颗粒对齐由用户或选定外部模型提供。核心传输使用所得介质场和光学系数。可以选用现有的吸收与热发射平衡求解器。尘埃加热、颗粒演化、对齐和散射反馈之间的联合物理属于本传输路线图之外。[照明接口](../docs/forward.zh-CN.md#illumination-sources) · [散射存储](../docs/scattering_scalability.zh-CN.md)
 
@@ -496,6 +497,60 @@ python -m benchmarks.plot_oh_nonlocal \
   --output benchmarks/results/local/oh_nonlocal.png
 python -m benchmarks.oh_nonlocal_angles --report benchmarks/results/local/oh_nonlocal_angles.json
 python -m pytest -q tests/test_oh_nonlocal.py
+```
+
+<a id="m23-co"></a>
+
+### M23 固定孔径的 CO 分辨率检验
+
+[三视角教程](../docs/tutorials/cats-co.zh-CN.md) · [独立解](results/cats_co_reference.json) · [加密报告](results/cats_co_report.json) · [能级图](results/cats_co_levels.png) · [空间图](results/cats_co_spatial_cats.png) · [局域逃逸图](results/cats_co_closure_cats.png)
+
+**固定物理区域。** 采用[仓库附带的 CATS 裁剪块及其引用](../examples/data/README.zh-CN.md#cats-cho-eno-裁剪块)，来自 Cho-ENO `b1p.1/t_900` 快照，三轴均取 `120:136`。立方体边长为 0.125 pc，辐射边界开放。气温 10 K，CO/H₂ 为 10⁻⁴，给定微湍流标准差 85 m/s。M20 使用更小的物理孔径和不同的温度模型。两次裁剪的结果无法用于判断空间收敛。
+
+**同离散的独立对照。** [SciPy 计算](cats_co_reference.py)共用 SI 输入和[固定版本气体谱表](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp)，逐体素求交，按 [M20 参考方程](nonlocal_cartesian.py)独立求出整盒布居，再沿世界坐标三个正方向逐层传播两条谱线。退行视线为 −x、−y 和 −z。此处使用 RADMC-3D 提供的谱表，未调用其可执行程序。4³ 对照采用三个能级、4×4 个方向、65 个激发采样和 129 个相机谱道。CO(1–0) 与 CO(2–1) 的峰值光深分别为 19.81–26.52 与 35.78–47.57。布居分数的最大绝对差为 1.74×10⁻¹¹。全部像素和谱道的对比度最大误差为对应谱线和视角峰值的 1.14×10⁻¹⁰。将 CO 丰度在基准值两侧分别改变 0.2% 和 0.1%，每次独立重算布居和光谱。两组中心差分相差至多 1.51×10⁻⁶，前向导数与细步长差分的最大相对差为 5.03×10⁻⁷。
+
+**观测量与判据。** 将扣除背景的比强度沿退行速度（m/s）积分得到 W。给全云 CO 丰度乘以 s，在 s = 1 处用前向 JVP 求 dW/ds。[误差计算](cats_co_metrics.py)先按面积平均到对齐的 4×4 像素，再逐视角、逐谱线比较。相对变化以加密前的解为分母。每个序列用第一幅图的绝对峰值的 1% 固定亮区掩码。暗区另报绝对差，没有暗像素时记为 null。响应差异为两幅响应图最大绝对差除以加密前响应的绝对峰值。连续两次加密中，每个视角和每条线均需满足均值变化小于 1%、亮区相对差 P95 小于 3%、响应变化小于 3%。即使速率方程收敛，未达标项仍留在报告里。此处衡量本场景对离散的敏感性，不能推出连续极限的精确误差。
+
+下表各列取两条谱线、三个视角中的最大值。
+
+| 加密项 | 均值变化 | 亮区 P95 | 响应变化 |
+| --- | ---: | ---: | ---: |
+| 能级 3 → 6 | 12.455% | 12.982% | 9.059% |
+| 能级 6 → 9 | 9.4e-05% | 0.00012% | 0.00018% |
+| 能级 9 → 12 | 1.8e-11% | 2e-11% | 1.2e-11% |
+| 方向 16 → 48 | 1.778% | 4.515% | 1.516% |
+| 方向 48 → 96 | 2.399% | 3.627% | 2.116% |
+| 方向 96 → 192 | 1.312% | 1.984% | 1.643% |
+| 方向 192 → 384 | 0.373% | 0.807% | 0.580% |
+| 方向 384 → 768 | 0.064% | 0.161% | 0.178% |
+| 激发采样 49 → 97 | 0.00072% | 0.0042% | 0.026% |
+| 激发采样 97 → 193 | 1.9e-07% | 1.6e-06% | 9.2e-06% |
+| 相机谱道 65 → 129 | 0.00042% | 0.0065% | 0.047% |
+| 相机谱道 129 → 257 | 1.5e-08% | 7.7e-08% | 1.3e-06% |
+| CATS 4³ → 8³ | 9.878% | 17.310% | 23.011% |
+| CATS 8³ → 16³ | 6.642% | 9.706% | 10.654% |
+| 光滑云 4³ → 8³ | 5.254% | 7.213% | 6.811% |
+| 光滑云 8³ → 16³ | 4.250% | 4.825% | 10.213% |
+
+**如何解读。** 在 4³ 网格，能级从 3 增至 6 时，三个视角的 CO(2–1) 视场平均 W 提高 12.20%–12.45%，从 6 增至 9 时变化小于 0.0001%。只比较各组共同的两条线。方向数从 96 加密到 192 时，均值仍变化 1.31%。再加密到 384 和 768 后，连续两步达到上述目标。对本次 4³ 模型，作定量比较可从 6 能级、384 个方向、97 个激发采样和 129 个相机谱道起步，在自己的云体上重新检验。示例默认的 96 个方向用于快速演示。 独立对照用于核查算法，加密比较用于选择起始分辨率。速度积分收敛也不能保证线型细节已经解析。
+
+**空间限制。** [场景生成器](../examples/cats_co_scene.py)保持质量、动量和质量加权的三个速度对角二阶矩。未分辨运动按高斯展宽处理，忽略交叉协方差与子格内部沿视线的顺序。光滑对照对同一个连续场求精确单元矩。取 rᵢ ∈ [−1,1]，ρ/ρ₀ = ∏ᵢ(1 + aᵢrᵢ)，a = (0.35, −0.25, 0.20)，vᵢ = gᵢrᵢ，g = (160, −100, 200) m/s。两种云的空间加密均固定 6 个能级、16 个方向和 65 个激发采样，检验较粗角度规则下的空间敏感性。两种云都未通过连续两步的空间判据。CATS 的 8³ → 16³ 比较仍有 6.64% 的最大均值变化，且 16³ 已是所用模拟的原生网格。这些结果只支持说明粗化影响，不能声称整云空间收敛。提高模拟分辨率需要同一物理体积上有更细的信息。对原始数组插值无法恢复缺失的细节。
+
+**局域逃逸对照。** 逃逸长度固定为盒子边长。局域速率采用三个对角速度方差的均值，非局域射线和两种相机均使用沿方向投影的方差。与 4³、6 能级、96 方向非局域模型相比，局域解的 CO(2–1) 视场平均 W 高 28.66%–30.53%。在同一基准云上，改用 768 方向作对照时，局域解仍高 29.84%–31.68%。降低丰度到 10⁻⁵ 后差异为 52.70%–55.86%。另一组取 20 K、密度减半、已解析速度及子网格速度标准差均乘以 0.75，微湍流标准差保持 85 m/s，差异为 52.23%–58.29%。后一组同时改变了多个条件。这些数字只适用于所列近似、孔径和分辨率。
+
+**复跑。** 按教程生成 `build/cats_co/cloud.npz` 并校验谱表，安装 `.[test,prototype]`。[离线热平衡测试](../tests/test_cats_co.py)使用教学用双能级谱表和等温黑体入射场。以下命令还会核验非均匀云体并运行加密研究。最后一条命令用时较长，可追加 `--series levels camera` 等参数选择子集。输出 NPZ 数组依次按视角、跃迁、相机 x 和 y 排列。键名后缀 `_w` 和 `_dw` 分别表示 W 及其丰度响应。
+
+```sh
+python -m pytest -q tests/test_cats_co.py
+jaxpolrt forward --config examples/cats_co.toml \
+  --set lines.co.levels=3 --set lines.co.nonlocal_excitation.channels=65 \
+  --set lines.co.nonlocal_excitation.polar_order=4 \
+  --set lines.co.nonlocal_excitation.azimuth_count=4 \
+  --set 'run.output="../build/cats_co/anchor.npz"'
+python -m benchmarks.cats_co_reference --co-catalog build/cats_co/molecule_co.inp \
+  --products build/cats_co/anchor.npz --response \
+  --report benchmarks/results/local/cats_co_reference.json
+python -m benchmarks.cats_co --output-dir benchmarks/results/local/cats-co
 ```
 
 在各里程碑中，以匹配的数值精度追踪空间、角度和频谱收敛以及工作内存与运行时间。按需对射线或谱道分块，并比较分块与未分块结果。在相同误差容限下单独测量 GPU 表现。支持的网格和散射模型应随项目所需观测量的变化而扩展。[RADMC-3D 能力](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS 能力](https://github.com/polaris-MCRT/POLARIS#readme)

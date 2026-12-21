@@ -1,0 +1,67 @@
+"""Fixed-volume M23 regression without a network download or external line list."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy.constants import c, h, k
+
+from jaxpolrt.workflow import main
+
+
+def test_cats_co_aperture_and_thermal_spectra(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root))
+    from examples import cats_co_scene, nonlocal_cartesian_scene
+
+    # Ensure coarsening retains the same gas and second moments before RT.
+    for model in ("cats", "smooth"):
+        moments = []
+        for n in (4, 8, 16):
+            fields = cats_co_scene.scene_fields(n, model=model)
+            mass = fields["density"][..., None] * fields["cell_size_m"]**3
+            velocity = fields["velocity"]
+            second = velocity**2 + fields["velocity_variance_m2_s2"]
+            moments.append(np.sum(
+                mass * np.concatenate((np.ones_like(mass), velocity, second), axis=-1), axis=(0, 1, 2),
+            ))
+        np.testing.assert_allclose(moments[:2], np.broadcast_to(moments[2], (2, 7)), rtol=5e-13)
+
+    # The bundled two-level tutorial surrogate makes a closed-form limit
+    # available offline. The separate M23 benchmark uses the pinned CO file.
+    nonlocal_cartesian_scene.make_scene(tmp_path / "catalog")
+    cloud = cats_co_scene.make_scene(tmp_path)
+    output = tmp_path / "thermal.npz"
+    main([
+        "forward", "--config", str(root / "examples/cats_co.toml"),
+        "--set", f"input.path={json.dumps(str(cloud))}",
+        "--set", f"run.output={json.dumps(str(output))}",
+        "--set", f"lines.co.catalog={json.dumps(str(tmp_path / 'catalog/co_tutorial.dat'))}",
+        "--set", "lines.co.levels=2", "--set", "lines.co.transitions=[1]",
+        "--set", 'lines.co.collider_fractions={"1"=1.0}',
+        "--set", "lines.co.background_temperature_k=10.0",
+    ])
+    rest, a = 115.2712018e9, 7.203e-8
+    ratio = 3 * np.exp(-h * rest / (k * 10.))
+    lower = 1 / (1 + ratio)
+    strength = a * (c / rest)**3 * (3 - ratio) * lower / (8 * np.pi)
+
+    def bath(nu):
+        return 2 * h * nu**3 / c**2 / np.expm1(h * nu / (k * 10.))
+
+    with np.load(cloud) as data, np.load(output) as products:
+        assert products["line_co_excitation_converged"].item()
+        np.testing.assert_allclose(products["line_co_population_fraction"][..., 0], lower, rtol=2e-10)
+        column = 1e-4 * data["density"] / (2.8 * 1.6735575e-27) * data["cell_size_m"]
+        for axis, name in enumerate("xyz"):
+            key = f"view_m{name}__line_co_"
+            channels = products[key + "velocity_receding_m_s"]
+            offset = channels[:, None, None, None] + data["velocity"][..., axis]
+            width = np.sqrt(k * 10 / (28 * 1.66053906892e-27) + 85**2 + data["velocity_variance_m2_s2"][..., axis])
+            tau = column * strength * np.exp(-0.5 * (offset / width)**2) / (np.sqrt(2 * np.pi) * width)
+            depth = tau.transpose(0, 1 + (axis + 1) % 3, 1 + (axis + 2) % 3, 1 + axis).sum(axis=-1)
+            # Excitation uses the rest-frequency bath, the camera a channel-dependent boundary.
+            contrast = (bath(rest) - bath(rest * (1 - channels / c)))[:, None, None] * (-np.expm1(-depth))
+            cube = products[key + "contrast_iquv"][0, ..., 0]
+            assert np.max(np.abs(contrast)) > 0 and depth.max() > 1
+            assert np.max(np.abs(cube - contrast)) / np.max(np.abs(contrast)) < 1e-7

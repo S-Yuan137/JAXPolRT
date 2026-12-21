@@ -332,6 +332,7 @@ The package reproduces selected calculations with the same prescribed material f
 | M21a · Polarized scattering from user-supplied optical tables | Load tabulated absorption, scattering and angle-dependent Mueller matrices through TOML or native arrays. Check IQUV and implicit derivatives against an independent finite-depth solution, with a separate conservative limit. | Implemented for random, mirror-symmetric grain ensembles with scalar extinction. |
 | M21b · Direction-dependent dust transport and scale | Extend the optical model to externally specified aligned-grain phase and extinction coefficients. Verify the polarization basis and linearized transport, and measure the memory and angular convergence on a larger cloud. | Implemented for reciprocal electric-dipole tensors with streamed volume and stellar paths. |
 | [M22 · Non-local OH Zeeman transfer](#m22-oh) | Follow a density change outside the camera ray through excitation to Stokes V. Validate IQUV, polarity, the forward tangent and rejection of a failed solve. | Verified for a two-level synthetic cloud at fixed discretization. |
+| [M23 · CO resolution](#m23-co) | Compare two lines from three views at fixed aperture. Refine level count, angles, spectral grids and cell size separately. | Independent control verified. Spatial criteria remain unmet. |
 
 Dust temperature, composition, size distribution or its evolution, and grain alignment come from the user or a selected external model. The core transport takes the resulting material fields and optical coefficients. The existing absorption and thermal-emission equilibrium solver remains optional. The roadmap leaves joint dust heating, grain evolution, alignment and scattering feedback outside this transport scope. [Illumination interface](../docs/forward.md#illumination-sources) · [Scattering storage](../docs/scattering_scalability.md)
 
@@ -444,6 +445,60 @@ python -m benchmarks.plot_oh_nonlocal \
   --output benchmarks/results/local/oh_nonlocal.png
 python -m benchmarks.oh_nonlocal_angles --report benchmarks/results/local/oh_nonlocal_angles.json
 python -m pytest -q tests/test_oh_nonlocal.py
+```
+
+<a id="m23-co"></a>
+
+### M23 CO resolution at fixed aperture
+
+[Three-view tutorial](../docs/tutorials/cats-co.md) · [Independent solution](results/cats_co_reference.json) · [Resolution study](results/cats_co_report.json) · [Level maps](results/cats_co_levels.png) · [Spatial maps](results/cats_co_spatial_cats.png) · [Local escape maps](results/cats_co_closure_cats.png)
+
+**One volume throughout.** The [bundled CATS crop and citations](../examples/data/README.md#cats-cho-eno-crop) specify the Cho-ENO `b1p.1/t_900` snapshot, indices `120:136` on all three axes. We use a 0.125 pc cube with open radiative boundaries, 10 K gas, CO/H₂ = 10⁻⁴ and a prescribed microturbulent standard deviation of 85 m/s. This differs from M20's smaller physical aperture and temperature prescription. The numbers from the two crops cannot measure spatial convergence.
+
+**Independent check at matched discretization.** The [SciPy calculation](cats_co_reference.py) uses the same SI inputs and [pinned gas catalog](https://github.com/dullemond/radmc3d-2.0/blob/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp). It intersects rays with voxel boxes, solves all populations using the [M20 reference equations](nonlocal_cartesian.py) and transports both lines along the three ordered positive coordinate axes. The receding sightlines are −x, −y and −z. This uses the catalog from RADMC-3D without invoking its executable. The 4³ control uses three levels, 4×4 directions, 65 excitation samples and 129 camera channels. Peak optical depths span 19.81–26.52 in CO(1–0) and 35.78–47.57 in CO(2–1). The largest absolute population difference is 1.74×10⁻¹¹. The maximum contrast error over all channels and pixels is 1.14×10⁻¹⁰ of the corresponding line and view peak. Re-solving independently at ±0.2% and ±0.1% abundance perturbations gives two central differences that agree within 1.51×10⁻⁶ relative. The forward tangent differs from the finer result by at most 5.03×10⁻⁷ relative.
+
+**Observable and targets.** Integrate background-subtracted specific intensity over receding velocity in m/s to obtain W. A forward JVP gives dW/ds for a uniform CO abundance multiplier s at s = 1. The [metrics](cats_co_metrics.py) compare each line and view separately on aligned, area-averaged 4×4 pixels. Use the earlier solution for relative changes. The bright mask is fixed by the first map in each series at 1% of that map's absolute peak. Report absolute differences for dark pixels, or null if there are none. The response error is the largest absolute map difference divided by the earlier absolute response peak. For two successive refinements require mean change below 1%, bright pixel P95 below 3% and response change below 3% in every line and view. A failed target stays in the report even when the rate equations converge. These are sensitivity tests for this cloud, with no exact continuum limit assumed.
+
+Each entry is the maximum over both lines and all three views.
+
+| Refinement | Mean change | Bright P95 | Response change |
+| --- | ---: | ---: | ---: |
+| Levels 3 → 6 | 12.455% | 12.982% | 9.059% |
+| Levels 6 → 9 | 9.4e-05% | 0.00012% | 0.00018% |
+| Levels 9 → 12 | 1.8e-11% | 2e-11% | 1.2e-11% |
+| Directions 16 → 48 | 1.778% | 4.515% | 1.516% |
+| Directions 48 → 96 | 2.399% | 3.627% | 2.116% |
+| Directions 96 → 192 | 1.312% | 1.984% | 1.643% |
+| Directions 192 → 384 | 0.373% | 0.807% | 0.580% |
+| Directions 384 → 768 | 0.064% | 0.161% | 0.178% |
+| Excitation samples 49 → 97 | 0.00072% | 0.0042% | 0.026% |
+| Excitation samples 97 → 193 | 1.9e-07% | 1.6e-06% | 9.2e-06% |
+| Camera channels 65 → 129 | 0.00042% | 0.0065% | 0.047% |
+| Camera channels 129 → 257 | 1.5e-08% | 7.7e-08% | 1.3e-06% |
+| CATS 4³ → 8³ | 9.878% | 17.310% | 23.011% |
+| CATS 8³ → 16³ | 6.642% | 9.706% | 10.654% |
+| Smooth 4³ → 8³ | 5.254% | 7.213% | 6.811% |
+| Smooth 8³ → 16³ | 4.250% | 4.825% | 10.213% |
+
+**Interpretation.** At 4³, changing from three to six levels raises mean CO(2–1) W by 12.20–12.45% across the three views. Six to nine changes it by less than 0.0001%. Only the two common lines are compared. From 96 to 192 directions the mean still changes by 1.31%. The two subsequent steps to 384 and 768 meet all three targets. For quantitative comparisons on this 4³ model start with six levels, 384 directions, 97 excitation samples and 129 camera channels. Repeat the refinement for a new cloud. The example uses 96 directions for a quick demonstration. Use the independent control to test the implementation and the refinement report to select a starting resolution. In particular a resolved velocity integral does not guarantee a resolved line shape.
+
+**Spatial limits.** The [scene generator](../examples/cats_co_scene.py) preserves mass, momentum and the three mass-weighted diagonal second velocity moments. It treats the unresolved dispersions as Gaussian and discards cross-covariances and subcell ordering. The smooth control integrates exact cell moments of a fixed field on coordinates rᵢ in [−1,1], with ρ/ρ₀ = ∏ᵢ(1 + aᵢrᵢ), a = (0.35, −0.25, 0.20) and vᵢ = gᵢrᵢ for g = (160, −100, 200) m/s. Spatial runs hold six levels, 16 directions and 65 excitation samples fixed for both clouds. This isolates spatial sensitivity at a coarse angular rule. Both clouds fail the two-step spatial criterion. The maximum mean change for CATS is still 6.64% from 8³ to 16³. The latter is the native grid of this crop. This measures the effect of coarsening and leaves spatial convergence unresolved. A finer physical simulation of the same volume would supply new information. Interpolating these cells cannot restore missing structure.
+
+**Local escape comparison.** Fix the escape length at the box side. For the local rates the unresolved variance is the mean of the three diagonal entries. Non-local rays and both cameras use the directionally projected variance. Against six levels and 96 directions on the 4³ grid, local escape increases mean CO(2–1) W by 28.66–30.53%. Compared to 768 directions for the same base cloud, local escape is still higher by 29.84–31.68%. The changes are 52.70–55.86% at CO/H₂ = 10⁻⁵ and 52.23–58.29% in a separate 20 K case with half density and resolved velocities and subcell dispersions scaled by 0.75 at fixed microturbulent width. The latter changes several inputs together. These figures apply only to the stated closure, aperture and resolution.
+
+**Reproduction.** Follow the tutorial to prepare `build/cats_co/cloud.npz` and verify the catalog checksum. Install `.[test,prototype]`. The self-contained [thermal test](../tests/test_cats_co.py) uses an illustrative two-level catalog and a matching Planck bath. The commands below also exercise the full nonuniform control and the refinement series. To restrict the longer last command, append e.g. `--series levels camera`. The NPZ maps have axes (view, transition, camera x, camera y). Keys end in `_w` and `_dw` for W and its abundance response.
+
+```sh
+python -m pytest -q tests/test_cats_co.py
+jaxpolrt forward --config examples/cats_co.toml \
+  --set lines.co.levels=3 --set lines.co.nonlocal_excitation.channels=65 \
+  --set lines.co.nonlocal_excitation.polar_order=4 \
+  --set lines.co.nonlocal_excitation.azimuth_count=4 \
+  --set 'run.output="../build/cats_co/anchor.npz"'
+python -m benchmarks.cats_co_reference --co-catalog build/cats_co/molecule_co.inp \
+  --products build/cats_co/anchor.npz --response \
+  --report benchmarks/results/local/cats_co_reference.json
+python -m benchmarks.cats_co --output-dir benchmarks/results/local/cats-co
 ```
 
 Track spatial, angular and spectral convergence, working memory and time at matched accuracy across these milestones. Use ray or channel blocks as needed and compare tiled and untiled results. GPU measurements at the same error tolerance are a separate engineering result. Expand the supported grids or scattering models when they change an observable the project needs. [RADMC-3D capabilities](https://www.ita.uni-heidelberg.de/~dullemond/software/radmc-3d/manual_radmc3d/introduction.html) · [POLARIS capabilities](https://github.com/polaris-MCRT/POLARIS#readme)
