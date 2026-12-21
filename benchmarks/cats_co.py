@@ -37,7 +37,7 @@ def configuration(catalog, levels=6, polar=8, azimuth=12, channels=97, camera=12
     return load_config(EXAMPLE, options)
 
 
-def prepare(config, size):
+def prepare(config, size, *, populations=False):
     """Build one JIT for W and its abundance tangent on a fixed spatial and angular grid."""
     catalogs = prepare_line_catalogs(config)
     geometry = prepare_nonlocal_geometry(config, scene_fields(size))
@@ -55,14 +55,23 @@ def prepare(config, size):
             maps.append(jnp.trapezoid(products[prefix + "contrast_iquv"][..., 0], velocity, axis=1))
         info = {key.removeprefix("line_co_excitation_"): value for key, value in products.items()
                 if key.startswith("line_co_excitation_") and key != "line_co_excitation_mean_photon_occupation"}
-        return jnp.stack(maps), info
+        w = jnp.stack(maps)
+        if populations:
+            return (w, products["line_co_population_fraction"]), info
+        return w, info
 
     @jax.jit
     def solve(fields):
         return jax.jvp(lambda scale: integrated(scale, fields), (1.,), (1.,), has_aux=True)
 
     def evaluate(fields):
-        w, dw, diag = jax.device_get(solve(fields))
+        primal, tangent, diag = jax.device_get(solve(fields))
+        if populations:
+            (w, fractions), (dw, df) = primal, tangent
+            if not (np.isfinite(fractions).all() and np.isfinite(df).all()):
+                raise RuntimeError("invalid CO fractions or population response")
+        else:
+            w, dw = primal, tangent
         if not (np.all(diag["converged"]) and np.isfinite(diag["relative_balance_error"]).all()
                 and np.isfinite(w).all() and np.isfinite(dw).all()):
             raise RuntimeError(f"invalid CO solve or tangent: {np.max(diag['relative_balance_error'])}")
@@ -74,7 +83,7 @@ def prepare(config, size):
         }
         if line.nonlocal_excitation:
             metrics["profile_area_range"] = [float(diag[key + "_profile_coverage"]) for key in ("minimum", "maximum")]
-        return w, dw, metrics
+        return primal, tangent, metrics
 
     return evaluate
 

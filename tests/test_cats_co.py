@@ -65,3 +65,42 @@ def test_cats_co_aperture_and_thermal_spectra(tmp_path, monkeypatch):
             cube = products[key + "contrast_iquv"][0, ..., 0]
             assert np.max(np.abs(contrast)) > 0 and depth.max() > 1
             assert np.max(np.abs(cube - contrast)) / np.max(np.abs(contrast)) < 1e-7
+
+
+def test_nonlocal_uniform_cube_chord_average(monkeypatch):
+    """Compare streamed excitation with the declared central-chord quadrature.
+
+    A uniformly absorbing cube has an independent upstream-distance law.
+    The axial control also agrees with the continuous volume average. An
+    oblique chord tests the discrete operator, without treating the volume
+    approximation as an exact identity or freezing its error as a target.
+    """
+    import jax.numpy as jnp
+    from jaxpolrt.nonlocal_transport import cartesian_excitation_transport
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_camera import cube_transmission
+
+    n = 4
+    x = np.linspace(-6., 6., 25)
+    phi = np.exp(-0.5 * x**2)
+    weights = phi.copy()
+    weights[[0, -1]] *= 0.5
+    weights /= weights.sum()
+    tau0 = 40.
+    for direction in ([0., 0., 1.], [0.6, 0., 0.8]):
+        # Unit cube and unit velocity dispersion. Unit incident occupation,
+        # no source. The profile-weighted response averages exp(-tau * D).
+        density = jnp.full((n**3, 1), tau0 * np.sqrt(2 * np.pi))
+        exchange, lo, hi, valid = cartesian_excitation_transport(
+            jnp.asarray(x), jnp.array([direction]), jnp.ones(1), None, jnp.ones(n**3),
+            jnp.zeros((n**3, 3)), None, density, jnp.ones(1),
+            active_profiles=jnp.ones(n**3, dtype=bool), ray_batch_size=16, spectral_batch_size=32,
+            grid_shape=(n, n, n), cell_size_m=jnp.ones(3) / n,
+        )
+        assert valid and 0.99999 < lo <= hi < 1.00001
+        result = exchange(jnp.zeros_like(density), jnp.ones_like(density), total_occupation=True)
+        volume, chords = weights @ np.array([cube_transmission(n, direction, tau) for tau in tau0 * phi])
+        np.testing.assert_allclose(float(result.mean()), chords, rtol=2e-12, atol=0)
+        if direction[0] == 0:
+            np.testing.assert_allclose(chords, volume, rtol=2e-12, atol=0)
