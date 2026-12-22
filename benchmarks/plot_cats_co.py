@@ -89,3 +89,48 @@ def save_spatial_budget(report, output):
     handles, labels = axes[0, 0].get_legend_handles_labels()
     fig.legend(handles, labels, ncol=4, loc="upper center", bbox_to_anchor=(.5, .933), frameon=False)
     fig.savefig(output)
+
+
+def save_p0(report, output):
+    """Show the sensitivity to the chosen comparison mesh alongside measured cost."""
+    fig = Figure(figsize=(11, 5.8), dpi=160)
+    FigureCanvasAgg(fig)
+    axes = fig.subplots(2, 3, sharex="col")
+    fig.subplots_adjust(top=.78, bottom=.1, left=.18, right=.96, wspace=.18, hspace=.32)
+    fig.suptitle("CO spatial controls    |    Four methods on the same gas", fontsize=15, y=.98)
+    y = np.arange(4)[::-1]
+    methods = ("central", "quadrature", "surface", "combined")
+    labels = ("Central", "Four chords", "Surface", "Both")
+    colors = ["#777982", "#136d9a", "#ae5427", "#087664"]
+    for row, (model, title) in enumerate((("cats", "CATS"), ("smooth", "Smooth"))):
+        data = report["models"][model]
+        for col, (metric, name) in enumerate((("max_mean_relative", "Mean W discrepancy (%)"),
+                                              ("max_response_relative", "Response discrepancy (%)"),
+                                              (None, "Forward + JVP (s)"))):
+            ax = axes[row, col]
+            if metric:
+                for i, key in enumerate(("relative_to_ref10", "relative_to_ref8")):
+                    values = [100 * data[key][method][metric] for method in methods]
+                    if i == 0:
+                        ax.barh(y, values, height=.45, color=colors)
+                    else:
+                        ax.scatter(values, y, marker="|", linewidths=2, s=175, color="#151e2d", zorder=3)
+                ax.set_xlim(left=0)
+            else:
+                times = [data["cases"][method]["forward_jvp"]["median_s"] for method in methods]
+                ax.barh(y, times, height=.45, color=colors)
+                for pos, time in zip(y, times):
+                    ax.text(time + max(times)*.03, pos, f"{time:.2f}", va="center", fontsize=9)
+                ax.set_xlim(0, max(ax.get_xlim()[1], 1.28*max(times)))
+            ax.set_axisbelow(True)
+            ax.grid(axis="x", color="#dce3ec", lw=.7)
+            ax.xaxis.set_major_locator(MaxNLocator(5))
+            ax.spines[["top", "right", "left"]].set_visible(False)
+            ax.tick_params(length=0, pad=4)
+            ax.set_yticks(y, labels if col == 0 else [""] * len(y))
+            if row == 0:
+                ax.set_title(name, fontsize=11, pad=11)
+        axes[row, 0].set_ylabel(title, labelpad=13, weight="bold", fontsize=12)
+    fig.text(.5, .882, "Bars compare with 10³ graded cells. Black ticks compare with 8³. "
+             "Timing uses synchronized warm calls.", ha="center", color="#46566c", fontsize=10)
+    fig.savefig(output)

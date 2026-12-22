@@ -19,6 +19,7 @@ These records preserve the inputs and comparison metrics reported for specific v
 | [Non-local OH excitation and Zeeman transfer](../milestones.md#m22-oh) | [Balance, spectra and off-ray response](oh_nonlocal_report.json) · [Spectra and controls](oh_nonlocal.png) · [Angular refinement](oh_nonlocal_angles.json) |
 | [CATS CO resolution](../milestones.md#m23-co) | [Independent solve](cats_co_reference.json) · [Refinements and response](cats_co_report.json) · [Levels](cats_co_levels.png) · [Spatial grid](cats_co_spatial_cats.png) · [Local escape](cats_co_closure_cats.png) |
 | [CO spatial subdivision controls](../cats_co_spatial.md) | [Signed changes](cats_co_spatial.json) · [Intensity and abundance response](cats_co_spatial.png) |
+| [CO quadrature and surface refinement](../cats_co_p0.md) | [Accuracy, derivatives and cost](cats_co_p0.json) · [Four methods](cats_co_p0.png) |
 | LOC CO camera | [Historical comparison](loc_comparison_report.json) · [Synchronized fixed-population comparison](loc_synchronized_camera_report.json) · [Fixed-population spectral refinement](loc_camera_refinement_report.json) |
 | LOC CO reference checks | [Collision input and full-box thermal gate](loc_reference_checks_report.json) · [JAXPolRT same-input thermal target](loc_jax_thermal_report.json) |
 | Rayleigh plane-parallel and Cartesian slabs | [Independent slab report](rayleigh_slab_report.json) · [Slab figure](rayleigh_slab_diagnostics.png) · [RADMC-3D slab report](radmc_rayleigh_slab_report.json) · [Cartesian slab](cartesian_rayleigh_slab_report.json) |
