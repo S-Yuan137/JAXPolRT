@@ -1,6 +1,6 @@
 # M23 · 体素内求积与光深表层细分
 
-[English](cats_co_p0.md) · 简体中文 · [上一轮空间诊断](cats_co_spatial.zh-CN.md) · [逐项结果](results/cats_co_p0.json)
+[English](cats_co_p0.md) · 简体中文 · [上一轮空间诊断](cats_co_spatial.zh-CN.md) · [逐项结果](results/cats_co_p0.json) · [表层参考解与多层细分](cats_co_layers.zh-CN.md)
 
 **组合方案的积分强度最接近两组加密参照。若关注丰度响应，表层细分是更经济的第一步。** 在平滑云中，仅增加体素求积点会让平均强度更接近参照，丰度响应却离参照更远。四种方法均保留为研究基准，原求解器继续使用中心弦。
 

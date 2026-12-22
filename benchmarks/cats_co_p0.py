@@ -30,8 +30,13 @@ METHODS = {
 }
 
 
-def mesh(catalog, fields, cuts):
+def mesh(catalog, fields, cuts, *, optical_depths=None):
     """Prepare fixed face positions in parent-cell units, outside differentiation."""
+    knots = np.array([1.]) if optical_depths is None else np.asarray(optical_depths, dtype=float)
+    if optical_depths is not None:
+        if (cuts is not None or knots.ndim != 1 or not knots.size or not np.isfinite(knots).all()
+                or not np.all(knots > 0) or not np.all(np.diff(knots) > 0)):
+            raise ValueError("use increasing positive optical depths instead of fractional cuts")
     edges, depths = [], []
     for axis in range(3):
         sigma = np.sqrt(k * fields["gas_temperature_k"] / catalog.mass_kg
@@ -42,23 +47,25 @@ def mesh(catalog, fields, cuts):
         depths.append(faces.tolist())
         positions = list(range(5))
         for face, peak in enumerate(faces):
-            # Split a thick outer parent at one estimated normal optical
-            # depth. Unsplit parents and their children retain identical gas.
-            fractions = cuts if cuts is not None else ([1 / peak] if peak > 2 else [])
+            # Freeze the face predictor at the nominal abundance. Without an
+            # explicit ladder, use the original single unit-depth split.
+            fractions = cuts
+            if cuts is None:
+                fractions = knots[knots < peak] / peak if peak > 2 else []
             positions.extend(4 - x if face else x for x in fractions)
         edges.append(np.sort(positions))
     return edges, depths
 
 
-def geometry(edges, order, cell_size_m):
-    directions, weights, paths = paths_for(edges, order)
+def geometry(edges, order, cell_size_m, *, compact=False):
+    directions, weights, paths = paths_for(edges, order, compact=compact)
     sizes = tuple(np.diff(e) for e in edges)
     parents = tuple(np.floor(e[:-1]).astype(np.int32) for e in edges)
     average = tuple(np.eye(4)[:, index] * width for index, width in zip(parents, sizes))
     for matrix in average:
         np.testing.assert_allclose(matrix.sum(axis=1), 1, atol=2e-15, rtol=0)
     lengths = tuple(dx * cell_size_m for dx in sizes)
-    return (directions, weights, type(paths)(paths.cell_index, paths.length * cell_size_m),
+    return (directions, weights, paths._replace(length=paths.length * cell_size_m),
             parents, lengths, average)
 
 
@@ -90,7 +97,7 @@ def camera(catalog, scene, molecules, sigma, f, lengths, average):
     return jnp.stack(maps)
 
 
-def forward(catalog, scale, fields, grid):
+def forward(catalog, scale, fields, grid, *, keep_layers=False):
     directions, weights, paths, parents, lengths, average = grid
     indices = jnp.ix_(*parents)
     density, temperature, velocity, variance = (fields[key][indices] for key in (
@@ -110,7 +117,8 @@ def forward(catalog, scale, fields, grid):
     pop = jnp.einsum("ix,jy,kz,xyzl->ijkl", *average, result.fractions, precision=jax.lax.Precision.HIGHEST)
     diag = (result.converged, result.iterations, result.relative_balance_error.max(),
             result.minimum_profile_coverage, result.maximum_profile_coverage)
-    return (w, pop), diag
+    values = (w, pop, result.fractions) if keep_layers else (w, pop)
+    return values, diag
 
 
 def _memory():
@@ -123,24 +131,32 @@ def _memory():
     return None
 
 
-def run(catalog_path, output, model, method, repeats=3, *, verify=False):
+def run(catalog_path, output, model, method, repeats=3, *, verify=False, rule=None,
+        optical_depths=None, compact=False, response_only=None):
     catalog, source = co_catalog(catalog_path, levels=6)
     if source["catalog_sha256"] != CO_CATALOG_SHA256:
         raise ValueError("Expected pinned M23 CO catalog")
-    order, cuts = METHODS[method]
+    order, cuts = METHODS[method] if rule is None else rule
     fields = scene_fields(4, model=model)
     start = perf_counter()
-    edges, tau = mesh(catalog, fields, cuts)
-    grid = geometry(edges, order, fields.pop("cell_size_m"))
+    edges, tau = mesh(catalog, fields, cuts, optical_depths=optical_depths)
+    grid = geometry(edges, order, fields.pop("cell_size_m"), compact=compact)
     metadata = dict(model=model, method=method, jax=jax.__version__, backend=jax.default_backend(),
                     device=jax.devices()[0].device_kind, catalog_sha256=CO_CATALOG_SHA256,
                     cats_sha256=sha256(CATS_CROP.read_bytes()).hexdigest(),
                     edges=[x.tolist() for x in edges], face_tau=tau, chords=order,
                     grid_bytes=sum(x.nbytes for x in jax.tree.leaves(grid)), geometry_s=perf_counter() - start)
+    if compact:
+        paths = grid[2]
+        copies = len(edges[0]) - 1
+        metadata["full_grid_bytes"] = (metadata["grid_bytes"] - paths.stride.nbytes
+                                       + (copies - 1) * (paths.cell_index.nbytes + paths.length.nbytes))
+    if optical_depths is not None:
+        metadata["optical_depths"] = optical_depths
     args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
 
     def prediction(s, material, geometry):
-        return forward(catalog, s, material, geometry)
+        return forward(catalog, s, material, geometry, keep_layers=optical_depths is not None)
 
     def response(s, material, geometry):
         return jax.jvp(lambda a: prediction(a, material, geometry), (s,), (jnp.ones_like(s),), has_aux=True)
@@ -162,24 +178,28 @@ def run(catalog_path, output, model, method, repeats=3, *, verify=False):
         return compiled, jax.device_get(result), info
 
     print(model, method, "starting", metadata["grid_bytes"], flush=True)
-    reference = method.startswith("ref") or method.endswith("_check")
-    if not reference:
-        primal, ((w0, f0), primal_diag), metadata["forward"] = measure(prediction, repeats)
+    if response_only is None:
+        response_only = method.startswith("ref") or method.endswith("_check")
+    if not response_only or verify:
+        primal, ((w0, f0, *_), primal_diag), metadata["forward"] = measure(prediction, repeats)
         if not primal_diag[0]:
             raise RuntimeError(f"Unconverged forward {primal_diag}")
-    _, ((w, f), (dw, df), diag), metadata["forward_jvp"] = measure(response, 0 if reference else repeats)
-    if not diag[0] or not all(np.isfinite(x).all() for x in (w, f, dw, df)):
+    _, (values, tangents, diag), metadata["forward_jvp"] = measure(response, 0 if response_only else repeats)
+    w, f = values[:2]
+    dw, df = tangents[:2]
+    layers = dict(children=values[2], dchildren=tangents[2]) if optical_depths is not None else {}
+    if not diag[0] or not all(np.isfinite(x).all() for x in (*values, *tangents)):
         raise RuntimeError(f"Unconverged solve or invalid response {diag}")
     metadata.update(max_rss_bytes=_memory(), iterations=int(diag[1]), balance=float(diag[2]),
                     coverage=[float(diag[3]), float(diag[4])])
-    if not reference:
+    if not response_only or verify:
         for first, second in ((w0, w), (f0, f)):
             np.testing.assert_allclose(first, second, rtol=1e-10, atol=0)
     if verify:
         errors = []
         for step in (0.002, 0.001):
             def shifted(a):
-                (value, pop), diagnostics = jax.device_get(primal(np.float64(1 + a), *args[1:]))
+                (value, pop, *_), diagnostics = jax.device_get(primal(np.float64(1 + a), *args[1:]))
                 if not diagnostics[0]:
                     raise RuntimeError("Failed perturbed solve")
                 return value, pop
@@ -191,20 +211,23 @@ def run(catalog_path, output, model, method, repeats=3, *, verify=False):
         if not np.max(errors) < 1e-5:
             raise RuntimeError(f"Derivative check failed {errors}")
     output.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(output / f"{model}-{method}.npz", w=w, dw=dw, f=f, df=df, meta=json.dumps(metadata))
+    np.savez_compressed(output / f"{model}-{method}.npz", w=w, dw=dw, f=f, df=df, meta=json.dumps(metadata),
+                        **layers)
     print(model, method, "completed", metadata["iterations"], metadata["balance"],
           metadata["forward_jvp"]["first_s"], flush=True)
 
 
-def check_adjoint(catalog_path, directory, model):
+def check_adjoint(catalog_path, directory, model, *, method="combined", rule=None,
+                  optical_depths=None, compact=False):
     """Transpose probe on a signed, dimensionless combination of the six maps."""
     catalog, source = co_catalog(catalog_path, levels=6)
     if source["catalog_sha256"] != CO_CATALOG_SHA256:
         raise ValueError("Expected pinned M23 CO catalog")
     fields = scene_fields(4, model=model)
-    edges, _ = mesh(catalog, fields, None)
-    grid = geometry(edges, METHODS["combined"][0], fields.pop("cell_size_m"))
-    with np.load(directory / f"{model}-combined.npz", allow_pickle=False) as data:
+    order, cuts = METHODS[method] if rule is None else rule
+    edges, _ = mesh(catalog, fields, cuts, optical_depths=optical_depths)
+    grid = geometry(edges, order, fields.pop("cell_size_m"), compact=compact)
+    with np.load(directory / f"{model}-{method}.npz", allow_pickle=False) as data:
         w, dw = data["w"], data["dw"]
     cotangent = np.linspace(-0.5, 1., w.size).reshape(w.shape) / (w.size * np.max(abs(w)))
 
@@ -212,18 +235,28 @@ def check_adjoint(catalog_path, directory, model):
         (maps, _), _diag = forward(catalog, scale, material, geometry)
         return jnp.sum(maps * probe)
 
-    value, derivative = jax.jit(jax.value_and_grad(functional))(1., fields, grid, cotangent)
+    args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid, cotangent)))
+    lowered = jax.jit(jax.value_and_grad(functional)).lower(*args)
+    start = perf_counter()
+    compiled = lowered.compile()
+    ready = perf_counter()
+    value, derivative = jax.block_until_ready(compiled(*args))
+    first = perf_counter() - ready
+    memory = compiled.memory_analysis()
     np.testing.assert_allclose(value, np.sum(w * cotangent), rtol=1e-9, atol=0)
     expected = float(np.sum(dw * cotangent))
     if not np.isfinite(expected) or expected == 0:
         raise RuntimeError("Degenerate transpose probe")
     error = abs(float(derivative) - expected) / abs(expected)
     if not error < 1e-7:
-        raise RuntimeError(f"Invalid combined adjoint: {error}")
+        raise RuntimeError(f"Invalid {method} adjoint: {error}")
     info = dict(model=model, jax=jax.__version__, backend=jax.default_backend(), jvp=expected,
-                vjp=float(derivative), relative_error=error)
+                vjp=float(derivative), relative_error=error, method=method, device=jax.devices()[0].device_kind,
+                compile_s=ready - start, first_s=first, max_rss_bytes=_memory(),
+                temp_bytes=None if memory is None else memory.temp_size_in_bytes)
     print(info)
-    (directory / f"{model}-adjoint.json").write_text(json.dumps(info, allow_nan=False) + "\n", encoding="utf-8")
+    prefix = model if method == "combined" else f"{model}-{method}"
+    (directory / f"{prefix}-adjoint.json").write_text(json.dumps(info, allow_nan=False) + "\n", encoding="utf-8")
 
 
 def main():

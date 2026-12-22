@@ -134,3 +134,49 @@ def save_p0(report, output):
     fig.text(.5, .882, "Bars compare with 10³ graded cells. Black ticks compare with 8³. "
              "Timing uses synchronized warm calls.", ha="center", color="#46566c", fontsize=10)
     fig.savefig(output)
+
+
+def save_layers(report, output):
+    """Separate small consecutive changes from agreement with the graded mesh."""
+    fig = Figure(figsize=(11, 6.5), dpi=155)
+    FigureCanvasAgg(fig)
+    axes = fig.subplots(2, 3, sharey="row")
+    fig.subplots_adjust(top=.79, bottom=.13, left=.105, right=.98, wspace=.12, hspace=.27)
+    fig.suptitle("CO surface refinement    |    Changes relative to M23 limits", y=.97, fontsize=15)
+    limits = report["targets"]
+    series = (("mean", "Mean W", "#137366", "o"), ("bright_p95", "Bright P95", "#2164ad", "s"),
+              ("response", "Abundance response", "#bf5227", "^"))
+    for row, (cloud, name) in enumerate((("cats", "CATS"), ("smooth", "Smooth"))):
+        data = report["models"][cloud]
+        reference = [x for key in ("skin_first", "middle_first") for x in data[key]["steps"][-2:]]
+        changes = []
+        for col, (items, labels, title) in enumerate((
+            (reference, ["10→S", "S→14", "10→M", "M→14"], "Graded steps  ·  8 chords"),
+            (data["adaptive"]["steps"], ["6→8", "8→10", "10→12", "12→14", "14→16"], "Optical steps  ·  4 chords"),
+            (data["relative_to_ref14"][:6], ["6", "8", "10", "12", "14", "16"], "Optical vs graded 14³"),
+        )):
+            ax = axes[row, col]
+            x = np.arange(len(items))
+            ax.axhspan(1e-6, 1, color="#edf5f2")
+            ax.axhline(1, color="#51657b", lw=1.1, ls="--")
+            for i, (key, label, color, marker) in enumerate(series):
+                y = [d[f"max_{key}_relative"] / limits[key] for d in items]
+                changes.extend(y)
+                ax.plot(x + .17 * (i - 1), y, marker=marker, ms=6, ls="none", color=color,
+                        label=f"{label} / {100 * limits[key]:.0f}%")
+            ax.set_yscale("log")
+            ax.set_xticks(x, labels, fontsize=9)
+            ax.set_xlim(-.5, len(items) - .5)
+            if col == 0:
+                ax.axvline(1.5, color="#c5d3de", lw=1)
+                ax.set_ylabel(name + "\nChange / limit")
+            if not row:
+                ax.set_title(title, pad=10, fontsize=11)
+            ax.grid(axis="y", color="#bdcbd6", lw=.5, alpha=.7)
+            ax.spines[["top", "right"]].set_visible(False)
+        axes[row, 0].set_ylim(min(.5, min(changes) / 1.5), max(2., max(changes) * 1.45))
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="upper center", ncol=3, frameon=False,
+               bbox_to_anchor=(.5, .915))
+    fig.text(.5, .033, "S and M are 12³ grids with a new cut at 1/128 and 1/16 respectively.  "
+             "Shading marks changes below each limit.", ha="center", fontsize=10, color="#46566c")
+    fig.savefig(output)

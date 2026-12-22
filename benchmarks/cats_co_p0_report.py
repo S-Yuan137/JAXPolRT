@@ -21,11 +21,12 @@ CANDIDATES = ("central", "quadrature", "surface", "combined")
 METRICS = ("max_mean_relative", "max_bright_p95_relative", "max_response_relative")
 
 
-def load(directory, model, method):
+def load(directory, model, method, *, rule=None):
+    order = METHODS[method][0] if rule is None else rule[0]
     with np.load(directory / f"{model}-{method}.npz", allow_pickle=False) as data:
         info = json.loads(data["meta"].item())
         arrays = {key: data[key] for key in ("w", "dw", "f", "df")}
-    if (info["model"] != model or info["method"] != method or info["chords"] != METHODS[method][0]
+    if (info["model"] != model or info["method"] != method or info["chords"] != order
             or info["catalog_sha256"] != CO_CATALOG_SHA256
             or info["cats_sha256"] != sha256(CATS_CROP.read_bytes()).hexdigest()
             or not 0 <= info["balance"] <= 1e-9 or not 0.995 <= info["coverage"][0] <= info["coverage"][1] <= 1.005):

@@ -14,7 +14,7 @@ from .excitation import (
     _rate_scale, _solve_implicit_krylov, _valid_material,
 )
 from .nonlocal_excitation import _photon_background
-from .nonlocal_transport import cartesian_excitation_transport
+from .nonlocal_transport import _TranslatedRayPaths, cartesian_excitation_transport
 from .streamed_cartesian import is_cartesian_axis_rule
 
 
@@ -107,6 +107,7 @@ def solve_nonlocal_cartesian(
     bounds the working profiles and transport spectra. Every sample remains
     in the normalization and transfer quadrature.
     """
+    translated = isinstance(paths, _TranslatedRayPaths)
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
@@ -142,7 +143,10 @@ def solve_nonlocal_cartesian(
     if paths is not None:
         if not jnp.issubdtype(indices.dtype, jnp.integer):
             raise ValueError("level and ray cell indices must be integers")
-        if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], density.size) or not indices.shape[2]:
+        if translated and (indices.ndim != 3 or not indices.shape[1] or density.size % indices.shape[1]):
+            raise ValueError("translated paths must tile the grid")
+        rows = indices.shape[1] if translated else density.size
+        if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], rows) or not indices.shape[2]:
             raise ValueError("paths must have axes (angle, flattened XYZ cell, segment)")
         if lengths.shape != indices.shape:
             raise ValueError("path indices and lengths must have identical shapes")
@@ -204,8 +208,12 @@ def solve_nonlocal_cartesian(
         lengths = lengths.astype(dtype)
         geometry_valid &= nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)
         geometry_valid &= jnp.all((lengths == 0) | ((indices >= 0) & (indices < density.size)))
-        geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
-        paths = RayPaths(indices, lengths)
+        if translated:
+            paths = _TranslatedRayPaths(indices, lengths, jnp.asarray(paths.stride))
+            geometry_valid &= paths.valid(shape, angles)
+        else:
+            geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
+            paths = RayPaths(indices, lengths)
     channels_valid = jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
 
     empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))

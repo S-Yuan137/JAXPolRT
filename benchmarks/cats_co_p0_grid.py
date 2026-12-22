@@ -3,6 +3,7 @@
 import numpy as np
 
 from jaxpolrt import RayPaths
+from jaxpolrt.nonlocal_transport import _TranslatedRayPaths
 
 
 def _nodes(order):
@@ -52,34 +53,49 @@ def _trace(edges, index, center, width, direction, node):
     ids = np.take_along_axis(ids, gather, axis=1)
     ds = np.take_along_axis(ds, gather, axis=1)
     # The solver integrates the full target chord. A ray may start off-centre.
-    return np.column_stack([row, ids]).astype(np.int32), np.column_stack([(entry - exit_) / 2, ds])
+    return np.column_stack([np.ravel_multi_index(index, shape), ids]).astype(np.int32), np.column_stack([(entry - exit_) / 2, ds])
 
 
-def paths_for(edges, order):
+def paths_for(edges, order, *, compact=False):
     """Expand the 16 M23 directions by a normalized within-cell volume rule.
 
     Each azimuth of this particular rule is cardinal. Hence exactly two
     components are nonzero and the remaining coordinate factors out.
+    In compact mode trace one plane and translate it across the inactive
+    axis in device tiles. The two possible copy counts must then agree.
     """
     edges = tuple(np.asarray(x, dtype=float) for x in edges)
     if len(edges) != 3 or any(x.ndim != 1 or x.size < 2 or not np.isfinite(x).all()
                               or np.any(np.diff(x) <= 0) for x in edges):
         raise ValueError("expected three increasing edge vectors")
     shape = tuple(len(x) - 1 for x in edges)
-    index = np.indices(shape).reshape(3, -1)
-    width = [np.diff(edge)[ix] for ix, edge in zip(index, edges)]
-    center = [edge[ix] + dx / 2 for ix, edge, dx in zip(index, edges, width)]
+    if compact and shape[0] != shape[1]:
+        raise ValueError("compact M23 geometry needs equal x and y cell counts")
     nodes, weights = _nodes(order)
-    rays, angles, products = [], [], []
+    rays, angles, products, strides = [], [], [], []
     for mu, polar_weight in zip(*np.polynomial.legendre.leggauss(4)):
         for x, y in ((1, 0), (0, 1), (-1, 0), (0, -1)):
             a = np.sqrt(1 - mu**2)
             d = np.array([x * a, y * a, mu])
+            inactive = int(x != 0)
+            plane = list(shape)
+            if compact:
+                plane[inactive] = 1
+            index = np.indices(plane).reshape(3, -1)
+            width = [np.diff(edge)[ix] for ix, edge in zip(index, edges)]
+            center = [edge[ix] + dx / 2 for ix, edge, dx in zip(index, edges, width)]
             for node, w in zip(nodes, weights):
                 angles.append(d)
                 products.append(w * polar_weight / 8)
-                rays.append(_trace(edges, index, center, width, d, node))
+                ids, ds = _trace(edges, index, center, width, d, node)
+                if compact:
+                    strides.append(np.prod(shape[inactive + 1:]))
+                    permutation = np.argsort(np.count_nonzero(ds, axis=1), kind="stable")
+                    ids, ds = ids[permutation], ds[permutation]
+                rays.append((ids, ds))
     segments = max(ids.shape[1] for ids, _ in rays)
     paths = RayPaths(*(np.stack([np.pad(x, ((0, 0), (0, segments - x.shape[1]))) for x in group])
                        for group in zip(*rays)))
+    if compact:
+        paths = _TranslatedRayPaths(*paths, np.asarray(strides, dtype=np.int32))
     return np.stack(angles), np.array(products), paths

@@ -1,6 +1,7 @@
 """Discrete-ordinate molecular line transport along Cartesian cell chords."""
 
-from math import factorial
+from math import factorial, prod
+from typing import NamedTuple
 
 from jax import checkpoint, lax, vmap
 import jax.numpy as jnp
@@ -8,6 +9,38 @@ import jax.numpy as jnp
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import volume_ray_block_from_template, volume_ray_template
+
+
+class _TranslatedRayPaths(NamedTuple):
+    """One plane of explicit rays per angle, repeated along a zero direction cosine.
+
+    Indices are flattened XYZ IDs in copy zero. The first segment identifies
+    the target, so rows can be grouped by upstream length. Only geometry is
+    repeated. Different copies still use their own material and populations.
+    """
+
+    cell_index: jnp.ndarray
+    length: jnp.ndarray
+    stride: jnp.ndarray
+
+    def valid(self, shape, angles):
+        n = prod(shape)
+        copies = n // self.cell_index.shape[1]
+        stride = jnp.asarray(self.stride)
+        if stride.shape != (len(angles),) or not jnp.issubdtype(stride.dtype, jnp.integer):
+            raise ValueError("expected one integer translation stride per angle")
+        allowed = jnp.zeros_like(stride, dtype=bool)
+        for d, size in enumerate(shape):
+            if size == copies:
+                allowed |= (angles[:, d] == 0) & (stride == prod(shape[d + 1:]))
+        # All active segments lie in plane zero. Its targets form a
+        # permutation. These two checks also guarantee translated indices
+        # are in range and the inverse scatter has unique targets.
+        safe = jnp.where(allowed, stride, 1)
+        first_plane = (self.cell_index // safe[:, None, None]) % copies == 0
+        ordered = jnp.sort(self.cell_index[:, :, 0], axis=1)
+        return (jnp.all(allowed) & jnp.all(first_plane | (self.length == 0))
+                & jnp.all(jnp.diff(ordered, axis=1) > 0))
 
 
 def _attenuation(tau):
@@ -63,6 +96,7 @@ def cartesian_excitation_transport(
     Request the total mean occupation separately with ``total_occupation=True``.
     """
     n_cells, n_lines = line_density.shape
+    translated = isinstance(paths, _TranslatedRayPaths)
     n_tiles = (channels.size + spectral_batch_size - 1) // spectral_batch_size
     n_channels = (channels.size + n_tiles - 1) // n_tiles
     spectral_padding = (-channels.size) % n_channels
@@ -133,7 +167,11 @@ def cartesian_excitation_transport(
             direction, weight, angle_geometry = angular_data
             projected, sigma = kinematics(direction)
             order = None
-            if paths is None and not axis_rule and 1 < batch < n_cells:
+            if translated:
+                copies = n_cells // angle_geometry.length.shape[0]
+                shifts = jnp.arange(copies, dtype=angle_geometry.cell_index.dtype) * angle_geometry.stride
+                order = (angle_geometry.cell_index[:, :1] + shifts).reshape(-1)
+            elif paths is None and not axis_rule and 1 < batch < n_cells:
                 order = _upstream_order(grid_shape, angle_geometry)
 
             if n_tiles > 1:
@@ -189,7 +227,7 @@ def cartesian_excitation_transport(
                             return transmission * incoming + mean_transmission * emit
 
                         values = (incoming, index)
-                        if paths is None:
+                        if paths is None or translated:
                             # Fixed-size templates can contain many empty tail steps.
                             return lax.cond(jnp.any(active), through, lambda pair: pair[0], values), None
                         return through(values), None
@@ -212,7 +250,18 @@ def cartesian_excitation_transport(
 
                 return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
 
-            if paths is None:
+            if translated:
+                copies = n_cells // angle_geometry.length.shape[0]
+
+                def integrate_block(rows):
+                    # Expand only this tile. Never form (angles, cells, segments).
+                    plane = rows // copies
+                    shift = (rows % copies)[:, None] * angle_geometry.stride
+                    rays = RayPaths(angle_geometry.cell_index[plane] + shift, angle_geometry.length[plane])
+                    return integrate_cells(rays, order[rows])
+
+                blocks = targets
+            elif paths is None:
                 def integrate_block(target):
                     rays = volume_ray_block_from_template(grid_shape, angle_geometry, target, batch, width.dtype)
                     return integrate_cells(rays, target)

@@ -1,6 +1,6 @@
 # M23 · Volume quadrature and surface refinement by optical depth
 
-English · [简体中文](cats_co_p0.zh-CN.md) · [Previous spatial diagnosis](cats_co_spatial.md) · [Per-case data](results/cats_co_p0.json)
+English · [简体中文](cats_co_p0.zh-CN.md) · [Previous spatial diagnosis](cats_co_spatial.md) · [Per-case data](results/cats_co_p0.json) · [Surface reference and multilayer grids](cats_co_layers.md)
 
 **Combining both changes puts integrated intensity closest to both comparison meshes. For abundance sensitivity, surface refinement is the less expensive first step.** In the smooth cloud, quadrature alone brings mean intensity closer to the comparisons while moving the abundance response farther away. All four methods remain research benchmarks. The default solver retains its central chords.
 
