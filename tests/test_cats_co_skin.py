@@ -89,3 +89,42 @@ def test_translated_rays_preserve_oblique_transport_and_ad(monkeypatch):
     reference = run(jax.tree.map(jnp.asarray, full))
     for result, expected in zip(run(packed), reference, strict=True):
         np.testing.assert_allclose(result, expected, rtol=2e-12, atol=1e-14)
+
+
+def test_ordering_and_mean_source_error_in_optical_depth():
+    """Equal column can preserve attenuation while changing emission and its JVP."""
+    a = np.array([.002, .6, .6, .6, 5.])
+    b = np.array([.006, 1.4, 1.4, 1.4, 2.])
+    foreground = np.array([0., .3, 1., 3., 6.])
+    sa, sb = .2, 1.
+    mean = (a * sa + b * sb) / (a + b)
+    widths = np.stack([np.stack([b, a, foreground]), np.stack([a, b, foreground]),
+                       np.stack([a + b, np.zeros_like(a), foreground])], axis=0).swapaxes(-2, -1)
+    source = np.stack([np.stack([np.full_like(a, sb), np.full_like(a, sa), mean]),
+                       np.stack([np.full_like(a, sa), np.full_like(a, sb), mean]),
+                       np.stack([mean, np.zeros_like(a), mean])], axis=0).swapaxes(-2, -1)
+
+    def solve(scale):
+        alpha = scale * np.sqrt(2 * np.pi)
+        return render_gaussian_line(0., 0., 1., alpha, alpha * source, widths, intensity_in=.1)
+
+    w, dw = map(np.asarray, jax.jvp(solve, (1.,), (1.,)))
+    ta, tb, tf = np.exp(-a), np.exp(-b), np.exp(-foreground)
+    ea, eb = -np.expm1(-a), -np.expm1(-b)
+    signed = (sa - sb) * tf
+    np.testing.assert_allclose(w[0] - w[1], signed * ea * eb, atol=5e-16, rtol=1e-10)
+    swap_derivative = signed * (a * ta * eb + b * tb * ea - foreground * ea * eb)
+    np.testing.assert_allclose(dw[0] - dw[1], swap_derivative, atol=5e-16, rtol=1e-10)
+
+    # Apply the covariance bound to the observer-facing low source followed
+    # by the high source. The shared foreground attenuates the local defect.
+    h = a + b
+    amplitude = sb - sa
+    value_bound = tf * h * amplitude * -np.expm1(-h) / 4
+    locations = np.stack([np.zeros_like(h), h, np.clip(2 - foreground, 0, h)])
+    kernel = np.exp(-locations) * (1 - foreground - locations)
+    tangent_bound = tf * h * amplitude * np.ptp(kernel, axis=0) / 4
+    np.testing.assert_array_less(np.abs(w[0] - w[2]), value_bound)
+    np.testing.assert_array_less(np.abs(dw[0] - dw[2]), tangent_bound)
+    assert np.all(w[0] < w[2])
+    assert dw[0, 0] < dw[2, 0] and dw[0, -1] > dw[2, -1]

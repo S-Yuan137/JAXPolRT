@@ -37,8 +37,12 @@ def _ray_columns(catalog, fields, axis):
     return ((column / width)[..., None] * np.exp(-0.5 * x**2) / np.sqrt(2 * np.pi)).transpose(*order, 3)
 
 
-def replay(catalog, fields, fractions, df, axes=(0, 1, 2)):
-    """Return W + i*STEP*dW/ds for each view and line, given f and df/ds at s=1."""
+def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=None):
+    """Return W + i*STEP*dW/ds for each view and line, given f and df/ds at s=1.
+
+    An optional profile callback supplies per-cell column profiles in camera
+    order for frozen-population diagnostics.
+    """
     rest = catalog.frequency_hz[:2]
     bath = _boundary(rest)
     f = fractions[..., :3] + 1j * STEP * df[..., :3]
@@ -52,7 +56,8 @@ def replay(catalog, fields, fractions, df, axes=(0, 1, 2)):
     for axis in axes:
         order = (axis, 3, (axis + 1) % 3, (axis + 2) % 3)
         intensity = bath[:, None, None, :]
-        columns = _ray_columns(catalog, fields, axis)
+        columns = (_ray_columns(catalog, fields, axis) if profile_at_axis is None
+                   else profile_at_axis(axis))
         for profile, opacity, src in zip(columns, alpha.transpose(order), source.transpose(order), strict=True):
             tau = opacity[..., None] * profile
             intensity = intensity + (src[..., None] - intensity) * (-np.expm1(-tau))
