@@ -1,4 +1,4 @@
-"""Checked implicit linear solvers for the scattering equations."""
+"""Checked implicit linear solvers for scattering and molecular excitation."""
 
 from operator import index
 
@@ -70,7 +70,7 @@ def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart):
     return apply_inverse(_dot(y, basis).reshape(residual.shape))
 
 
-def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
+def row_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
     """Solve A x = b by right preconditioning, returning the true relative residual.
 
     Called inside custom_linear_solve for real, nonzero, scaled right-hand
@@ -146,7 +146,7 @@ def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restric
             )
         # A large transpose RHS can require a tighter inner solve.
         target = tol * ((norm / scale) / jnp.linalg.norm(unit))
-        x, _ = scattering_gmres(
+        x, _ = row_gmres(
             lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter,
         )
         return x * scale
@@ -211,7 +211,7 @@ def _solve_scattering_linear(
                     matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose,
                 )
             elif linear_solver == "gmres":
-                physical, residual = scattering_gmres(
+                physical, residual = row_gmres(
                     matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
                 )
             elif linear_solver == "source_iteration":

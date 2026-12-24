@@ -18,6 +18,7 @@ from jaxpolrt.nonlocal_cartesian import solve_nonlocal_cartesian
 
 from .cats_co_camera import _lte_opacity
 from .cats_co_p0_grid import paths_for
+from .cats_co_tiled_camera import tiled_integral
 from .nonlocal_cartesian import Cloud, CO_CATALOG_SHA256, co_catalog, jax_inputs
 
 
@@ -57,11 +58,17 @@ def mesh(catalog, fields, cuts, *, optical_depths=None):
     return edges, depths
 
 
-def geometry(edges, order, cell_size_m, *, compact=False):
+def geometry(edges, order, cell_size_m, *, compact=False, material_size=4):
+    """Grid in 4³ aperture units. Input lookup and camera averaging may differ."""
     directions, weights, paths = paths_for(edges, order, compact=compact)
     sizes = tuple(np.diff(e) for e in edges)
-    parents = tuple(np.floor(e[:-1]).astype(np.int32) for e in edges)
-    average = tuple(np.eye(4)[:, index] * width for index, width in zip(parents, sizes))
+    pixels = tuple(np.floor(e[:-1]).astype(np.int32) for e in edges)
+    average = tuple(np.eye(4)[:, index] * width for index, width in zip(pixels, sizes))
+    # A transfer cell must lie entirely within one material cell. Never
+    # interpolate across a material boundary or average an optical depth.
+    if any(not np.isin(np.linspace(0., 4., material_size + 1), e).all() for e in edges):
+        raise ValueError("transport grid must include all material faces")
+    parents = tuple(np.floor(e[:-1] * (material_size / 4)).astype(np.int32) for e in edges)
     for matrix in average:
         np.testing.assert_allclose(matrix.sum(axis=1), 1, atol=2e-15, rtol=0)
     lengths = tuple(dx * cell_size_m for dx in sizes)
@@ -69,7 +76,7 @@ def geometry(edges, order, cell_size_m, *, compact=False):
             parents, lengths, average)
 
 
-def camera(catalog, scene, molecules, sigma, f, lengths, average):
+def camera(catalog, scene, molecules, sigma, f, lengths, average, *, ray_batch_size=None):
     """All views, CO(1-0) and CO(2-1). Average emerging W over the original pixels."""
     nu = jnp.asarray(catalog.frequency_hz[:2])
     opacity, emissivity = population_line_coefficients(
@@ -86,18 +93,19 @@ def camera(catalog, scene, molecules, sigma, f, lengths, average):
         x, y = (axis + 1) % 3, (axis + 2) % 3
         order = (x, y, axis)
         width = jnp.sqrt(sigma**2 + scene.variance_m2_s2[..., axis])
-        intensity = render_gaussian_spectrum(
-            -v, scene.velocity_m_s[..., axis].transpose(order), width.transpose(order),
-            opacity.transpose(3, *order), emissivity.transpose(3, *order),
-            lengths[axis], intensity_in=bath,
-        )
-        w = jnp.trapezoid(intensity - bath, v, axis=0)
+        inputs = (scene.velocity_m_s[..., axis].transpose(order), width.transpose(order),
+                  opacity.transpose(3, *order), emissivity.transpose(3, *order), lengths[axis])
+        if ray_batch_size is None:
+            intensity = render_gaussian_spectrum(-v, *inputs, intensity_in=bath)
+            w = jnp.trapezoid(intensity - bath, v, axis=0)
+        else:
+            w = tiled_integral(v, *inputs, bath, ray_batch_size=ray_batch_size)
         maps.append(jnp.einsum("ix,lxy,jy->lij", average[x], w, average[y],
                                precision=jax.lax.Precision.HIGHEST))
     return jnp.stack(maps)
 
 
-def forward(catalog, scale, fields, grid, *, keep_layers=False):
+def forward(catalog, scale, fields, grid, *, keep_layers=False, camera_batch=None, krylov_restart=None):
     directions, weights, paths, parents, lengths, average = grid
     indices = jnp.ix_(*parents)
     density, temperature, velocity, variance = (fields[key][indices] for key in (
@@ -110,9 +118,9 @@ def forward(catalog, scale, fields, grid, *, keep_layers=False):
         catalog.einstein_a_s, down, molecules, sigma, temperature,
         velocity_m_s=velocity, velocity_variance_m2_s2=variance, channel_velocity_m_s=jnp.linspace(-2100., 2100., 65),
         directions=directions, angle_weights=weights, paths=paths,
-        ray_batch_size=64, spectral_batch_size=128, linear_max_iterations=48,
+        ray_batch_size=64, spectral_batch_size=128, linear_max_iterations=48, krylov_restart=krylov_restart,
     )
-    w = camera(catalog, scene, molecules, sigma, result.fractions, lengths, average)
+    w = camera(catalog, scene, molecules, sigma, result.fractions, lengths, average, ray_batch_size=camera_batch)
     # Volume-average populations over each parent for comparisons between meshes.
     pop = jnp.einsum("ix,jy,kz,xyzl->ijkl", *average, result.fractions, precision=jax.lax.Precision.HIGHEST)
     diag = (result.converged, result.iterations, result.relative_balance_error.max(),
@@ -132,20 +140,30 @@ def _memory():
 
 
 def run(catalog_path, output, model, method, repeats=3, *, verify=False, rule=None,
-        optical_depths=None, compact=False, response_only=None):
+        optical_depths=None, compact=False, response_only=None, uniform_material=None):
     catalog, source = co_catalog(catalog_path, levels=6)
     if source["catalog_sha256"] != CO_CATALOG_SHA256:
         raise ValueError("Expected pinned M23 CO catalog")
     order, cuts = METHODS[method] if rule is None else rule
-    fields = scene_fields(4, model=model)
+    size = 4 if uniform_material is None else uniform_material
+    fields = scene_fields(size, model=model)
     start = perf_counter()
-    edges, tau = mesh(catalog, fields, cuts, optical_depths=optical_depths)
-    grid = geometry(edges, order, fields.pop("cell_size_m"), compact=compact)
+    if uniform_material is None:
+        edges, tau = mesh(catalog, fields, cuts, optical_depths=optical_depths)
+    else:
+        if cuts != () or optical_depths is not None:
+            raise ValueError("uniform material controls require an uncut 16³ grid")
+        edges, tau = (np.linspace(0., 4., 17),) * 3, None
+    grid = geometry(edges, order, fields.pop("cell_size_m") * (size / 4),
+                    compact=compact, material_size=size)
+    keep_layers = optical_depths is not None or uniform_material is not None
     metadata = dict(model=model, method=method, jax=jax.__version__, backend=jax.default_backend(),
                     device=jax.devices()[0].device_kind, catalog_sha256=CO_CATALOG_SHA256,
                     cats_sha256=sha256(CATS_CROP.read_bytes()).hexdigest(),
                     edges=[x.tolist() for x in edges], face_tau=tau, chords=order,
                     grid_bytes=sum(x.nbytes for x in jax.tree.leaves(grid)), geometry_s=perf_counter() - start)
+    if uniform_material is not None:
+        metadata["uniform_material"] = size
     if compact:
         paths = grid[2]
         copies = len(edges[0]) - 1
@@ -156,7 +174,7 @@ def run(catalog_path, output, model, method, repeats=3, *, verify=False, rule=No
     args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
 
     def prediction(s, material, geometry):
-        return forward(catalog, s, material, geometry, keep_layers=optical_depths is not None)
+        return forward(catalog, s, material, geometry, keep_layers=keep_layers)
 
     def response(s, material, geometry):
         return jax.jvp(lambda a: prediction(a, material, geometry), (s,), (jnp.ones_like(s),), has_aux=True)
@@ -187,7 +205,7 @@ def run(catalog_path, output, model, method, repeats=3, *, verify=False, rule=No
     _, (values, tangents, diag), metadata["forward_jvp"] = measure(response, 0 if response_only else repeats)
     w, f = values[:2]
     dw, df = tangents[:2]
-    layers = dict(children=values[2], dchildren=tangents[2]) if optical_depths is not None else {}
+    layers = dict(children=values[2], dchildren=tangents[2]) if keep_layers else {}
     if not diag[0] or not all(np.isfinite(x).all() for x in (*values, *tangents)):
         raise RuntimeError(f"Unconverged solve or invalid response {diag}")
     metadata.update(max_rss_bytes=_memory(), iterations=int(diag[1]), balance=float(diag[2]),

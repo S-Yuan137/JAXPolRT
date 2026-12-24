@@ -54,6 +54,7 @@ def solve_nonlocal_cartesian(
     max_iterations: int = 500,
     linear_tolerance: float | None = None,
     linear_max_iterations: int = 16,
+    krylov_restart: int | None = None,
     ray_batch_size: int = 64,
     spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
@@ -106,6 +107,12 @@ def solve_nonlocal_cartesian(
     limits and batch sizes are static when tracing. The spectral batch size
     bounds the working profiles and transport spectra. Every sample remains
     in the normalization and transfer quadrature.
+
+    Setting a positive static ``krylov_restart`` selects row-stored GMRES
+    for implicit derivatives. It limits the basis vectors per cycle.
+    ``linear_max_iterations`` bounds the number of cycles. Smaller bases
+    can require more cycles or fail the unchanged residual checks. Omit
+    this option to retain JAX incremental GMRES with restart 32.
     """
     translated = isinstance(paths, _TranslatedRayPaths)
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
@@ -160,6 +167,14 @@ def solve_nonlocal_cartesian(
         raise ValueError("batch sizes and iteration limits must be positive integers") from error
     if min(ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations) < 1:
         raise ValueError("batch sizes and iteration limits must be positive integers")
+    if krylov_restart is not None:
+        try:
+            restart = index(krylov_restart)
+        except TypeError as error:
+            raise ValueError("krylov_restart must be a positive integer") from error
+        if isinstance(krylov_restart, bool) or restart < 1:
+            raise ValueError("krylov_restart must be a positive integer")
+        krylov_restart = restart
     if not 0 <= minimum_profile_coverage <= 1:
         raise ValueError("minimum_profile_coverage must be between zero and one")
 
@@ -272,6 +287,7 @@ def solve_nonlocal_cartesian(
         return _solve_implicit_krylov(
             linear, rhs, linear_tolerance, linear_max_iterations,
             rate_blocks=_normalized_generator(transitions(1, background), empty),
+            restart=32 if krylov_restart is None else krylov_restart, row_basis=krylov_restart is not None,
         )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])

@@ -310,7 +310,8 @@ def test_named_line_additive_gas_derivative_at_vacuum(tmp_path, metastable):
         assert np.all(np.isnan(result["line_mol_iquv"]))
 
 
-def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
+@pytest.mark.parametrize("row_basis", (False, True))
+def test_implicit_rate_blocks_check_both_orientations_and_physical_scale(row_basis):
     """A single GMRES step suffices only with the correctly oriented blocks."""
     from jaxpolrt.excitation import _solve_implicit_krylov
 
@@ -323,6 +324,7 @@ def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
     def solve(rhs):
         return _solve_implicit_krylov(
             lambda x: jnp.einsum("cij,cj->ci", matrix, x), rhs, 1e-12, 1, restart=1, rate_blocks=blocks,
+            row_basis=row_basis,
         )
 
     rhs = jnp.array([[0., 1.], [1., 0.]])

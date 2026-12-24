@@ -29,7 +29,7 @@ See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO trans
 
 [M22 non-local OH](milestones.md#m22-oh) checks the coupled populations and IQUV against a separate SciPy solution. A density perturbation off the camera ray tests whether radiative exchange affects its Zeeman V spectrum.
 
-[M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution.
+[M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution. · [Grid size, accuracy and hardware costs](cats_co_scale.md)
 
 ## External comparisons
 

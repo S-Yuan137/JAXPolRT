@@ -104,3 +104,42 @@ def test_nonlocal_uniform_cube_chord_average(monkeypatch):
         np.testing.assert_allclose(float(result.mean()), chords, rtol=2e-12, atol=0)
         if direction[0] == 0:
             np.testing.assert_allclose(chords, volume, rtol=2e-12, atol=0)
+
+
+def test_material_changes_leave_the_aperture_fixed(monkeypatch):
+    """Verify XYZ lookup, moments in every block, physical lengths and sky averages."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_depth_report import check_moments
+    from benchmarks.cats_co_p0 import geometry
+    from examples.cats_co_scene import scene_fields
+
+    edges = (np.linspace(0., 4., 17),) * 3
+    for size in (4, 8, 16):
+        _, _, _, lookup, lengths, aperture = geometry(edges, 1, 2., compact=True, material_size=size)
+        for axis in range(3):
+            np.testing.assert_array_equal(lookup[axis], np.repeat(np.arange(size), 16 // size))
+            np.testing.assert_array_equal(lengths[axis], np.full(16, .5))
+        for model in ("cats", "smooth"):
+            check_moments(model, size)
+            fields = scene_fields(size, model=model)
+            rho = fields["density"][np.ix_(*lookup)]
+            for axis in range(3):
+                x, y = (axis + 1) % 3, (axis + 2) % 3
+                column = rho.transpose(x, y, axis) @ lengths[axis]
+                coarse = scene_fields(4, model=model)["density"].transpose(x, y, axis)
+                np.testing.assert_allclose(aperture[x] @ column @ aperture[y].T,
+                                           2. * coarse.sum(axis=-1), rtol=1e-13, atol=0)
+
+
+def test_scale_sweep_obeys_isothermal_chord_solution(tmp_path, monkeypatch):
+    """Same chord diagnostic as the size study, using an offline two-level line."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_scale import coupled
+    from examples import nonlocal_cartesian_scene
+    from jaxpolrt import load_lamda_catalog
+
+    nonlocal_cartesian_scene.make_scene(tmp_path)
+    catalog = load_lamda_catalog(tmp_path / "co_tutorial.dat", levels=2)
+    _, record = coupled(catalog, 4, "smooth", 32, 16, "sweep")
+    assert record["checked_cells"] == 27
+    np.testing.assert_array_less(record["peak_errors_occupation_jvp"], 1e-10)

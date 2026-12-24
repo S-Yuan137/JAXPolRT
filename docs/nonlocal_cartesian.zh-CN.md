@@ -107,6 +107,12 @@ Python、TOML 和 CLI 均自动启用该方法。对 $N$ 个体素、$L$ 个能�
 
 对微弱响应，请单独细化 `linear_tolerance`，保持非线性容差不变。右预条件会改变 GMRES 的中间迭代结果，与旧近似解的差别可能超过残差目标，尤其当观测量取决于病态模态时。应在两次计算中同时收紧线性容差，比较同一物理量的变化。[残差与梯度对照](../benchmarks/results/extreme_multiline_report.json)
 
+### 隐式微分的内存控制
+
+三维谱线模型可在 `[lines.co.nonlocal_excitation]` 下写入 `krylov_restart = 16`，或使用 `--set lines.co.nonlocal_excitation.krylov_restart=16`。将 `co` 替换为实际谱线名。Python 调用 `solve_nonlocal_cartesian` 时也可传入静态正整数 `krylov_restart=16`。省略时沿用 JAX 增量 GMRES，每个重启周期至多 32 步。
+
+指定该值会启用与散射共用的[按行存储基向量的 GMRES](../jaxpolrt/_krylov.py)。每周期至多 $m$ 步，保存至多 $m$ 行基向量和下一个方向。投影使用两遍经典 Gram–Schmidt 正交化，周期内用 Givens 旋转估计残差，切向与伴随求解均在更新后核验原方程残差。减小 $m$ 可降低 $O(mNL)$ 的基向量开销，也可能增加辐射传播次数，甚至耗尽重启周期。预条件和传输仍需内存。若导数非有限，应检查收敛性，增大基向量数或周期预算后复核同一观测量。此选项不改变单独正演的迭代。见 [M23 实测](../benchmarks/cats_co_depth.zh-CN.md)。
+
 ## 底层 Python API
 
 用 `cell_size_m` 指定固定的开放笛卡尔几何，求解器在设备上逐块生成路径。自定义射线路径也可以通过 `paths=RayPaths(...)` 传入。TOML 工作流自动采用分块路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
@@ -183,7 +189,8 @@ print(solution.fractions.shape)
 | `max_iterations` | `500` | 全局布居迭代次数上限。 |
 | `tolerance` | FP64 为 `2e-10`，FP32 为 `2e-5` | 布居更新的相对收敛目标。 |
 | `linear_tolerance` | `tolerance` | 隐式切向方程和转置方程求解的相对残差目标。 |
-| `linear_max_iterations` | `16` | GMRES 重启周期数上限，每个周期至多 32 步。 |
+| `linear_max_iterations` | `16` | GMRES 重启周期数上限。 |
+| `krylov_restart` | 省略 | 按行存储的 GMRES 每周期步数上限，取正整数。 |
 
 如 `--set lines.co.nonlocal_excitation.channels=161` 这样的命令行覆盖项只改变布居求解器。要改变观测通道，则在对应的谱线表或观测表中另设 `line_channels`。做局部对照时，把谱线 `mode` 设为 `"escape_probability"`，通过 `--set lines.co.nonlocal_excitation=false` 清除非局域表，并提供 `escape_length_m`。[完整 TOML 示例](tutorials/nonlocal-3d.zh-CN.md)
 

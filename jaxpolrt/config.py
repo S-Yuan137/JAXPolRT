@@ -161,6 +161,7 @@ class NonlocalExcitationConfig:
     linear_max_iterations: int = 16
     linear_tolerance: float | None = None
     spectral_batch_size: int = 64
+    krylov_restart: int | None = None
 
 
 @dataclass(frozen=True)
@@ -650,6 +651,8 @@ def _nonlocal_excitation_config(settings, section):
         linear_max_iterations=_integer(values.get("linear_max_iterations", 16), f"{section}.linear_max_iterations", minimum=1),
         linear_tolerance=_optional_number(values, section, "linear_tolerance", positive=True),
         spectral_batch_size=_integer(values.get("spectral_batch_size", 64), f"{section}.spectral_batch_size", minimum=1),
+        krylov_restart=(None if values.get("krylov_restart") is None else
+                        _integer(values["krylov_restart"], f"{section}.krylov_restart", minimum=1)),
     )
 
 
@@ -987,6 +990,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
             line.pop("excitation_radiation")
         if line["nonlocal_excitation"] is None:
             line.pop("nonlocal_excitation")
+        elif line["nonlocal_excitation"]["krylov_restart"] is None:
+            line["nonlocal_excitation"].pop("krylov_restart")
         models[name] = line
     if models:
         result["lines"] = models

@@ -44,9 +44,9 @@ def replay_layers(catalog, fields, edges, face_tau, path, maps):
 
         result.append(integrate(df))
         fixed.append(integrate(np.zeros_like(df)).imag / STEP)
-        # The -axis photon travels towards the observer from the high-index
-        # end. Compare volume means on identical intervals even if a cut
-        # straddles a band edge. Depth is the frozen per-face LTE proxy.
+        # For a negative LOS, photons travel to the observer in the positive
+        # direction. The high-index face is nearest. Compare volume means
+        # on identical intervals even if a cut straddles a band edge. Depth is the frozen per-face LTE proxy.
         t = (4 - edges[axis]) * face_tau[axis][1]
         overlap = np.stack([np.clip(t[:-1], a, b) - np.clip(t[1:], a, b)
                             for a, b in ((0., 1.), (1., 4.))])

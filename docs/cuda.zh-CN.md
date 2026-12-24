@@ -35,6 +35,8 @@ python benchmarks/cuda_regression.py
 
 GitHub Actions 的 **CUDA numerical regression** 采用手动触发。运行时填写已经配置好的 NVIDIA Linux runner 标签，并选择 CUDA 运行时。GitHub 要求该工作流先出现在默认分支，才能从 Actions 页面触发。实验分支可以直接在显卡机器上检出后运行同一验证脚本。用报告记录各工作负载和导数在指定硬件上的验证情况。[CUDA 工作流](../.github/workflows/cuda-regression.yml)
 
+M23 的分子谱线测试按网格大小分开验证 LTE 相机、单次辐射更新和耦合非局域求解。可先用 32³ 估计显存与运行成本。 [规模、科学精度与硬件开销](../benchmarks/cats_co_scale.zh-CN.md)
+
 ## 收集 CPU 和 GPU 配对结果
 
 激活上述环境后，在仓库根目录执行以下命令，即可在 RTX 4090 等大显存设备上测试最新的 `extreme` 提交。小显存设备把 `large` 换成 `laptop`。

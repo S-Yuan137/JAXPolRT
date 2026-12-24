@@ -107,6 +107,12 @@ The [independent SciPy benchmark](../benchmarks/nonlocal_cartesian.py) solves th
 
 For a weak response, vary `linear_tolerance` independently of the nonlinear tolerance. Right preconditioning changes the intermediate GMRES iterates. Agreement with a previous approximate solution can be worse than the residual target, particularly if the observable samples an ill-conditioned mode. Compare the same quantity after tightening the tolerance on both calculations. [Residual and gradient comparisons](../benchmarks/results/extreme_multiline_report.json)
 
+### Memory for implicit derivatives
+
+For a 3D line model, set `krylov_restart = 16` under `[lines.co.nonlocal_excitation]`, pass `--set lines.co.nonlocal_excitation.krylov_restart=16`, or supply `krylov_restart=16` to `solve_nonlocal_cartesian`. Substitute your own line name for `co`. The positive integer is static. Omitting it keeps JAX incremental GMRES with 32 steps per cycle.
+
+Setting it selects the [row-oriented GMRES implementation](../jaxpolrt/_krylov.py) shared with scattering. It stores up to $m$ basis vectors as rows, plus the next direction, for $m$ steps per cycle. Projection uses two passes of classical Gram–Schmidt. Givens rotations estimate the residual during a cycle. Both orientations check the physical residual after the update. A smaller $m$ reduces the $O(mNL)$ basis storage, can require more radiation evaluations and can exhaust the cycle budget. The memory for preconditioning and transport remains. If a derivative is nonfinite, examine convergence, increase the basis or cycle budget and recheck the same observable. The option does not affect forward-only iterations. See the [M23 measurements](../benchmarks/cats_co_depth.md).
+
 ## Low-level Python API
 
 Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
@@ -183,7 +189,8 @@ The `[lines.<name>.nonlocal_excitation]` table is required for `mode = "nonlocal
 | `max_iterations` | `500` | Maximum number of global population iterations. |
 | `tolerance` | `2e-10` in FP64, `2e-5` in FP32 | Relative population update target. |
 | `linear_tolerance` | `tolerance` | Relative residual target for the implicit tangent and transpose solves. |
-| `linear_max_iterations` | `16` | Maximum GMRES restart cycles, with up to 32 steps per cycle. |
+| `linear_max_iterations` | `16` | Maximum GMRES restart cycles. |
+| `krylov_restart` | omitted | Positive step limit per cycle for row-oriented GMRES. |
 
 On the command line, a change like `--set lines.co.nonlocal_excitation.channels=161` affects the population solver. To change the observation channels, set the separate `line_channels` key in the active line or observation table. For local comparison, set the line's `mode` to `"escape_probability"`, clear the non-local table with `--set lines.co.nonlocal_excitation=false`, and supply `escape_length_m`. [Complete TOML examples](tutorials/nonlocal-3d.md)
 

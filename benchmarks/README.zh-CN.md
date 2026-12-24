@@ -29,7 +29,7 @@ python benchmarks/scientific_stress.py --strict \
 
 [M22 非局域 OH](milestones.zh-CN.md#m22-oh) 用独立 SciPy 解核验布居和 IQUV。通过扰动视线外的密度，检查三维辐射交换能否影响目标像素的 Zeeman V 谱。
 
-[M23 CATS CO](milestones.zh-CN.md#m23-co) 固定视场，检验三视角积分强度及其丰度响应对能级数、角度、频谱和空间分辨率的敏感性。
+[M23 CATS CO](milestones.zh-CN.md#m23-co) 固定视场，检验三视角积分强度及其丰度响应对能级数、角度、频谱和空间分辨率的敏感性。 · [规模、科学精度与硬件开销](cats_co_scale.zh-CN.md)
 
 ## 外部软件对照
 

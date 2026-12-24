@@ -22,6 +22,7 @@ def test_nonlocal_tutorial_archives_two_views_and_rejects_an_unresolved_grid(tmp
         "--set", f"input.path={json.dumps(str(tmp_path / 'cloud.npz'))}",
         "--set", f"lines.co.catalog={json.dumps(str(tmp_path / 'co_tutorial.dat'))}",
         "--set", "lines.co.nonlocal_excitation.spectral_batch_size=23",
+        "--set", "lines.co.nonlocal_excitation.krylov_restart=12",
     ]
     main([*args, "--set", f"run.output={json.dumps(str(output))}"])
     with np.load(output, allow_pickle=False) as products:
@@ -29,6 +30,7 @@ def test_nonlocal_tutorial_archives_two_views_and_rejects_an_unresolved_grid(tmp
         assert metadata["config"]["lines"]["co"]["mode"] == "nonlocal"
         assert metadata["config"]["lines"]["co"]["nonlocal_excitation"]["spectral_batch_size"] == 23
         assert metadata["products"]["line_co_excitation_converged"]["axes"] == []
+        assert metadata["config"]["lines"]["co"]["nonlocal_excitation"]["krylov_restart"] == 12
         assert products["view_pz__line_co_iquv"].shape == (1, 65, 3, 2, 4)
         assert products["view_px__line_co_iquv"].shape == (1, 65, 2, 4, 4)
         assert np.isfinite(products["view_pz__line_co_iquv"]).all()
@@ -51,8 +53,8 @@ def test_nonlocal_tutorial_archives_two_views_and_rejects_an_unresolved_grid(tmp
     assert not rejected.exists()
 
 
-@pytest.mark.parametrize("oblique", [False, True])
-def test_streamed_thermal_balance_in_every_cell(oblique):
+@pytest.mark.parametrize(("oblique", "restart"), [(False, None), (True, None), (True, 8)])
+def test_streamed_thermal_balance_in_every_cell(oblique, restart):
     """Detailed balance fixes both the level ratio and the photon occupation."""
     # A two-level CO-like molecule in a Planck bath. Check the faces and
     # interior, including partial batches of rays and frequency channels.
@@ -69,7 +71,7 @@ def test_streamed_thermal_balance_in_every_cell(oblique):
             np.array([[0., 0.], [1e-7, 0.]]), density, 90., temperature,
             background_temperature_k=temperature, channel_velocity_m_s=np.linspace(-800., 800., 41),
             directions=directions, angle_weights=np.ones(6), cell_size_m=np.array([2., 3., 4.]) * 1e14,
-            ray_batch_size=5, spectral_batch_size=17,
+            ray_batch_size=5, spectral_batch_size=17, krylov_restart=restart,
         )
         return solution.fractions[..., 1], solution.mean_photon_occupation[..., 0]
 
@@ -84,3 +86,9 @@ def test_streamed_thermal_balance_in_every_cell(oblique):
     np.testing.assert_allclose(photons, occupation, rtol=1e-10)
     np.testing.assert_allclose(d_upper, expected_upper * (1 - expected_upper) * excitation / temperature, rtol=1e-8)
     np.testing.assert_allclose(d_photons, occupation * (1 + occupation) * excitation / temperature, rtol=1e-8)
+    if restart is not None:
+        # An independent analytic adjoint for a nonuniform cotangent.
+        weights = np.linspace(-.5, 1., density.size).reshape(density.shape)
+        derivative = jax.jit(jax.grad(lambda t: (solve(t)[0] * weights).sum()))(temperature)
+        np.testing.assert_allclose(derivative, weights.sum() * expected_upper * (1 - expected_upper)
+                                   * excitation / temperature, rtol=1e-8)

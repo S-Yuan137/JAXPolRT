@@ -391,6 +391,7 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
         cell_size_m=geometry.spacing, background_temperature_k=line.background_temperature_k,
         tolerance=settings.tolerance, max_iterations=settings.max_iterations,
         linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
+        krylov_restart=settings.krylov_restart,
         ray_batch_size=settings.ray_batch_size, spectral_batch_size=settings.spectral_batch_size,
         minimum_profile_coverage=settings.minimum_profile_coverage,
     )

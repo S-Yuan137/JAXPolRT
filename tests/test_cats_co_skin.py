@@ -10,16 +10,20 @@ from jaxpolrt import render_gaussian_line
 
 def test_nonuniform_source_and_jvp(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_depth import SLAB
     from benchmarks.cats_co_skin_control import INCIDENT, control, grids, layers
 
-    rows = control()["parent_depths"]
+    rows = control(extra_grids=SLAB)["parent_depths"]
     rays = []
     expected = []
     for depth, entry in rows.items():
-        for name, edges in grids(int(depth)):
+        for name, edges in grids(int(depth), extra_grids=SLAB):
             rays.append(layers(edges))
             expected.append(entry[name]["values"])
         # Isolate spatial convergence from agreement on a given discrete mesh.
+        trial = entry["adaptive"]
+        assert trial["cells"] == entry["tau6"]["cells"] == entry["deep16"]["cells"]
+        np.testing.assert_array_less(trial["error_percent"], [1., 3.])
         for name in ("log2", "log4"):
             np.testing.assert_allclose(entry[name]["values"], entry["exact"], rtol=0.01, atol=0)
 

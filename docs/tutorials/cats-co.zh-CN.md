@@ -85,3 +85,7 @@ jaxpolrt forward --config examples/cats_co.toml \
 粗粒化守恒总质量、动量和速度二阶矩的各个对角分量。生成器提供质量加权平均速度与未解析运动的方差 `velocity_variance_m2_s2`。求解器将方差投影到各射线方向，并与热展宽方差和标准差为 85 m/s 的微湍流方差相加。这个高斯近似省略了非对角协方差、非高斯速度结构与粗网格内部的气体排列顺序。因此平均后光深和激发仍可能变化。可另用 `--model smooth` 在相同物理范围内对连续可分离密度场和线性速度场计算解析单元矩，作为第二组空间检验。[分辨率研究及适用范围](../../benchmarks/milestones.zh-CN.md#m23-co)
 
 若想区分网格采样与气体结构的影响，可参考[空间细分对照](../../benchmarks/cats_co_spatial.zh-CN.md)。其中一组把每个母格原样复制为八个子格，再重新求解布居。这样可以在气体不变时测量激发对空间分辨率的敏感性。 [体素求积与表层细分实验](../../benchmarks/cats_co_p0.zh-CN.md)进一步比较精度、运行时间和丰度导数。两种方法均属于研究基准，当前 TOML 正演仍使用中心弦。关于光深切面位置、内存开销和导数收敛，见[表层参考解与多层细分](../../benchmarks/cats_co_layers.zh-CN.md)。
+
+### 隐式求导内存
+
+对较大的三维算例，用 `--set lines.co.nonlocal_excitation.krylov_restart=16` 或在 TOML 同一节写入 `krylov_restart = 16`，可以限制每个 GMRES 周期保留的基向量数。省略时保留默认求解器。该选项只影响导数计算，需核验收敛。见[求解器说明](../nonlocal_cartesian.zh-CN.md)和[深层与气体分辨率对照](../../benchmarks/cats_co_depth.zh-CN.md)。

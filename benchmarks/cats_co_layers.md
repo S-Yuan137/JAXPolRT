@@ -1,12 +1,12 @@
 # M23 · Resolving the molecular cloud surface
 
-English · [简体中文](cats_co_layers.zh-CN.md) · [Previous controls](cats_co_p0.md) · [Numerical report](results/cats_co_layers.json)
+English · [简体中文](cats_co_layers.zh-CN.md) · [Previous controls](cats_co_p0.md) · [Numerical report](results/cats_co_layers.json) · [Interior layers and gas resolution](cats_co_depth.md)
 
 **Integrated intensity and its abundance derivative meet the two-step criteria at 16³ on both fixed clouds.** The 10³→12³ step passes for intensity and fails for the derivative. Treat 12³ as a candidate for further tests. Keep 16³ for verification.
 
 ## What is held fixed?
 
-Use the [CATS crop and smooth control](../docs/tutorials/cats-co.md) at **fixed 4³ material resolution**. Each child inherits the gas, velocity and unresolved variance of its parent. Re-solve [six-level statistical equilibrium](../docs/references/excitation.md) on every mesh with the original 16 directions, 65 excitation samples, 129 camera channels and 2.725 K boundary. Compare intrinsic velocity-integrated contrast $W$ and $dW/ds$ at CO/H₂ $=10^{-4}s$, $s=1$. The three photon directions are −x, −y and −z. Each camera sees the high-index face first. Average emerging intensities by child area on the same 4×4 sky grid.
+Use the [CATS crop and smooth control](../docs/tutorials/cats-co.md) at **fixed 4³ material resolution**. Each child inherits the gas, velocity and unresolved variance of its parent. Re-solve [six-level statistical equilibrium](../docs/references/excitation.md) on every mesh with the original 16 directions, 65 excitation samples, 129 camera channels and 2.725 K boundary. Compare intrinsic velocity-integrated contrast $W$ and $dW/ds$ at CO/H₂ $=10^{-4}s$, $s=1$. The sightlines into the cloud are −x, −y and −z. Photons reach the observer along +x, +y and +z, respectively. Each camera sees the high-index face first. Average emerging intensities by child area on the same 4×4 sky grid.
 
 Use the [original M23 targets](results/cats_co_report.json) on both CO(1–0) and CO(2–1). Each of the last two refinements must keep the largest absolute mean change below 1%, bright-pixel P95 below 3% and maximum response change below 3% of the earlier response peak, separately for all six maps. The brightness mask stays anchored to the central-chord 4³ maps. A step uses the earlier mesh as denominator. Comparisons **to** a particular mesh use that mesh as denominator. These tests concern transfer discretization at fixed gas and quadrature. The original CATS and smooth material refinement failures remain open.
 
