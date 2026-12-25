@@ -91,14 +91,18 @@ def metrics(reference, test, anchor):
     return [float(100 * changes[key]) for key in METRICS]
 
 
-def lte(catalog, path):
+def load_cats64(path):
     with np.load(path, allow_pickle=False) as raw:
         digest = sha256()
         for key in ("density", "velocity", "magnetic_field"):
             digest.update(raw[key].astype("<f4").tobytes())
     if digest.hexdigest() != CROP64:
         raise ValueError("expected the centered native 64³ CATS crop")
-    density, _, velocity = load_crop(path)
+    return load_crop(path)
+
+
+def lte(catalog, path):
+    density, _, velocity = load_cats64(path)
     sigma = np.sqrt(k * 10. / catalog.mass_kg + 85.**2)
     nu = catalog.frequency_hz[:2]
     contrast = _planck(nu, 10.)[:, None] - _boundary(nu)
