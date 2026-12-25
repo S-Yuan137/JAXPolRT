@@ -68,7 +68,7 @@ With Gauss order $q$, each wholly oblique direction requires at most $7q^2$ chor
 
 For example, padding 192 general directions at sixth order to 46 segments per target on a 16³ grid allows up to 102 GiB of index and length arrays alone. This bound uses one int32 index and one FP64 length per segment. The solve also needs working memory.
 
-The implementation provides a reference for general oblique spatial quadrature. Before scaling to 16³ or increasing angular order, reuse the shared upstream offset template for each chord and expand it in device batches. Measure both backends at matched accuracy.
+The explicit arrays provide a reference for general oblique spatial quadrature. A follow-up reuses a shared upstream offset template per chord and expands it in device batches. See the [compact geometry measurements](cats_co_oblique_compact.md).
 
 ## Reproduce
 

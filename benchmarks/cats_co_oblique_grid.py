@@ -6,6 +6,7 @@ from operator import index
 import numpy as np
 
 from jaxpolrt.cartesian_rays import RayPaths, _grid
+from jaxpolrt.streamed_cartesian import _ChordRayTemplate
 
 
 _EPS = np.finfo(np.float64).eps
@@ -166,15 +167,36 @@ def _place_template(shape, direction, advance, scale, entry, full_length, templa
         cell_index[rows, 1:segment_count + 1] = np.where(ds > 0, rows[:, None] + flat_offsets, 0)
 
 
-def paths_for(shape, spacing, directions, weights, order):
-    """Expand an angular rule into volume-weighted, explicit benchmark paths.
+def _pack_templates(rules, templates, n_segments, forward):
+    n_rays = len(templates)
+    offsets = np.zeros((n_rays, n_segments, 3), dtype=np.int32)
+    near = np.zeros((n_rays, n_segments), dtype=np.float64)
+    far = np.zeros_like(near)
+    for ray, (steps, crossings) in enumerate(templates):
+        count = len(steps)
+        offsets[ray, :count] = steps
+        near[ray, :count] = crossings[:-1]
+        far[ray, :count] = crossings[1:]
 
-    XYZ cells are flattened in C order. For each ray and target, the first
-    segment holds half of its local chord length. The remaining segments run
-    upstream from the target's entry face, nearest first, with zero padding.
+    counts = [len(entries) for _, _, _, entries, _ in rules]
+    entry = np.concatenate([entries for _, _, _, entries, _ in rules])
+    advance = np.repeat([advance for _, advance, _, _, _ in rules], counts, axis=0)
+    scale = np.repeat([scale for _, _, scale, _, _ in rules], counts)
+    half_length = np.concatenate([lengths for _, _, _, _, lengths in rules]) / 2
+    return _ChordRayTemplate(offsets, near, far, entry, advance, scale, half_length, forward)
+
+
+def paths_for(shape, spacing, directions, weights, order, *, compact=False):
+    """Expand an angular rule into volume-weighted benchmark chords.
+
     Returned directions are unit vectors. Each angle's input weight is
     distributed according to its chord probabilities without normalization.
-    Storage is proportional to rays times cells times the longest path.
+    With compact storage, retain one upstream offset sequence per chord
+    for translation to XYZ targets in transport tiles. The explicit result
+    stores one path per chord and target, with targets flattened in C order.
+    Its first segment holds half of the local chord length. The remaining
+    segments run upstream from the target's entry face, nearest first,
+    with zero padding.
     """
     shape, spacing = _grid(shape, spacing)
     n_cells = prod(shape)
@@ -208,6 +230,9 @@ def paths_for(shape, spacing, directions, weights, order):
         raise ValueError("expanded angular weights and their sum must be positive and finite")
     expanded_directions = np.repeat(directions, [len(products) for products in angle_products], axis=0)
     n_segments = max(len(crossings) for _, crossings in templates)
+    if compact:
+        paths = _pack_templates(rules, templates, max(1, n_segments - 1), expanded_directions > 0)
+        return expanded_directions, expanded_weights, paths
     ray_shape = (expanded_weights.size, n_cells, n_segments)
     cell_index = np.zeros(ray_shape, dtype=np.int32)
     length = np.zeros(ray_shape, dtype=np.float64)

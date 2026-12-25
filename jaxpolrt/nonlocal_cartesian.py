@@ -15,7 +15,7 @@ from .excitation import (
 )
 from .nonlocal_excitation import _photon_background
 from .nonlocal_transport import _TranslatedRayPaths, cartesian_excitation_transport
-from .streamed_cartesian import is_cartesian_axis_rule
+from .streamed_cartesian import _ChordRayTemplate, is_cartesian_axis_rule
 
 
 class NonlocalCartesianSolution(NamedTuple):
@@ -115,6 +115,7 @@ def solve_nonlocal_cartesian(
     this option to retain JAX incremental GMRES with restart 32.
     """
     translated = isinstance(paths, _TranslatedRayPaths)
+    chord_template = isinstance(paths, _ChordRayTemplate)
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
@@ -130,6 +131,9 @@ def solve_nonlocal_cartesian(
         if spacing.shape not in ((), (3,)):
             raise ValueError("cell_size_m must be a scalar or XYZ vector")
         geometry_values = (spacing,)
+    elif chord_template:
+        paths = _ChordRayTemplate(*map(jnp.asarray, paths))
+        geometry_values = paths[1:-1]
     else:
         indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
         geometry_values = (lengths,)
@@ -147,7 +151,16 @@ def solve_nonlocal_cartesian(
         raise ValueError("channel_velocity_m_s must be a vector with at least two samples")
     if angles.ndim != 2 or not angles.size or angles.shape[1] != 3 or angular.shape != (angles.shape[0],):
         raise ValueError("expected one vector with three components and one weight per angle")
-    if paths is not None:
+    if chord_template:
+        n_angles = angles.shape[0]
+        if (paths.offsets.ndim != 3 or paths.offsets.shape[0] != n_angles or paths.offsets.shape[2] != 3
+                or not paths.offsets.shape[1] or not jnp.issubdtype(paths.offsets.dtype, jnp.integer)
+                or paths.near.shape != paths.offsets.shape[:2] or paths.far.shape != paths.near.shape
+                or paths.entry.shape != (n_angles, 3) or paths.advance.shape != paths.entry.shape
+                or paths.scale.shape != (n_angles,) or paths.half_length.shape != paths.scale.shape
+                or paths.forward.shape != paths.entry.shape or paths.forward.dtype != jnp.bool_):
+            raise ValueError("invalid within-cell chord template shapes or index dtype")
+    elif paths is not None:
         if not jnp.issubdtype(indices.dtype, jnp.integer):
             raise ValueError("level and ray cell indices must be integers")
         if translated and (indices.ndim != 3 or not indices.shape[1] or density.size % indices.shape[1]):
@@ -219,6 +232,15 @@ def solve_nonlocal_cartesian(
     geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
     if paths is None:
         geometry_valid &= nonnegative(spacing) & jnp.all(spacing > 0)
+    elif chord_template:
+        unit_entry = jnp.all((paths.entry >= 0) & (paths.entry <= 1))
+        unit_advance = jnp.all(paths.advance >= 0) & jnp.all(paths.advance.max(axis=-1) == 1)
+        half = paths.half_length.astype(dtype)
+        geometry_valid &= nonnegative(half) & jnp.all(half > 0) & unit_entry & unit_advance
+        geometry_valid &= nonnegative(paths.scale) & jnp.all(paths.scale > 0)
+        geometry_valid &= nonnegative(paths.near) & jnp.all(paths.far >= paths.near)
+        geometry_valid &= jnp.all(jnp.isfinite((paths.far * paths.scale[:, None]).astype(dtype)))
+        geometry_valid &= jnp.all((paths.offsets >= 0) & (paths.offsets < jnp.asarray(shape)))
     else:
         lengths = lengths.astype(dtype)
         geometry_valid &= nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)

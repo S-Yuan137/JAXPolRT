@@ -1,0 +1,214 @@
+{
+  "scope": "Matched quadrature and material at each grid size. The 16^3 case was compiled without execution.",
+  "cpu": "Intel Xeon Platinum 8573C, JAX 0.12.1 FP64, one CPU core per process; other workloads ran concurrently.",
+  "fields_parity": [
+    "W",
+    "dW/ds",
+    "population fractions",
+    "d population fractions/ds"
+  ],
+  "cases": [
+    {
+      "size": 4,
+      "directions": 16,
+      "order": 2,
+      "explicit": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 4.428779959998792,
+          "compile_s": 20.049938178002776,
+          "temp_bytes": 1000984,
+          "first_s": 39.772572586000024,
+          "warm_s": []
+        },
+        "size": 4,
+        "angles": 16,
+        "compact": false,
+        "geometry_s": 0.3139521880002576,
+        "geometry_bytes": 3111440,
+        "path_bytes": 3096576,
+        "explicit_path_bytes": 3096576,
+        "ray_count": 448,
+        "input_upload_s": 0.027835936001793016,
+        "iterations": 38,
+        "balance": 1.6223238269998558e-11,
+        "coverage": [
+          0.999999999999589,
+          1.0000000000000004
+        ],
+        "process_rss_bytes": 719720448,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8"
+      },
+      "compact": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 2.733890046001761,
+          "compile_s": 12.485070832000929,
+          "temp_bytes": 971208,
+          "first_s": 31.89233226599754,
+          "warm_s": []
+        },
+        "size": 4,
+        "angles": 16,
+        "compact": true,
+        "geometry_s": 0.05571257400151808,
+        "geometry_bytes": 145232,
+        "path_bytes": 130368,
+        "explicit_path_bytes": 3096576,
+        "ray_count": 448,
+        "input_upload_s": 0.013555495999753475,
+        "iterations": 38,
+        "balance": 1.6223238269998558e-11,
+        "coverage": [
+          0.999999999999589,
+          1.0000000000000004
+        ],
+        "process_rss_bytes": 721752064,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "replay_error_w_dw": [
+          5.612293088109612e-16,
+          1.0175647088855522e-15
+        ]
+      },
+      "parity": {
+        "archive_sha256": "7590d304a5213531321a11a1e47df47647c163e98c6cfbd326cb7630c257aecf",
+        "peak_errors_w_dw_f_df": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 2,
+      "explicit": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 7.4043696069929865,
+          "compile_s": 46.85671372800425,
+          "temp_bytes": 4770544,
+          "first_s": 309.5424875559984,
+          "warm_s": []
+        },
+        "size": 8,
+        "angles": 4,
+        "compact": false,
+        "geometry_s": 0.43243716299912194,
+        "geometry_bytes": 9639200,
+        "path_bytes": 9633792,
+        "explicit_path_bytes": 9633792,
+        "ray_count": 112,
+        "input_upload_s": 0.21709332200407516,
+        "iterations": 66,
+        "balance": 3.81741841341864e-11,
+        "coverage": [
+          0.9999999999999999,
+          1.0000000000000004
+        ],
+        "process_rss_bytes": 755417088,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8"
+      },
+      "compact": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 2.677475445998425,
+          "compile_s": 21.392594103999727,
+          "argument_bytes": 89816,
+          "temp_bytes": 4654304,
+          "first_s": 144.58342124000046,
+          "warm_s": []
+        },
+        "size": 8,
+        "angles": 4,
+        "compact": true,
+        "geometry_s": 0.025145161998807453,
+        "geometry_bytes": 53680,
+        "path_bytes": 48272,
+        "explicit_path_bytes": 9633792,
+        "ray_count": 112,
+        "input_upload_s": 0.015734002001408953,
+        "process_rss_bytes": 750690304,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "iterations": 66,
+        "balance": 3.81741841341864e-11,
+        "coverage": [
+          0.9999999999999999,
+          1.0000000000000004
+        ],
+        "replay_error_w_dw": [
+          6.117904723667569e-16,
+          1.2417694653269828e-15
+        ]
+      },
+      "parity": {
+        "archive_sha256": "8af60aa00b5252280df243a3ebd014de27817f89737769a0222e88d5ffd75256",
+        "peak_errors_w_dw_f_df": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ],
+  "geometry_16": {
+    "size": 16,
+    "angles": 192,
+    "compact": true,
+    "geometry_s": 15.517036933000782,
+    "geometry_bytes": 63051072,
+    "path_bytes": 61496064,
+    "explicit_path_bytes": 104639496192,
+    "ray_count": 48384,
+    "order": 6,
+    "process_rss_bytes": 314880000
+  },
+  "compile_only_16": {
+    "model": "cats",
+    "order": 6,
+    "jax": "0.12.1",
+    "backend": "cpu",
+    "device": "cpu",
+    "case_seconds": {
+      "lower_s": 1.425491759000579,
+      "compile_s": 12.64607646100194,
+      "argument_bytes": 63316584,
+      "temp_bytes": 31127008
+    },
+    "size": 16,
+    "angles": 192,
+    "compact": true,
+    "geometry_s": 14.130621837000945,
+    "geometry_bytes": 63051072,
+    "path_bytes": 61496064,
+    "explicit_path_bytes": 104639496192,
+    "ray_count": 48384,
+    "input_upload_s": 0.12508047099981923,
+    "process_rss_bytes": 735571968,
+    "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+    "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8"
+  }
+}

@@ -8,7 +8,9 @@ import jax.numpy as jnp
 
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
-from .streamed_cartesian import volume_ray_block_from_template, volume_ray_template
+from .streamed_cartesian import (
+    _ChordRayTemplate, chord_ray_block_from_template, volume_ray_block_from_template, volume_ray_template,
+)
 
 
 class _TranslatedRayPaths(NamedTuple):
@@ -85,8 +87,9 @@ def cartesian_excitation_transport(
     is n_mol A (c/nu)^3/(8 pi). A unit-integral profile in velocity units
     multiplies this factor to give the linear coefficients per metre for
     transfer in photon occupation. Angular directions follow photon travel.
-    Paths start at the cell centre and run upstream, with the target's half
-    chord as their first segment. Prepared paths and quadrature stay fixed.
+    Paths start at the target chord midpoint and run upstream, with the
+    target's half chord as their first segment. Prepared quadrature chords
+    may share upstream geometry across target cells.
     The coverage extrema use the cells selected by ``active_profiles``.
 
     ``exchange(upper_fraction, population_difference)`` returns the mean
@@ -97,6 +100,7 @@ def cartesian_excitation_transport(
     """
     n_cells, n_lines = line_density.shape
     translated = isinstance(paths, _TranslatedRayPaths)
+    chord_template = isinstance(paths, _ChordRayTemplate)
     n_tiles = (channels.size + spectral_batch_size - 1) // spectral_batch_size
     n_channels = (channels.size + n_tiles - 1) // n_tiles
     spectral_padding = (-channels.size) % n_channels
@@ -227,7 +231,7 @@ def cartesian_excitation_transport(
                             return transmission * incoming + mean_transmission * emit
 
                         values = (incoming, index)
-                        if paths is None or translated:
+                        if paths is None or translated or chord_template:
                             # Fixed-size templates can contain many empty tail steps.
                             return lax.cond(jnp.any(active), through, lambda pair: pair[0], values), None
                         return through(values), None
@@ -261,9 +265,14 @@ def cartesian_excitation_transport(
                     return integrate_cells(rays, order[rows])
 
                 blocks = targets
-            elif paths is None:
+            elif paths is None or chord_template:
                 def integrate_block(target):
-                    rays = volume_ray_block_from_template(grid_shape, angle_geometry, target, batch, width.dtype)
+                    if chord_template:
+                        rays = chord_ray_block_from_template(
+                            grid_shape, angle_geometry, target, batch, width.dtype,
+                        )
+                    else:
+                        rays = volume_ray_block_from_template(grid_shape, angle_geometry, target, batch, width.dtype)
                     return integrate_cells(rays, target)
 
                 blocks = targets if order is None else order[targets]

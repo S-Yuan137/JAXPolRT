@@ -5,6 +5,7 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 from scipy.integrate import quad
 
 from jaxpolrt import trace_cartesian_rays
@@ -37,7 +38,64 @@ def test_face_chords_recover_unit_volume_and_distance_law(monkeypatch):
             np.testing.assert_allclose(weights_mean, expected, rtol=2e-12, atol=0)
 
 
-def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch):
+@pytest.mark.parametrize("shape, order, x_scale, dtype", [
+    ((2, 3, 4), 1, 1., np.float64),
+    ((2, 3, 4), 3, 1., np.float64),
+    ((1, 1, 1), 3, 1., np.float64),
+    ((2, 3, 4), 1, 1e-47, np.float32),
+])
+def test_oblique_template_preserves_ordered_paths(monkeypatch, shape, order, x_scale, dtype):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_oblique_grid import paths_for
+    from jaxpolrt.streamed_cartesian import chord_ray_block_from_template
+
+    count = int(np.prod(shape))
+    spacing = np.array([.07, .7, 1.9])
+    corner = spacing * [-1., 1., -1.]
+    almost_corner = corner * [1., 1. + 4 * np.finfo(float).eps, 1.]
+    directions = np.array([[0., -1., 0.], [.6, 0., -.8], [2., -3., 5.],
+                           [1e-12, -1., 2.], corner, almost_corner])
+    # Narrowing an extremely small cosine to FP32 can drop the sign even
+    # when the ray still crosses that axis in thin cells.
+    spacing[0] *= x_scale
+    directions[:, 0] *= x_scale
+    angular_weights = np.arange(1, len(directions) + 1, dtype=float)
+    angles, weights, explicit = paths_for(shape, spacing, directions, angular_weights, order)
+    compact_angles, compact_weights, template = paths_for(
+        shape, spacing, directions, angular_weights, order, compact=True,
+    )
+    np.testing.assert_array_equal(compact_angles, angles)
+    np.testing.assert_array_equal(compact_weights, weights)
+
+    batch = 7
+    starts = jnp.arange(0, count, batch, dtype=jnp.int32)
+
+    def expand(data):
+        def one_angle(chord):
+            return jax.vmap(lambda start: chord_ray_block_from_template(
+                shape, chord, start, batch, dtype,
+            ))(starts)
+
+        return jax.vmap(one_angle)(data)
+
+    streamed = jax.jit(expand)(template)
+    indexes = np.asarray(streamed.cell_index).reshape(len(angles), -1, streamed.length.shape[-1])
+    lengths = np.asarray(streamed.length).reshape(indexes.shape)
+    segments = explicit.length.shape[-1]
+    # Coalesced corner hits can require the last segment to end at a
+    # different face of a translated chord. Check every segment in order.
+    np.testing.assert_array_equal(indexes[:, :count, :segments], explicit.cell_index)
+    np.testing.assert_array_equal(lengths[:, :count, :segments] > 0, explicit.length > 0)
+    np.testing.assert_allclose(lengths[:, :count, :segments], explicit.length.astype(dtype),
+                               rtol=2 * np.finfo(dtype).eps, atol=8e-15)
+    np.testing.assert_array_equal(indexes[:, :, segments:], 0)
+    np.testing.assert_array_equal(lengths[:, :, segments:], 0)
+    np.testing.assert_array_equal(indexes[:, count:], 0)
+    np.testing.assert_array_equal(lengths[:, count:], 0)
+
+
+@pytest.mark.parametrize("compact", [False, True], ids=["explicit", "streamed"])
+def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, compact):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from benchmarks.cats_co_oblique_grid import chord_rule, paths_for
     from benchmarks.cats_co_p0_control import ray_average
@@ -60,6 +118,7 @@ def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch):
         np.testing.assert_array_equal(rays.cell_index[q, cell, first], direct.cell_index[q, cell, second])
         np.testing.assert_allclose(rays.length[q, cell, first], direct.length[q, cell, second],
                                    rtol=0, atol=8e-15)
+    transport_paths = paths_for(shape, spacing, direction[None], [1.], 3, compact=True)[2] if compact else rays
     offsets = np.linspace(-6., 6., 25)
     profile = np.exp(-.5 * offsets**2)
     spectral_weights = profile.copy()
@@ -71,9 +130,9 @@ def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch):
         density = jnp.full((count, 1), s * absorption * np.sqrt(2 * np.pi))
         exchange, lo, hi, valid = cartesian_excitation_transport(
             jnp.asarray(offsets), jnp.asarray(angles), jnp.asarray(weights),
-            jax.tree.map(jnp.asarray, rays), jnp.ones(count), jnp.zeros((count, 3)),
+            jax.tree.map(jnp.asarray, transport_paths), jnp.ones(count), jnp.zeros((count, 3)),
             None, density, jnp.ones(1), active_profiles=jnp.ones(count, dtype=bool),
-            ray_batch_size=7, spectral_batch_size=13,
+            ray_batch_size=7, spectral_batch_size=13, grid_shape=shape,
         )
         value = exchange(jnp.zeros_like(density), jnp.ones_like(density), total_occupation=True)
         return jnp.where(valid & (lo > .99999) & (hi < 1.00001), value.mean(), jnp.nan)

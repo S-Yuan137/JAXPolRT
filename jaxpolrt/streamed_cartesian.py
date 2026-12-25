@@ -21,6 +21,26 @@ class _VolumeRayTemplate(NamedTuple):
     direction: jax.Array
 
 
+class _ChordRayTemplate(NamedTuple):
+    """Shared upstream paths for fixed within-cell quadrature chords.
+
+    Offsets count cells upstream in reflected coordinates. Near and far
+    crossings, entry coordinates and advance are dimensionless. Scale
+    converts crossings to metres. The target half chord is stored in metres.
+    Forward stores the original direction signs before narrowing kinematics.
+    Arrays can have a leading axis of quadrature chords.
+    """
+
+    offsets: jax.Array
+    near: jax.Array
+    far: jax.Array
+    entry: jax.Array
+    advance: jax.Array
+    scale: jax.Array
+    half_length: jax.Array
+    forward: jax.Array
+
+
 def is_cartesian_axis_rule(directions):
     """Specialize only for a fixed host quadrature of signed unit axes."""
     if not isinstance(directions, np.ndarray):
@@ -296,6 +316,35 @@ def volume_ray_block_from_template(shape, template, start, batch_size, dtype):
     lengths = jnp.where(active[:, None] & ~geometry_valid, jnp.nan, lengths)
     flat = (cells[..., 0] * shape[1] + cells[..., 1]) * shape[2] + cells[..., 2]
     return RayPaths(jnp.where(live & (lengths > 0), flat, 0), lengths.astype(dtype))
+
+
+def chord_ray_block_from_template(shape, template, start, batch_size, dtype):
+    """Translate one quadrature chord to a batch of uniformly spaced targets."""
+    template = jax.tree.map(lax.stop_gradient, template)
+    shape, spacing, origins, active, dtype = _block_cells(shape, template.scale, start, batch_size, dtype)
+    forward = template.forward
+    upstream = jnp.where(forward, origins, jnp.asarray(shape, dtype=origins.dtype) - 1 - origins)
+    near, far, entry, advance = (value.astype(spacing.dtype) for value in
+                                 (template.near, template.far, template.entry, template.advance))
+    # A crossing interval can round to zero in FP32 without ending the ray.
+    live = active[:, None] & (far > 0) & jnp.all(template.offsets <= upstream[:, None], axis=-1)
+    moving = advance > 0
+    exit_times = (upstream + entry) / jnp.where(moving, advance, 1)
+    exit_time = jnp.min(jnp.where(moving, exit_times, jnp.inf), axis=-1)
+    # At a coalesced crossing a shorter translation can hit its exterior
+    # face a few ulps after the longest ray's first interior crossing.
+    last = live & ~jnp.pad(live[:, 1:], ((0, 0), (0, 1)))
+    end = jnp.where(last, exit_time[:, None], far)
+    lengths = jnp.where(live, jnp.maximum(end - near, 0) * spacing[0], 0).astype(dtype)
+    strides = jnp.asarray((shape[1] * shape[2], shape[2], 1), dtype=origins.dtype)
+    target = jnp.sum(origins * strides, axis=-1, dtype=origins.dtype)
+    shift = jnp.sum(template.offsets * jnp.where(forward, -strides, strides), axis=-1, dtype=origins.dtype)
+    cells = jnp.where(lengths > 0, target[:, None] + shift, 0)
+    target_half = jnp.where(active, template.half_length.astype(dtype), 0)
+    return RayPaths(
+        jnp.concatenate((target[:, None], cells), axis=1),
+        jnp.concatenate((target_half[:, None], lengths), axis=1),
+    )
 
 
 def volume_point_source_block(shape, cell_size, source_grid_position, start, batch_size, dtype):

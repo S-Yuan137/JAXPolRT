@@ -27,6 +27,7 @@ def measure(fn, args, repeats, compile_only=False):
     ready = perf_counter()
     memory = executable.memory_analysis()
     metrics = dict(lower_s=traced - start, compile_s=ready - traced,
+                   argument_bytes=None if memory is None else memory.argument_size_in_bytes,
                    temp_bytes=None if memory is None else memory.temp_size_in_bytes)
 
     def record_peak(phase):

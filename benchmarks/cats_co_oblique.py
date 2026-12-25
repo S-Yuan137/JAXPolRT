@@ -26,11 +26,12 @@ from .nonlocal_cartesian import CO_CATALOG_SHA256, co_catalog
 ORDERS = (1, 2, 3, 4, 6)
 MODELS = ("cats", "smooth")
 METRICS = ("mean", "bright_p95", "response")
+ANGLE_RULES = {4: (2, 2), 16: (4, 4), 192: (12, 16)}
 
 
-def rule():
-    """One fixed 16-direction set. Rotate both quadratures in exactly the same way."""
-    rays, weights = angular_rule(4, 4)
+def rule(angles=16):
+    """Rotate all angular quadratures in exactly the same way."""
+    rays, weights = angular_rule(*ANGLE_RULES[angles])
     return _rotated(rays), weights
 
 
@@ -85,47 +86,105 @@ def absorber_control():
             "rotation_matched_cube4_tau40": paired}
 
 
-def prepare(model, order):
-    n = 4
-    directions, weights = rule()
-    fields = scene_fields(n, model=model)
-    dx = fields.pop("cell_size_m")
+def prepare_geometry(order, n, dx, angles, compact):
+    directions, weights = rule(angles)
     start = perf_counter()
-    rays = paths_for((n,) * 3, (dx,) * 3, directions, weights, order)
+    rays = paths_for((n,) * 3, (dx,) * 3, directions, weights, order, compact=compact)
     indexes = (np.arange(n, dtype=np.int32),) * 3
     lengths = (np.full(n, dx),) * 3
     grid = (*rays, indexes, lengths, (np.eye(n),) * 3)
     prep_s = perf_counter() - start
     geometry_bytes = sum(x.nbytes for x in jax.tree.leaves(grid))
-    args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
-    return args, dict(geometry_s=prep_s, geometry_bytes=geometry_bytes, ray_count=len(rays[1]),
+    paths = rays[2]
+    path_bytes = sum(x.nbytes for x in jax.tree.leaves(paths))
+    # An explicit int32 index and FP64 length per cell and segment, including the local half chord.
+    explicit_path_bytes = n**3 * len(rays[1]) * (paths.near.shape[-1] + 1) * 12 if compact else path_bytes
+    return grid, dict(size=n, angles=angles, compact=compact, geometry_s=prep_s, geometry_bytes=geometry_bytes,
+                      path_bytes=path_bytes, explicit_path_bytes=explicit_path_bytes, ray_count=len(rays[1]),
                       directions=directions.tolist(), angular_weights=weights.tolist())
 
 
-def evaluate(catalog, model, order, output, repeats):
-    args, geometry = prepare(model, order)
+def prepare(model, order, *, size=4, angles=16, compact=False):
+    fields = scene_fields(size, model=model)
+    grid, geometry = prepare_geometry(order, size, fields.pop("cell_size_m"), angles, compact)
+    start = perf_counter()
+    args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
+    return args, dict(geometry, input_upload_s=perf_counter() - start)
+
+
+def _case_name(model, order, size, angles, compact):
+    name = f"{model}-{order}"
+    if (size, angles) != (4, 16):
+        name += f"-{size}cube-{angles}angles"
+    return name + ("-compact" if compact else "")
+
+
+def _compare_explicit(reference, case, values):
+    with np.load(reference, allow_pickle=False) as archive:
+        meta = json.loads(archive["meta"].item())
+        for key, default in (("size", 4), ("angles", 16), ("model", None), ("order", None),
+                             ("catalog_sha256", None), ("crop_sha256", None)):
+            if meta.get(key, default) != case[key]:
+                raise ValueError(f"Reference solve mismatch for {key}: {reference}")
+        if meta.get("compact", False):
+            raise ValueError("Reference solve must use explicit paths")
+        lo, hi = meta["coverage"]
+        if not 0 <= meta["balance"] <= 1e-9 or not 0.995 <= lo <= hi <= 1.005:
+            raise ValueError("Reference solve failed residual or coverage checks")
+        for key in ("directions", "angular_weights"):
+            np.testing.assert_allclose(meta[key], case[key], rtol=0, atol=1e-14)
+        expected = [archive[key] for key in ("w", "dw", "f", "df")]
+    if any((ref.shape, ref.dtype) != (value.shape, value.dtype) for ref, value in zip(expected, values, strict=True)):
+        raise ValueError("Reference solve returned different array shapes or precision")
+    w, dw, f, df = values
+    errors = [*np.max(peak_error(np.stack(expected[:2]), np.stack([w, dw])), axis=(1, 2)),
+              *(np.max(np.abs(value - ref)) / np.max(np.abs(ref))
+                for value, ref in zip((f, df), expected[2:], strict=True))]
+    np.testing.assert_array_less(errors, 1e-9)
+    return dict(archive_sha256=sha256(reference.read_bytes()).hexdigest(), peak_errors_w_dw_f_df=errors)
+
+
+def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compact=False, reference=None,
+             compile_only=False):
+    args, geometry = prepare(model, order, size=size, angles=angles, compact=compact)
 
     def response(scale, material, geometry):
         def predict(s):
             return forward(catalog, s, material, geometry, krylov_restart=16)
         return jax.jvp(predict, (scale,), (np.float64(1),), has_aux=True)
 
-    (values, tangents, (ok, iterations, residual, lo, hi)), stats = measure(response, args, repeats)
+    result, stats = measure(response, args, repeats, compile_only=compile_only)
+    meta = dict(model=model, order=order, jax=jax.__version__, backend=jax.default_backend(),
+                device=jax.devices()[0].device_kind, case_seconds=stats, **geometry, process_rss_bytes=_memory(),
+                catalog_sha256=CO_CATALOG_SHA256, crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest())
+    name = _case_name(model, order, size, angles, compact)
+    output.mkdir(parents=True, exist_ok=True)
+    if compile_only:
+        path = output / f"{name}-compile.json"
+        path.write_text(json.dumps(meta, allow_nan=False, indent=2) + "\n", encoding="utf-8")
+        print("Compiled without execution. Wrote", path)
+        return
+
+    values, tangents, (ok, iterations, residual, lo, hi) = result
     w, f = values
     dw, df = tangents
     if not ok or not 0 <= residual <= 1e-9 or not 0.995 <= lo <= hi <= 1.005:
         raise RuntimeError(f"Failed CO residual/coverage: {residual}, {(lo, hi)}")
     for x, total in ((f, 1), (df, 0)):
         np.testing.assert_allclose(x.sum(-1), total, rtol=0, atol=1e-9)
-    if not all(np.isfinite(x).all() for x in (w, dw, f, df)):
-        raise ValueError("Nonfinite CO result")
-    meta = dict(model=model, order=order, jax=jax.__version__, backend=jax.default_backend(),
-                device=jax.devices()[0].device_kind, case_seconds=stats, **geometry, iterations=int(iterations),
-                balance=float(residual), coverage=[float(lo), float(hi)], process_rss_bytes=_memory(),
-                catalog_sha256=CO_CATALOG_SHA256, crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest())
-    output.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(output / f"{model}-{order}.npz", w=w, dw=dw, f=f, df=df, meta=json.dumps(meta))
-    print(model, order, meta["ray_count"], "expanded rays", "first seconds", stats["first_s"], flush=True)
+    if not all(np.isfinite(x).all() for x in (w, dw, f, df)) or np.any(f < 0):
+        raise ValueError("Invalid CO result")
+    meta.update(iterations=int(iterations), balance=float(residual), coverage=[float(lo), float(hi)])
+    if compact:
+        independent = unpack(replay(catalog, scene_fields(size, model=model), f, df), pixels=size)
+        error = peak_error(np.stack([w, dw]), independent)
+        np.testing.assert_array_less(error, 1e-9)
+        meta["replay_error_w_dw"] = np.max(error, axis=(1, 2)).tolist()
+    if reference is not None:
+        meta["explicit_reference"] = _compare_explicit(reference, meta, (w, dw, f, df))
+    path = output / f"{name}.npz"
+    np.savez_compressed(path, w=w, dw=dw, f=f, df=df, meta=json.dumps(meta, allow_nan=False))
+    print(path, meta["ray_count"], "chords per target", "first seconds", stats["first_s"], flush=True)
 
 
 def check_tangent(catalog, model, order, directory):
@@ -232,29 +291,54 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("benchmarks/results/local/cats-co-oblique"))
     parser.add_argument("--model", choices=MODELS)
     parser.add_argument("--order", choices=ORDERS, type=int)
+    parser.add_argument("--size", choices=(4, 8, 16), type=int, default=4, help="cells per side")
+    parser.add_argument("--angles", choices=ANGLE_RULES, type=int, default=16, help="angular directions before chord sampling")
+    parser.add_argument("--compact", action="store_true", help="translate compact chord templates in device tiles")
+    parser.add_argument("--reference", type=Path, help="compare a compact solve with the matching explicit NPZ")
     parser.add_argument("--repeats", type=int, default=0, help="warm calls after the synchronized first call")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--absorber-only", action="store_true")
+    mode.add_argument("--geometry-only", action="store_true", help="measure host path preparation and storage without a solve")
+    mode.add_argument("--compile-only", action="store_true", help="lower and compile an individual case without execution")
     mode.add_argument("--verify", action="store_true", help="re-solve around s=1 for the chosen archived case")
     args = parser.parse_args()
-    if args.repeats < 0 or (args.model is None) != (args.order is None):
-        parser.error("Choose both --model and --order and a nonnegative repeat count.")
+    if args.geometry_only:
+        if args.order is None or args.model is not None or args.repeats != 0:
+            parser.error("--geometry-only needs --order and takes no --model or --repeats")
+    elif args.repeats < 0 or (args.model is None) != (args.order is None):
+        parser.error("Choose both --model and --order and a nonnegative repeat count")
     if args.verify and (args.model, args.order) != ("cats", 2):
         parser.error("--verify uses the archived CATS order-two case")
     if args.absorber_only and args.model is not None:
         parser.error("--absorber-only does not take a CO model or order")
+    solve = args.model is not None and not args.verify
+    if args.compile_only and (not solve or args.repeats != 0):
+        parser.error("--compile-only needs --model and --order and takes no --repeats")
+    if not (solve or args.geometry_only) and (args.compact or (args.size, args.angles) != (4, 16)):
+        parser.error("--compact, --size, and --angles apply to individual solves or geometry measurements")
+    if args.reference is not None and not (solve and args.compact and not args.compile_only):
+        parser.error("--reference applies to an individual compact solve")
+    if args.reference is not None and not args.reference.is_file():
+        parser.error(f"Reference NPZ is missing: {args.reference}")
     jax.config.update("jax_enable_x64", True)
     if args.absorber_only:
         report = absorber_control()
         basename = "cats_co_oblique_absorber.json"
+    elif args.geometry_only:
+        dx = scene_fields(args.size, model="smooth")["cell_size_m"]
+        _, report = prepare_geometry(args.order, args.size, dx, args.angles, args.compact)
+        report.update(order=args.order, process_rss_bytes=_memory())
+        basename = _case_name("geometry", args.order, args.size, args.angles, args.compact) + ".json"
     else:
         catalog, source = co_catalog(args.co_catalog, levels=6)
         if source["catalog_sha256"] != CO_CATALOG_SHA256:
             raise ValueError("Expected pinned M23 molecular catalog")
         if args.verify:
             return check_tangent(catalog, args.model, args.order, args.output_dir)
-        if args.model is not None:
-            return evaluate(catalog, args.model, args.order, args.output_dir, args.repeats)
+        if solve:
+            return evaluate(catalog, args.model, args.order, args.output_dir, args.repeats,
+                            size=args.size, angles=args.angles, compact=args.compact, reference=args.reference,
+                            compile_only=args.compile_only)
         report = summarize(catalog, args.output_dir)
         basename = "cats_co_oblique.json"
     args.output_dir.mkdir(parents=True, exist_ok=True)
