@@ -1,0 +1,87 @@
+"""Independent integration checks for arbitrary-direction target chords."""
+
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+from scipy.integrate import quad
+
+from jaxpolrt import trace_cartesian_rays
+from jaxpolrt.nonlocal_transport import cartesian_excitation_transport
+
+
+def test_face_chords_recover_unit_volume_and_distance_law(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_angular_control import directional_volume
+    from benchmarks.cats_co_oblique_grid import chord_rule, paths_for
+    from benchmarks.cats_co_p0_control import ray_average
+
+    spacing = np.array([.07, .7, 1.9])
+    directions = np.array([[0., -1., 0.], [.6, 0., -.8], [2., -3., 5.], [-1., 1., 1.],
+                           [1e-12, -1., 2.]])
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    for direction in directions:
+        points, chords, weights = chord_rule(spacing, direction, 2)
+        assert np.all(np.isfinite(points))
+        assert np.all(chords > 0) and np.all(weights > 0)
+        np.testing.assert_allclose(weights.sum(), 1., rtol=0, atol=1e-13)
+        rate = direction / spacing
+        bound = 1. / np.abs(rate).max()
+        distance = quad(lambda t: np.prod(1 - np.abs(rate) * t), 0., bound)[0]
+        np.testing.assert_allclose(weights @ chords / 2, distance, rtol=2e-13, atol=0)
+        _, angular, path = paths_for((1, 1, 1), spacing, direction[None], [1.], 16)
+        for tau in (1., 9., 18.):
+            weights_mean = ray_average(tau, path.length, angular, np.ones(1))
+            expected = directional_volume(rate, tau / np.linalg.norm(rate))
+            np.testing.assert_allclose(weights_mean, expected, rtol=2e-12, atol=0)
+
+
+def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_oblique_grid import chord_rule, paths_for
+    from benchmarks.cats_co_p0_control import ray_average
+
+    shape = (2, 3, 4)
+    count = int(np.prod(shape))
+    direction = np.array([2., -3., 5.]) / np.sqrt(38.)
+    spacing = np.array([1/2, 1/3, 1/4])
+    angles, weights, rays = paths_for(shape, spacing, direction[None], [1.], 3)
+    entries, chords, _ = chord_rule(spacing, direction, 3)
+    targets = np.indices(shape).reshape(3, -1).T
+    midpoint = ((targets + entries[:, None, :]) * spacing
+                + .5 * chords[:, None, None] * direction)
+    direct = trace_cartesian_rays(shape, spacing, midpoint, direction)
+    # Check the complete cell ordering as well as lengths. A uniform
+    # absorber on its own cannot detect a permutation of upstream cells.
+    for q, cell in np.ndindex(len(angles), count):
+        first = rays.length[q, cell] > 0
+        second = direct.length[q, cell] > 64 * np.finfo(float).eps
+        np.testing.assert_array_equal(rays.cell_index[q, cell, first], direct.cell_index[q, cell, second])
+        np.testing.assert_allclose(rays.length[q, cell, first], direct.length[q, cell, second],
+                                   rtol=0, atol=8e-15)
+    offsets = np.linspace(-6., 6., 25)
+    profile = np.exp(-.5 * offsets**2)
+    spectral_weights = profile.copy()
+    spectral_weights[[0, -1]] *= .5
+    spectral_weights /= spectral_weights.sum()
+    absorption = 17.0
+
+    def forward(s):
+        density = jnp.full((count, 1), s * absorption * np.sqrt(2 * np.pi))
+        exchange, lo, hi, valid = cartesian_excitation_transport(
+            jnp.asarray(offsets), jnp.asarray(angles), jnp.asarray(weights),
+            jax.tree.map(jnp.asarray, rays), jnp.ones(count), jnp.zeros((count, 3)),
+            None, density, jnp.ones(1), active_profiles=jnp.ones(count, dtype=bool),
+            ray_batch_size=7, spectral_batch_size=13,
+        )
+        value = exchange(jnp.zeros_like(density), jnp.ones_like(density), total_occupation=True)
+        return jnp.where(valid & (lo > .99999) & (hi < 1.00001), value.mean(), jnp.nan)
+
+    result = jax.jvp(jax.jit(forward), (1.,), (1.,))
+    reference = spectral_weights @ np.stack([
+        ray_average(tau, rays.length, weights, np.full(count, 1 / count))
+        for tau in absorption * profile
+    ])
+    np.testing.assert_allclose(result, reference, rtol=3e-12, atol=0)
+    np.testing.assert_allclose(jax.jit(jax.grad(forward))(1.), reference[1], rtol=3e-12, atol=0)
