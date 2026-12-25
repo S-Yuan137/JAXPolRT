@@ -69,6 +69,8 @@ jaxpolrt forward --config examples/cats_co.toml \
   --set 'run.output="../build/cats_co/angles192.npz"'
 ```
 
+若要复核 192 方向的结果，可继续用极向阶数 16、方位角数 24，并同时比较积分亮度与逐谱道谱形。比较两个空间网格时，先保持角度规则一致。[角度与空间配对对照](../../benchmarks/cats_co_angular.zh-CN.md)
+
 后续可在各次独立计算中分别尝试 `--set lines.co.levels=9`、`--set lines.co.nonlocal_excitation.channels=193` 或 `--set observation.line_channels=257`。平衡残差小说明当前离散下的统计平衡求解已达到要求。还需查看线型积分范围，检查线翼是否截断、线芯是否充分解析，并在加密后对比 $W$ 和光谱。[激发与相机网格](nonlocal-3d.zh-CN.md)
 
 空间加密时，将同一物理范围的云体生成为 8³ 网格。用独立目录保存新输入，避免覆盖原始云体。

@@ -75,11 +75,12 @@ def test_nonlocal_uniform_cube_chord_average(monkeypatch):
     oblique chord tests the discrete operator, without treating the volume
     approximation as an exact identity or freezing its error as a target.
     """
+    import jax
     import jax.numpy as jnp
     from jaxpolrt.nonlocal_transport import cartesian_excitation_transport
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from benchmarks.cats_co_camera import cube_transmission
+    from benchmarks.cats_co_angular_control import central_chords, directional_volume
 
     n = 4
     x = np.linspace(-6., 6., 25)
@@ -88,7 +89,8 @@ def test_nonlocal_uniform_cube_chord_average(monkeypatch):
     weights[[0, -1]] *= 0.5
     weights /= weights.sum()
     tau0 = 40.
-    for direction in ([0., 0., 1.], [0.6, 0., 0.8]):
+    oblique = np.array([2., -3., 5.]) / np.sqrt(38.)
+    for direction in ([0., 0., 1.], [0.6, 0., 0.8], oblique):
         # Unit cube and unit velocity dispersion. Unit incident occupation,
         # no source. The profile-weighted response averages exp(-tau * D).
         density = jnp.full((n**3, 1), tau0 * np.sqrt(2 * np.pi))
@@ -99,10 +101,15 @@ def test_nonlocal_uniform_cube_chord_average(monkeypatch):
             grid_shape=(n, n, n), cell_size_m=jnp.ones(3) / n,
         )
         assert valid and 0.99999 < lo <= hi < 1.00001
-        result = exchange(jnp.zeros_like(density), jnp.ones_like(density), total_occupation=True)
-        volume, chords = weights @ np.array([cube_transmission(n, direction, tau) for tau in tau0 * phi])
-        np.testing.assert_allclose(float(result.mean()), chords, rtol=2e-12, atol=0)
+        def response(scale):
+            return exchange(jnp.zeros_like(density), scale * jnp.ones_like(density),
+                            total_occupation=True).mean()
+
+        result = jax.jvp(response, (1.,), (1.,))
+        chords = weights @ np.array([central_chords(direction, tau, n) for tau in tau0 * phi])
+        np.testing.assert_allclose(result, chords, rtol=2e-12, atol=0)
         if direction[0] == 0:
+            volume = weights @ np.array([directional_volume(direction, tau) for tau in tau0 * phi])
             np.testing.assert_allclose(chords, volume, rtol=2e-12, atol=0)
 
 

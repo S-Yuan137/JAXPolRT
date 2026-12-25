@@ -503,7 +503,7 @@ python -m pytest -q tests/test_oh_nonlocal.py
 
 ### M23 固定孔径的 CO 分辨率检验
 
-[三视角教程](../docs/tutorials/cats-co.zh-CN.md) · [独立解](results/cats_co_reference.json) · [加密报告](results/cats_co_report.json) · [能级图](results/cats_co_levels.png) · [空间图](results/cats_co_spatial_cats.png) · [局域逃逸图](results/cats_co_closure_cats.png) · [空间误差分解](cats_co_spatial.zh-CN.md) · [体素求积与表层细分](cats_co_p0.zh-CN.md) · [表层参考解与多层细分](cats_co_layers.zh-CN.md) · [深层与气体分辨率对照](cats_co_depth.zh-CN.md) · [规模、科学精度与硬件开销](cats_co_scale.zh-CN.md) · [速度结构与参考软件测试规模](cats_co_velocity.zh-CN.md) · [有序分组与有界速度压缩](cats_co_groups.zh-CN.md)
+[三视角教程](../docs/tutorials/cats-co.zh-CN.md) · [独立解](results/cats_co_reference.json) · [加密报告](results/cats_co_report.json) · [能级图](results/cats_co_levels.png) · [空间图](results/cats_co_spatial_cats.png) · [局域逃逸图](results/cats_co_closure_cats.png) · [空间误差分解](cats_co_spatial.zh-CN.md) · [体素求积与表层细分](cats_co_p0.zh-CN.md) · [表层参考解与多层细分](cats_co_layers.zh-CN.md) · [深层与气体分辨率对照](cats_co_depth.zh-CN.md) · [规模、科学精度与硬件开销](cats_co_scale.zh-CN.md) · [速度结构与参考软件测试规模](cats_co_velocity.zh-CN.md) · [有序分组与有界速度压缩](cats_co_groups.zh-CN.md) · [角度与空间误差交互](cats_co_angular.zh-CN.md)
 
 **固定物理区域。** 采用[仓库附带的 CATS 裁剪块及其引用](../examples/data/README.zh-CN.md#cats-cho-eno-裁剪块)，来自 Cho-ENO `b1p.1/t_900` 快照，三轴均取 `120:136`。立方体边长为 0.125 pc，辐射边界开放。气温 10 K，CO/H₂ 为 10⁻⁴，给定微湍流标准差 85 m/s。M20 使用更小的物理孔径和不同的温度模型。两次裁剪的结果无法用于判断空间收敛。
 

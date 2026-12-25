@@ -37,11 +37,12 @@ def _ray_columns(catalog, fields, axis):
     return ((column / width)[..., None] * np.exp(-0.5 * x**2) / np.sqrt(2 * np.pi)).transpose(*order, 3)
 
 
-def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=None):
+def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=None, integrate=True):
     """Return W + i*STEP*dW/ds for each view and line, given f and df/ds at s=1.
 
     An optional profile callback supplies per-cell column profiles in camera
-    order for frozen-population diagnostics.
+    order for frozen-population diagnostics. With integrate=False, keep the
+    channel axis last and return complex spectral contrast.
     """
     rest = catalog.frequency_hz[:2]
     bath = _boundary(rest)
@@ -61,7 +62,8 @@ def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=No
         for profile, opacity, src in zip(columns, alpha.transpose(order), source.transpose(order), strict=True):
             tau = opacity[..., None] * profile
             intensity = intensity + (src[..., None] - intensity) * (-np.expm1(-tau))
-        maps.append(np.trapezoid(intensity - bath[:, None, None, :], VELOCITY, axis=-1))
+        contrast = intensity - bath[:, None, None, :]
+        maps.append(np.trapezoid(contrast, VELOCITY, axis=-1) if integrate else contrast)
     return np.stack(maps)
 
 

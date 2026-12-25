@@ -69,6 +69,8 @@ jaxpolrt forward --config examples/cats_co.toml \
   --set 'run.output="../build/cats_co/angles192.npz"'
 ```
 
+Repeat with polar order 16 and azimuth count 24 to check another angular step before interpreting the 192-direction result. Compare the spectra as well as the integrals. To measure spatial sensitivity, repeat the same angular rule on both grids. [Paired angular and spatial study](../../benchmarks/cats_co_angular.md)
+
 In separate runs, try `--set lines.co.levels=9`, `--set lines.co.nonlocal_excitation.channels=193` or `--set observation.line_channels=257`. A small rate residual checks statistical equilibrium on the chosen grid. Check the profile areas for clipped wings or unresolved cores, then compare $W$ and the spectra across refinements. [Excitation and camera grids](nonlocal-3d.md)
 
 For spatial refinement, generate the same volume on an 8³ grid. Keeping each input in its own directory avoids replacing the original cloud.
