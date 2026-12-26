@@ -408,6 +408,16 @@ image = jax.jit(predict)(parameters, fields)
 
 对 `[lines.co]` 等具名模型，数组 `co_temperature_k`、`co_abundance_per_h2`、`co_micro_sigma_m_s` 和 `co_escape_length_m` 可覆盖对应的模型值。模型专用温度数组优先于 `gas_temperature_k` 和 `temperature_k`。`populations` 或 `zeeman_populations` 模式需要形状为 `(..., nlevel)` 的 `<name>_populations_m3`，其前置维度可广播到网格。可选的 `velocity_variance_m2_s2` 最后一个轴为世界 XYZ 分量，表示速度协方差矩阵的对角元素。具名谱线的线型会加入视线方向方差，按各分量对应的方向余弦平方加权。局域激发使用这三个分量的平均值。可选的 `<name>_boundary_iquv` 给出相机偏振基下的入射 Stokes，可广播到模型的频谱轴。速率平衡采用 `excitation_radiation` 选择的辐射场。[非 LTE 配置](#non-lte-polarized-spectra)
 
+若未解析速度各分量相关，可在 NPZ 或 Python 字段映射中用 `velocity_covariance_m2_s2` 替代 `velocity_variance_m2_s2`，二者互斥。提供单位为 m²/s² 的实对称半正定矩阵，末两轴为世界 XYZ 的 `(3, 3)`。可以全网格共用一个矩阵，也可用前置维度能广播至密度网格的数组。非对角元可为负。例如
+
+```python
+fields["velocity_covariance_m2_s2"] = [[6400., -1800., 800.],
+                                      [-1800., 3600., 600.],
+                                      [800., 600., 4900.]]
+```
+
+具名谱线（含偏振模式）沿单位方向 n 将 nᵀΣn 加到热运动和微湍流的方差之和。Σ 应排除这两项。反转视向不改变投影方差。轴向相机使用对应对角元，局域逃逸概率使用 trace(Σ)/3，笛卡尔非局域激发对每个光子方向单独投影。独立的 `[zeeman]` 模型沿用自身线宽设置。协方差只能匹配二阶矩，无法恢复多峰速度分布或其空间顺序。
+
 用 `load_config` 读取配置文件。调用 `run_forward(config)` 会读入配置中指定的场景文件并返回 JAX 数组。也可用 `run_forward(config, fields=fields)` 直接传入数组映射。文件读入和配置应放在 JIT 外。只处理数组的 `render_forward` 可在 JIT 下执行，并对数组输入求导。此处在 Python 中显式启用 JAX FP64。CLI 从配置选择精度。
 
 ```python

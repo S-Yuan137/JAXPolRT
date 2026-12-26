@@ -37,6 +37,7 @@ jaxpolrt forward --config examples/nonlocal_cartesian.toml \
 | `collider_fractions` | Map from quoted LAMDA partner IDs to number fractions relative to H₂. Read the IDs from the chosen catalog. The tutorial's single illustrative H₂ partner has ID `1`. |
 | `micro_sigma_m_s` | One-dimensional microturbulent standard deviation in m s⁻¹. Thermal broadening follows from the kinetic temperature and molecular mass. |
 | `velocity_variance_m2_s2` | Optional NPZ array ending in three diagonal velocity variances in m² s⁻². Each photon direction projects those variances into its own squared Doppler width. |
+| `velocity_covariance_m2_s2` | Alternative to the diagonal array. A symmetric positive semidefinite world XYZ matrix in m²/s² per cell or shared, ending in (3, 3). |
 | `background_temperature_k` | Temperature of the blackbody incident on the open faces of the excitation calculation. It also supplies the default camera background. |
 
 For a real CO run, replace the example catalog path with your LAMDA file, change `levels`, `transitions` and `collider_fractions` together, and use the SI fields from your scene. For example, a catalog might distinguish para-H₂ and ortho-H₂ with IDs `2` and `3`. The corresponding model might use `collider_fractions = { "2" = 0.95, "3" = 0.05 }`. Check the actual partner entries in the file. A down-rate table uses the catalog's usual cm³ s⁻¹ convention. The reader converts the rates to m³ s⁻¹. [LAMDA](https://home.strw.leidenuniv.nl/~moldata/)

@@ -37,6 +37,7 @@ jaxpolrt forward --config examples/nonlocal_cartesian.toml \
 | `collider_fractions` | 字符串形式的 LAMDA 碰撞伙伴编号与相对于 H₂ 的数丰度比之间的映射。请在所选谱表中查阅编号。示例只有一个示意 H₂ 碰撞伙伴，编号为 `1`。 |
 | `micro_sigma_m_s` | 一维微湍流速度标准差，单位 m s⁻¹。热展宽由动力学温度和分子质量确定。 |
 | `velocity_variance_m2_s2` | 可选 NPZ 数组，末轴为三个对角速度方差，单位 m² s⁻²。每个光子方向各自投影这些方差，得到相应的多普勒宽度平方中的贡献。 |
+| `velocity_covariance_m2_s2` | 可替代对角方差数组。世界 XYZ 坐标系的对称半正定矩阵，单位 m²/s²，末两轴为 (3, 3)，可逐格提供或全局共用。 |
 | `background_temperature_k` | 激发计算开放边界的入射黑体温度，也作为默认相机背景。 |
 
 计算真实 CO 时，换用自己的 LAMDA 文件，同时修改 `levels`、`transitions` 和 `collider_fractions`，并使用场景的 SI 字段。例如，某个谱表可能把仲氢 para-H₂ 和正氢 ortho-H₂ 分别编为 `2` 和 `3`，相应配置可写 `collider_fractions = { "2" = 0.95, "3" = 0.05 }`。应以实际文件中的碰撞伙伴条目为准。向下跃迁碰撞速率系数在谱表中通常用 cm³ s⁻¹ 给出，读取时会换算为 m³ s⁻¹。[LAMDA](https://home.strw.leidenuniv.nl/~moldata/)

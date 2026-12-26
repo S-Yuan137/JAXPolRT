@@ -86,6 +86,21 @@ Repeat with `--size 16` and a fresh `grid16` directory to use the native crop. F
 
 Coarsening preserves mass, momentum and each diagonal second velocity moment. The generator supplies mass-weighted mean velocities and unresolved variances `velocity_variance_m2_s2`. The solver projects these onto each ray and adds thermal and 85 m/s microturbulent broadening in quadrature. This Gaussian model omits cross-covariances, non-Gaussian velocity structure and the order of gas within coarse cells. Optical depth and excitation can therefore change after averaging. The optional `--model smooth` uses exact cell moments of a continuous separable density and linear velocity field over the same volume. Use it as a second spatial test. [Resolution study and limitations](../../benchmarks/milestones.md#m23-co)
 
+To retain all six independent velocity moments, use the same pinned catalog and run
+
+```sh
+python -m examples.cats_co_scene --full-covariance --output-dir build/cats_co/tensor
+jaxpolrt forward --config examples/cats_co.toml \
+  --set 'input.path="../build/cats_co/tensor/cloud.npz"' \
+  --set 'run.output="../build/cats_co/tensor/products.npz"'
+```
+
+The generator uses the mass-weighted outer product of the velocity residual about each cell mean. It writes `velocity_covariance_m2_s2` in place of the three variances. Each axial camera still sees the same projected width. The 96 excitation directions include oblique rays, so the populations and images can change.
+
+In a 4³ CPU FP64 run with these settings (JAX 0.12.1), both cases took 33 updates with balance below 2.3e−11 and minimum coverage above 0.9999999. The largest absolute population difference divided by the global diagonal-case peak was 0.329%. For the integrated contrast, the worst peak-relative difference across the six maps was 0.791%. These measure sensitivity to cross terms at fixed discretization. The Gaussian approximation still omits the [subcell line shapes](../../benchmarks/cats_co_subcell.md).
+
+For a derivative check, write the field as D + t(Σ − D), where D is the diagonal matrix of Σ. Differentiate `render_forward` at t = 0.5 and compare with fresh centered solves. Steps 0.002 and 0.001 gave maximum map derivative errors of 4.36e−7 and 1.09e−7 relative to each JVP peak. The perturbation varies only the covariance.
+
 To separate sampling from changes in gas structure, see the [spatial subdivision controls](../../benchmarks/cats_co_spatial.md). One experiment copies each parent into eight children before solving for the populations again. This measures sensitivity of the excitation to spatial resolution with unchanged gas. The [quadrature and surface study](../../benchmarks/cats_co_p0.md) compares accuracy, runtime and abundance derivatives. These are experimental benchmark methods. The TOML workflow still uses central chords. For cut placement, memory and derivative convergence see [Surface reference and multilayer grids](../../benchmarks/cats_co_layers.md).
 
 ### Memory during differentiation

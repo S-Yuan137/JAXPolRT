@@ -162,6 +162,8 @@ print(solution.fractions.shape)
 
 这个两能级示例用给定速率和粗六轴规则演示 API。实际应用应选用有物理依据的碰撞谱表和达到收敛的角度规则。在底层求解器中，`level_energies_k` 是以 K 表示的 $E/k_B$，而 `upper_level` 和 `lower_level` 是从 0 起算的数组索引。TOML 中的谱表编号从 1 起算。`collision_down_s` 的末两轴为能级 `(from, to)`，只需给定非对角的向下速率。`molecule_density_m3` 提供三维网格，其他材料字段可广播到这个网格。一般流场在 `velocity_m_s` 中提供世界 XYZ 分量。标量表示均匀的世界 $+z$ 速度分量。`velocity_variance_m2_s2` 可选，接收对角方差的 XYZ 向量。标量方差对各方向的贡献相同。`background_temperature_k` 是非负标量，默认为 2.725 K。
 
+也可以改传世界 XYZ 坐标系下形状为 `(..., 3, 3)` 的 `velocity_covariance_m2_s2=Sigma`（m²/s²），此时省略对角方差参数。矩阵须有限、对称、半正定且对角元非负。每个单位光子方向 n 的 nᵀΣn 只加到 `sigma_velocity_m_s**2` 一次。主机输入在输运前检查，跟踪执行时无效值会使求解失效。对称性和特征值检查允许每个矩阵最大绝对元素乘以 32 倍机器精度的舍入误差。求导时在正定内部同步改变对称元素，或用 L Lᵀ 参数化。投影方差为零时位于边界。
+
 | 结果 | 形状和用途 |
 | --- | --- |
 | `fractions` | `(nx, ny, nz, level)`。含分子体素中归一化的布居分数。乘以分子数密度后用于计算相机系数。 |

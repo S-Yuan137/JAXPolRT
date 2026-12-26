@@ -380,6 +380,16 @@ File inputs and direct Python inputs use the same physical names once loaded. Na
 
 For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `<name>_populations_m3` with shape `(..., nlevel)` in `populations` or `zeeman_populations` mode, with leading dimensions broadcastable to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over the model's spectral axes. The rate balance uses the field selected by `excitation_radiation`. [Non-LTE configuration](#non-lte-polarized-spectra)
 
+For unresolved **correlated** velocities, supply `velocity_covariance_m2_s2` instead of `velocity_variance_m2_s2` in NPZ or the Python fields mapping. Use a real symmetric positive semidefinite matrix in m²/s² with final world XYZ axes `(3, 3)`. A uniform matrix or leading axes broadcastable to the density grid are accepted. Negative cross terms are allowed. For example,
+
+```python
+fields["velocity_covariance_m2_s2"] = [[6400., -1800., 800.],
+                                      [-1800., 3600., 600.],
+                                      [800., 600., 4900.]]
+```
+
+For named lines including polarized modes, each unit ray n adds nᵀΣn to the thermal and microturbulent squared width. Exclude those two contributions from Σ. Reversing n leaves this term unchanged. Axis cameras use the corresponding diagonal element, local escape probability uses trace(Σ)/3 and Cartesian non-local rates project each photon direction separately. The standalone `[zeeman]` model keeps its own width prescription. A covariance matches second moments only. It cannot represent multiple velocity peaks or their spatial ordering.
+
 Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
 
 ```python
