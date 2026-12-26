@@ -1,6 +1,6 @@
 # M23 · CO 网格细化时，哪些因素改变了结果？
 
-[English](cats_co_refinement.md) · 简体中文 · [数据与 SHA-256](results/cats_co_refinement.json)
+[English](cats_co_refinement.md) · 简体中文 · [数据与 SHA-256](results/cats_co_refinement.json) · [子格相机](cats_co_subcell.zh-CN.md)
 
 **空间细化仍未达标。** 固定四个方向和二阶弦求积，从 8³ 到 16³，丰度响应变化 12.80%。固定 8³ 和 16 个方向，弦求积从二阶升到三阶，响应变化 0.72%。单步差值无法给出连续极限的误差上界。下一步应优先验证气体分辨率和角度采样。
 
