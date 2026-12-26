@@ -46,12 +46,12 @@ def fetch_catalog(output_dir: Path) -> Path:
     return target
 
 
-def _cats(size):
+def _cats(size, full_covariance=False):
     density, _, velocity = load_crop(CATS_CROP)
     if density.shape != (_NATIVE,) * 3:
         raise ValueError("expected the bundled 16³ CATS crop")
     if size == _NATIVE:
-        return density, velocity, np.zeros_like(velocity)
+        return density, velocity, np.zeros((*density.shape, 3, 3)) if full_covariance else np.zeros_like(velocity)
 
     # Group adjacent fine voxels in each dimension without trimming the box.
     block = _NATIVE // size
@@ -64,7 +64,11 @@ def _cats(size):
     mean = (weight * v).sum(axis=axes) / total
     # A centred second pass avoids subtracting two large bulk velocity terms.
     residual = v - mean[:, None, :, None, :, None, :]
-    variance = (weight * residual**2).sum(axis=axes) / total
+    if full_covariance:
+        products = residual[..., :, None] * residual[..., None, :]
+        variance = (weight[..., None] * products).sum(axis=axes) / total[..., None]
+    else:
+        variance = (weight * residual**2).sum(axis=axes) / total
     return rho.mean(axis=axes), mean, variance
 
 
@@ -82,32 +86,37 @@ def _smooth(size):
     return DENSITY_UNIT * factor.prod(axis=-1), g * (c + shift), g**2 * (u - shift**2)
 
 
-def scene_fields(size=4, *, model="cats"):
+def scene_fields(size=4, *, model="cats", full_covariance=False):
     """Return SI arrays for a fixed volume, including subcell velocity variance.
 
-    Density is a volume mean in kg/m³. Velocity (m/s) and diagonal variances
+    Density is a volume mean in kg/m³. Velocity (m/s) and velocity second central moments
     (m²/s²) are mass-weighted, in XYZ order. Treating unresolved motion as
-    Gaussian broadening omits cross-covariance and subcell ordering. Thermal
+    Gaussian broadening omits subcell ordering. Set full_covariance=True
+    to retain cross terms as well as diagonal variances. Thermal
     and prescribed microturbulent widths enter separately in the line model.
     """
     if not isinstance(size, (int, np.integer)) or size not in _SIZES:
         raise ValueError(f"size must be one of {_SIZES}")
     size = int(size)
     if model == "cats":
-        density, velocity, variance = _cats(size)
+        density, velocity, variance = _cats(size, full_covariance)
     elif model == "smooth":
         density, velocity, variance = _smooth(size)
+        if full_covariance:
+            variance = variance[..., None] * np.eye(3)
     else:
         raise ValueError("model must be 'cats' or 'smooth'")
-    return dict(
-        density=density, velocity=velocity, velocity_variance_m2_s2=variance,
+    fields = dict(
+        density=density, velocity=velocity,
         gas_temperature_k=np.full(density.shape, 10.0), cell_size_m=_NATIVE * CELL_LENGTH / size,
     )
+    fields["velocity_covariance_m2_s2" if full_covariance else "velocity_variance_m2_s2"] = variance
+    return fields
 
 
-def make_scene(output_dir: Path, size=4, *, model="cats") -> Path:
+def make_scene(output_dir: Path, size=4, *, model="cats", full_covariance=False) -> Path:
     """Write the selected cloud as a forward-compatible NPZ archive."""
-    fields = scene_fields(size, model=model)
+    fields = scene_fields(size, model=model, full_covariance=full_covariance)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "cloud.npz"
     np.savez_compressed(path, **fields)
@@ -119,6 +128,7 @@ if __name__ == "__main__":
     parser.add_argument("--model", choices=("cats", "smooth"), default="cats")
     parser.add_argument("--size", type=int, choices=_SIZES, default=4, help="cells per side")
     parser.add_argument("--output-dir", type=Path, default=_DEFAULT_DIRECTORY)
+    parser.add_argument("--full-covariance", action="store_true", help="retain XYZ velocity cross terms")
     parser.add_argument("--fetch-catalog", action="store_true",
                         help="download the pinned CO file if missing, or verify an existing file")
     args = parser.parse_args()
@@ -127,4 +137,4 @@ if __name__ == "__main__":
             print(f"Verified {fetch_catalog(args.output_dir)}")
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
-    print(f"Wrote {make_scene(args.output_dir, args.size, model=args.model)}")
+    print(f"Wrote {make_scene(args.output_dir, args.size, model=args.model, full_covariance=args.full_covariance)}")

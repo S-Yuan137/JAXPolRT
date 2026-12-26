@@ -373,6 +373,20 @@ output = "result.npz"
         np.testing.assert_allclose(archive["line_oh_population_fraction"][0, 0], fractions, rtol=4e-11)
         np.testing.assert_allclose(archive["line_oh_contrast_iquv"][:, 0, 0] / scale, spectrum / scale, atol=3e-9)
 
+    # Local rates see trace/3, while this axial polarized camera sees Czz.
+    covariance = np.array([[100., 20., -50.], [20., 300., 70.], [-50., 70., 800.]])
+
+    def broadened(**moments):
+        return render_forward(config, {**fields, **moments}, line_catalogs=catalogs, illumination=paths)
+
+    tensor = broadened(velocity_covariance_m2_s2=covariance)
+    diagonal = broadened(velocity_variance_m2_s2=np.diag(covariance))
+    isotropic = broadened(oh_micro_sigma_m_s=np.sqrt(micro**2 + 400.))
+    np.testing.assert_allclose(tensor["line_oh_population_fraction"], isotropic["line_oh_population_fraction"],
+                               rtol=2e-11)
+    np.testing.assert_allclose(tensor["line_oh_contrast_iquv"], diagonal["line_oh_contrast_iquv"], rtol=2e-11)
+    assert np.any(tensor["line_oh_contrast_iquv"] != isotropic["line_oh_contrast_iquv"])
+
     # Keep the camera boundary independent of the excitation field. A
     # prescribed per-transition array must give the same local populations.
     np.savez(tmp_path / "prescribed.npz", **fields, oh_excitation_mean_intensity=intensity[None, None, :, None])
