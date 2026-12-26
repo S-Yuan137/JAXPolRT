@@ -3,13 +3,14 @@
 from math import factorial, prod
 from typing import NamedTuple
 
-from jax import checkpoint, lax, vmap
+from jax import checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
-    _ChordRayTemplate, chord_ray_block_from_template, volume_ray_block_from_template, volume_ray_template,
+    _ChordRayTemplate, _GroupedChordRayTemplate, chord_ray_block_from_template,
+    volume_ray_block_from_template, volume_ray_template,
 )
 
 
@@ -60,6 +61,15 @@ def _attenuation(tau):
     return transmission, jnp.where(small, mean, (1 - transmission) / jnp.where(small, 1, tau))
 
 
+def _chord_mean(incoming, chord, alpha, source, weights, total_occupation):
+    """Spectrally average the target cell or its two ALI coefficients."""
+    escape, response = _exponential_integrals(chord * alpha)
+    remote = escape * incoming
+    if total_occupation:
+        return jnp.sum(weights * (remote + response * chord * source), axis=-1)
+    return jnp.stack((jnp.sum(weights * escape, axis=-1), jnp.sum(weights * remote, axis=-1)), axis=-1)
+
+
 def _upstream_order(shape, template):
     """Batch cells with similar ray lengths so empty tail steps can be skipped."""
     # The first upstream face fixes the length. This key only orders targets.
@@ -101,6 +111,7 @@ def cartesian_excitation_transport(
     n_cells, n_lines = line_density.shape
     translated = isinstance(paths, _TranslatedRayPaths)
     chord_template = isinstance(paths, _ChordRayTemplate)
+    grouped = isinstance(paths, _GroupedChordRayTemplate)
     n_tiles = (channels.size + spectral_batch_size - 1) // spectral_batch_size
     n_channels = (channels.size + n_tiles - 1) // n_tiles
     spectral_padding = (-channels.size) % n_channels
@@ -231,30 +242,56 @@ def cartesian_excitation_transport(
                             return transmission * incoming + mean_transmission * emit
 
                         values = (incoming, index)
-                        if paths is None or translated or chord_template:
+                        if paths is None or translated or chord_template or grouped:
                             # Fixed-size templates can contain many empty tail steps.
                             return lax.cond(jnp.any(active), through, lambda pair: pair[0], values), None
                         return through(values), None
 
                     incoming, _ = lax.scan(
                         checkpoint(propagate),
-                        jnp.broadcast_to(incident, (batch, n_channels)),
+                        jnp.broadcast_to(incident, (target.size, n_channels)),
                         (cell[:, 1:].T, length[:, 1:].T),
                         reverse=True,
                     )
-                    mean_transmission, mean_source = _exponential_integrals(chord * alpha[target, None])
-                    mean_incident = mean_transmission * incoming
-                    if total_occupation:
-                        mean_local = mean_source * chord * source[target, None]
-                        return jnp.sum(weights * (mean_incident + mean_local), axis=-1)
-                    return jnp.stack(
-                        (jnp.sum(weights * mean_transmission, axis=-1), jnp.sum(weights * mean_incident, axis=-1)),
-                        axis=-1,
-                    )
+                    return _chord_mean(incoming, chord, alpha[target, None], source[target, None],
+                                       weights, total_occupation)
 
                 return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
 
-            if translated:
+            if grouped:
+                # Pack a small group of chords into the ray axis. This
+                # shares the profile tile without keeping all chord states.
+                chord_count = angle_geometry.probabilities.size
+                chord_batch = min(4, chord_count)
+                missing = -chord_count % chord_batch
+
+                def blocks_for_chords(values):
+                    pad = ((0, missing),) + ((0, 0),) * (values.ndim - 1)
+                    return jnp.pad(values, pad, mode="edge").reshape(-1, chord_batch, *values.shape[1:])
+
+                chord_blocks = tree.map(blocks_for_chords, angle_geometry.chords)
+                probabilities = jnp.pad(angle_geometry.probabilities, (0, missing)).reshape(-1, chord_batch)
+
+                def integrate_block(target):
+                    tiled_targets = jnp.broadcast_to(target, (chord_batch, batch)).reshape(-1)
+
+                    def integrate_chords(accumulated, tile):
+                        chords, probability = tile
+                        rays = vmap(lambda chord: chord_ray_block_from_template(
+                            grid_shape, chord, target, batch, width.dtype,
+                        ))(chords)
+                        rays = RayPaths(*(values.reshape(chord_batch * batch, -1) for values in rays))
+                        means = integrate_cells(rays, tiled_targets).reshape(chord_batch, batch, n_lines, *products)
+                        weights = probability.reshape((chord_batch,) + (1,) * (means.ndim - 1))
+                        return accumulated + jnp.sum(weights * means, axis=0), None
+
+                    return lax.scan(
+                        checkpoint(integrate_chords), jnp.zeros((batch, n_lines, *products), dtype=width.dtype),
+                        (chord_blocks, probabilities),
+                    )[0]
+
+                blocks = targets
+            elif translated:
                 copies = n_cells // angle_geometry.length.shape[0]
 
                 def integrate_block(rows):
@@ -325,15 +362,9 @@ def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, ext
                     cells, length = data
                     local_profile = profile[cells]
                     chord = (2 * half_length) * local_profile
-                    escape, local_response = _exponential_integrals(chord * alpha[cells, None])
-                    mean_incident = escape * incoming
                     weights = (local_profile * quadrature) / normalizer[cells]
-                    if total_occupation:
-                        mean = jnp.sum(weights * (mean_incident + local_response * chord * source[cells, None]), axis=-1)
-                    else:
-                        mean = jnp.stack((
-                            jnp.sum(weights * escape, axis=-1), jnp.sum(weights * mean_incident, axis=-1),
-                        ), axis=-1)
+                    mean = _chord_mean(incoming, chord, alpha[cells, None], source[cells, None],
+                                       weights, total_occupation)
                     path = length * local_profile
                     tau = path * alpha[cells, None]
                     transmission, mean_transmission = _attenuation(tau)

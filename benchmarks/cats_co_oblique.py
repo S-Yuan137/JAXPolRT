@@ -86,10 +86,10 @@ def absorber_control():
             "rotation_matched_cube4_tau40": paired}
 
 
-def prepare_geometry(order, n, dx, angles, compact):
+def prepare_geometry(order, n, dx, angles, compact, *, grouped=False):
     directions, weights = rule(angles)
     start = perf_counter()
-    rays = paths_for((n,) * 3, (dx,) * 3, directions, weights, order, compact=compact)
+    rays = paths_for((n,) * 3, (dx,) * 3, directions, weights, order, compact=compact, grouped=grouped)
     indexes = (np.arange(n, dtype=np.int32),) * 3
     lengths = (np.full(n, dx),) * 3
     grid = (*rays, indexes, lengths, (np.eye(n),) * 3)
@@ -97,37 +97,40 @@ def prepare_geometry(order, n, dx, angles, compact):
     geometry_bytes = sum(x.nbytes for x in jax.tree.leaves(grid))
     paths = rays[2]
     path_bytes = sum(x.nbytes for x in jax.tree.leaves(paths))
+    chords = paths.chords if grouped else paths
+    ray_count = int(np.count_nonzero(paths.probabilities)) if grouped else len(rays[1])
+    groups = dict(grouped=True, chord_slots=paths.probabilities.size) if grouped else {}
     # An explicit int32 index and FP64 length per cell and segment, including the local half chord.
-    explicit_path_bytes = n**3 * len(rays[1]) * (paths.near.shape[-1] + 1) * 12 if compact else path_bytes
+    explicit_path_bytes = n**3 * ray_count * (chords.near.shape[-1] + 1) * 12 if compact else path_bytes
     return grid, dict(size=n, angles=angles, compact=compact, geometry_s=prep_s, geometry_bytes=geometry_bytes,
-                      path_bytes=path_bytes, explicit_path_bytes=explicit_path_bytes, ray_count=len(rays[1]),
-                      directions=directions.tolist(), angular_weights=weights.tolist())
+                      path_bytes=path_bytes, explicit_path_bytes=explicit_path_bytes, ray_count=ray_count,
+                      directions=directions.tolist(), angular_weights=weights.tolist(), **groups)
 
 
-def prepare(model, order, *, size=4, angles=16, compact=False):
+def prepare(model, order, *, size=4, angles=16, compact=False, grouped=False):
     fields = scene_fields(size, model=model)
-    grid, geometry = prepare_geometry(order, size, fields.pop("cell_size_m"), angles, compact)
+    grid, geometry = prepare_geometry(order, size, fields.pop("cell_size_m"), angles, compact, grouped=grouped)
     start = perf_counter()
     args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
     return args, dict(geometry, input_upload_s=perf_counter() - start)
 
 
-def _case_name(model, order, size, angles, compact):
+def _case_name(model, order, size, angles, compact, grouped=False):
     name = f"{model}-{order}"
     if (size, angles) != (4, 16):
         name += f"-{size}cube-{angles}angles"
-    return name + ("-compact" if compact else "")
+    return name + ("-grouped" if grouped else "-compact" if compact else "")
 
 
-def _compare_explicit(reference, case, values):
+def _compare_reference(reference, case, values):
     with np.load(reference, allow_pickle=False) as archive:
         meta = json.loads(archive["meta"].item())
-        for key, default in (("size", 4), ("angles", 16), ("model", None), ("order", None),
+        for key, default in (("size", 4), ("angles", 16), ("model", None), ("order", None), ("ray_count", None),
                              ("catalog_sha256", None), ("crop_sha256", None)):
             if meta.get(key, default) != case[key]:
                 raise ValueError(f"Reference solve mismatch for {key}: {reference}")
-        if meta.get("compact", False):
-            raise ValueError("Reference solve must use explicit paths")
+        if meta.get("grouped", False) or (meta.get("compact", False) and not case.get("grouped", False)):
+            raise ValueError("Use an explicit reference or a legacy compact reference for a grouped solve")
         lo, hi = meta["coverage"]
         if not 0 <= meta["balance"] <= 1e-9 or not 0.995 <= lo <= hi <= 1.005:
             raise ValueError("Reference solve failed residual or coverage checks")
@@ -145,8 +148,8 @@ def _compare_explicit(reference, case, values):
 
 
 def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compact=False, reference=None,
-             compile_only=False):
-    args, geometry = prepare(model, order, size=size, angles=angles, compact=compact)
+             compile_only=False, grouped=False):
+    args, geometry = prepare(model, order, size=size, angles=angles, compact=compact, grouped=grouped)
 
     def response(scale, material, geometry):
         def predict(s):
@@ -157,7 +160,7 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
     meta = dict(model=model, order=order, jax=jax.__version__, backend=jax.default_backend(),
                 device=jax.devices()[0].device_kind, case_seconds=stats, **geometry, process_rss_bytes=_memory(),
                 catalog_sha256=CO_CATALOG_SHA256, crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest())
-    name = _case_name(model, order, size, angles, compact)
+    name = _case_name(model, order, size, angles, compact, grouped)
     output.mkdir(parents=True, exist_ok=True)
     if compile_only:
         path = output / f"{name}-compile.json"
@@ -181,7 +184,8 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
         np.testing.assert_array_less(error, 1e-9)
         meta["replay_error_w_dw"] = np.max(error, axis=(1, 2)).tolist()
     if reference is not None:
-        meta["explicit_reference"] = _compare_explicit(reference, meta, (w, dw, f, df))
+        key = "matched_reference" if grouped else "explicit_reference"
+        meta[key] = _compare_reference(reference, meta, (w, dw, f, df))
     path = output / f"{name}.npz"
     np.savez_compressed(path, w=w, dw=dw, f=f, df=df, meta=json.dumps(meta, allow_nan=False))
     print(path, meta["ray_count"], "chords per target", "first seconds", stats["first_s"], flush=True)
@@ -294,7 +298,9 @@ def main():
     parser.add_argument("--size", choices=(4, 8, 16), type=int, default=4, help="cells per side")
     parser.add_argument("--angles", choices=ANGLE_RULES, type=int, default=16, help="angular directions before chord sampling")
     parser.add_argument("--compact", action="store_true", help="translate compact chord templates in device tiles")
-    parser.add_argument("--reference", type=Path, help="compare a compact solve with the matching explicit NPZ")
+    parser.add_argument("--grouped", action="store_true", help="share spectral work across chords in each direction")
+    parser.add_argument("--reference", type=Path,
+                        help="compare with a matching explicit NPZ or a compact NPZ for a grouped solve")
     parser.add_argument("--repeats", type=int, default=0, help="warm calls after the synchronized first call")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--absorber-only", action="store_true")
@@ -302,6 +308,8 @@ def main():
     mode.add_argument("--compile-only", action="store_true", help="lower and compile an individual case without execution")
     mode.add_argument("--verify", action="store_true", help="re-solve around s=1 for the chosen archived case")
     args = parser.parse_args()
+    if args.grouped and not args.compact:
+        parser.error("--grouped requires --compact")
     if args.geometry_only:
         if args.order is None or args.model is not None or args.repeats != 0:
             parser.error("--geometry-only needs --order and takes no --model or --repeats")
@@ -326,9 +334,9 @@ def main():
         basename = "cats_co_oblique_absorber.json"
     elif args.geometry_only:
         dx = scene_fields(args.size, model="smooth")["cell_size_m"]
-        _, report = prepare_geometry(args.order, args.size, dx, args.angles, args.compact)
+        _, report = prepare_geometry(args.order, args.size, dx, args.angles, args.compact, grouped=args.grouped)
         report.update(order=args.order, process_rss_bytes=_memory())
-        basename = _case_name("geometry", args.order, args.size, args.angles, args.compact) + ".json"
+        basename = _case_name("geometry", args.order, args.size, args.angles, args.compact, args.grouped) + ".json"
     else:
         catalog, source = co_catalog(args.co_catalog, levels=6)
         if source["catalog_sha256"] != CO_CATALOG_SHA256:
@@ -338,7 +346,7 @@ def main():
         if solve:
             return evaluate(catalog, args.model, args.order, args.output_dir, args.repeats,
                             size=args.size, angles=args.angles, compact=args.compact, reference=args.reference,
-                            compile_only=args.compile_only)
+                            compile_only=args.compile_only, grouped=args.grouped)
         report = summarize(catalog, args.output_dir)
         basename = "cats_co_oblique.json"
     args.output_dir.mkdir(parents=True, exist_ok=True)

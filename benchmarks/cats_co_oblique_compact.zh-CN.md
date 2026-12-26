@@ -52,3 +52,41 @@ python -m pytest -q tests/test_cats_co_oblique.py
 ```
 
 在设备上运行时参照 [CUDA 配置](../docs/cuda.zh-CN.md)，并选用独立输出目录。完整 16³ 求解和 CUDA 性能仍待实测。
+
+## 同方向共享谱型与弦分批
+
+同一光子传播方向的各条弦，在同一格使用相同的投影速度、投影速度方差和高斯谱型。令 $a_d$ 表示方向 $d$ 的角权重，$p_{dk}$ 表示其中弦 $k$ 的局部体积概率。把传播结果 $F$ 的求和写为 $\sum_d a_d \sum_k p_{dk} F_{dk}$。所有弦可共享谱型计算，同时各自保留目标弦长及其上游发射、吸收的先后顺序。分组改变浮点求和顺序。谱型覆盖范围只需访问每个方向一次。
+
+JAX 核依次处理方向、谱道批、目标格批和最多四条弦的小批次。通过重算限制反向传播中保留的中间数组。混合方向规则可以复制一条有效弦来填充，填充弦的体积概率为零。一般方向和轴向传播共用目标格积分公式。
+
+以下每项为原紧凑布局到四弦分组布局。JAX 0.12.1、CPU FP64 单核同步执行一次正演和 JVP，其他核有并发任务。耗时和峰值随负载变化。两组积分亮度、布居和丰度导数均通过相同离散的对照。
+
+| 网格 / 原方向数 | 执行秒 | XLA 临时 MB | 进程峰值 GB | 最大相对偏差 |
+| --- | --- | --- | --- | --- |
+| 4³ / 16 | 26.69 → 39.39 | 0.971 → 2.203 | 0.712 → 1.034 | 6.36e-15 |
+| 8³ / 4 | 131.05 → 205.64 | 4.654 → 5.915 | 0.762 → 1.665 | 4.78e-15 |
+
+4³ 六阶分组以原显式六阶为参照，最大峰值相对偏差为 1.86e-14。该次执行用时 311.38 秒，进程峰值 3.38 GB。XLA 临时缓冲区估算值为 2.27 MB。16³、192 方向、六阶只编译，分组几何为 61.90 MB，XLA 临时空间约 32.47 MB。由于两组匹配算例的 CPU 时间及进程峰值均上升，分组仍用 `--grouped` 单独启用。全路径前缀展开超过试验预算，单弦分组和逐谱道系数缓存也未显示 CPU 收益。CUDA 需实测。
+
+独立的 ALI 外推试验在同一核心顺序运行，4³ 算例迭代 38→27 次，首次执行 33.27→27.28 秒。两步历史外推仍用原速率残差验收。此试验只覆盖单一场景，高光深及其他配置仍待验证。
+
+固定点加速参考 [Walker 与 Ni（2011）](https://doi.org/10.1137/10078356X)。
+
+[分组数值与成本报告](results/cats_co_oblique_grouped.json)
+
+沿用上方环境。每个分组解用相同几何和材料单独生成的档案对照。
+
+```sh
+set -e
+out=benchmarks/results/local/cats-co-oblique-compact
+python -m benchmarks.cats_co_oblique --model cats --order 2 --compact --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --compact --grouped \
+  --reference "$out/cats-2-compact.npz" --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --size 8 --angles 4 --compact --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --size 8 --angles 4 --compact --grouped \
+  --reference "$out/cats-2-8cube-4angles-compact.npz" --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 6 --size 16 --angles 192 \
+  --compact --grouped --compile-only --output-dir "$out"
+```
+
+做 CUDA 配对实测时，两种布局均使用同一组命令，设置 `JAX_PLATFORMS=cuda` 和 `XLA_PYTHON_CLIENT_PREALLOCATE=false`，并选用独立输出目录。两次求解可加 `--repeats 2` 记录预热后的同步耗时。后端提供分配器峰值时，档案中的 JSON 元数据会一并记录。

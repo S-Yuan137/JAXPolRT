@@ -15,7 +15,7 @@ from .excitation import (
 )
 from .nonlocal_excitation import _photon_background
 from .nonlocal_transport import _TranslatedRayPaths, cartesian_excitation_transport
-from .streamed_cartesian import _ChordRayTemplate, is_cartesian_axis_rule
+from .streamed_cartesian import _ChordRayTemplate, _GroupedChordRayTemplate, is_cartesian_axis_rule
 
 
 class NonlocalCartesianSolution(NamedTuple):
@@ -47,7 +47,7 @@ def solve_nonlocal_cartesian(
     channel_velocity_m_s: ArrayLike,
     directions: ArrayLike,
     angle_weights: ArrayLike,
-    paths: RayPaths | None = None,
+    paths: RayPaths | _TranslatedRayPaths | _ChordRayTemplate | _GroupedChordRayTemplate | None = None,
     cell_size_m: ArrayLike | None = None,
     background_temperature_k: ArrayLike = 2.725,
     tolerance: float | None = None,
@@ -84,8 +84,9 @@ def solve_nonlocal_cartesian(
     projected along the photon propagation direction. Every incoming face
     receives the same blackbody spectrum, evaluated at each rest frequency.
 
-    The solver averages the angular intensity along each central voxel chord
-    and over the local absorption profile, with complete redistribution.
+    The solver averages the angular intensity along each target chord and
+    over the local absorption profile, with complete redistribution. The
+    default open-grid geometry uses one centre chord per direction and cell.
     Lines share the rate balance and use separate transport windows. The
     radiation is scalar and the excitation omits Zeeman splitting, continuum
     coupling, line overlap and population inversion. Accuracy also depends
@@ -115,7 +116,8 @@ def solve_nonlocal_cartesian(
     this option to retain JAX incremental GMRES with restart 32.
     """
     translated = isinstance(paths, _TranslatedRayPaths)
-    chord_template = isinstance(paths, _ChordRayTemplate)
+    grouped = isinstance(paths, _GroupedChordRayTemplate)
+    chord_template = isinstance(paths, (_ChordRayTemplate, _GroupedChordRayTemplate))
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
@@ -132,8 +134,13 @@ def solve_nonlocal_cartesian(
             raise ValueError("cell_size_m must be a scalar or XYZ vector")
         geometry_values = (spacing,)
     elif chord_template:
-        paths = _ChordRayTemplate(*map(jnp.asarray, paths))
-        geometry_values = paths[1:-1]
+        chord_paths = _ChordRayTemplate(*map(jnp.asarray, paths.chords if grouped else paths))
+        if grouped:
+            paths = _GroupedChordRayTemplate(chord_paths, jnp.asarray(paths.probabilities))
+            geometry_values = (*chord_paths[1:-1], paths.probabilities)
+        else:
+            paths = chord_paths
+            geometry_values = chord_paths[1:-1]
     else:
         indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
         geometry_values = (lengths,)
@@ -152,13 +159,15 @@ def solve_nonlocal_cartesian(
     if angles.ndim != 2 or not angles.size or angles.shape[1] != 3 or angular.shape != (angles.shape[0],):
         raise ValueError("expected one vector with three components and one weight per angle")
     if chord_template:
-        n_angles = angles.shape[0]
-        if (paths.offsets.ndim != 3 or paths.offsets.shape[0] != n_angles or paths.offsets.shape[2] != 3
-                or not paths.offsets.shape[1] or not jnp.issubdtype(paths.offsets.dtype, jnp.integer)
-                or paths.near.shape != paths.offsets.shape[:2] or paths.far.shape != paths.near.shape
-                or paths.entry.shape != (n_angles, 3) or paths.advance.shape != paths.entry.shape
-                or paths.scale.shape != (n_angles,) or paths.half_length.shape != paths.scale.shape
-                or paths.forward.shape != paths.entry.shape or paths.forward.dtype != jnp.bool_):
+        prefix = chord_paths.offsets.shape[:-2]
+        if (len(prefix) != 1 + grouped or prefix[0] != angles.shape[0]
+                or (grouped and (prefix[-1] < 1 or paths.probabilities.shape != prefix))
+                or chord_paths.offsets.shape[-1] != 3 or not chord_paths.offsets.shape[-2]
+                or not jnp.issubdtype(chord_paths.offsets.dtype, jnp.integer)
+                or chord_paths.near.shape != chord_paths.offsets.shape[:-1] or chord_paths.far.shape != chord_paths.near.shape
+                or chord_paths.entry.shape != (*prefix, 3) or chord_paths.advance.shape != chord_paths.entry.shape
+                or chord_paths.scale.shape != prefix or chord_paths.half_length.shape != prefix
+                or chord_paths.forward.shape != chord_paths.entry.shape or chord_paths.forward.dtype != jnp.bool_):
             raise ValueError("invalid within-cell chord template shapes or index dtype")
     elif paths is not None:
         if not jnp.issubdtype(indices.dtype, jnp.integer):
@@ -233,14 +242,19 @@ def solve_nonlocal_cartesian(
     if paths is None:
         geometry_valid &= nonnegative(spacing) & jnp.all(spacing > 0)
     elif chord_template:
-        unit_entry = jnp.all((paths.entry >= 0) & (paths.entry <= 1))
-        unit_advance = jnp.all(paths.advance >= 0) & jnp.all(paths.advance.max(axis=-1) == 1)
-        half = paths.half_length.astype(dtype)
+        unit_entry = jnp.all((chord_paths.entry >= 0) & (chord_paths.entry <= 1))
+        unit_advance = jnp.all(chord_paths.advance >= 0) & jnp.all(chord_paths.advance.max(axis=-1) == 1)
+        half = chord_paths.half_length.astype(dtype)
         geometry_valid &= nonnegative(half) & jnp.all(half > 0) & unit_entry & unit_advance
-        geometry_valid &= nonnegative(paths.scale) & jnp.all(paths.scale > 0)
-        geometry_valid &= nonnegative(paths.near) & jnp.all(paths.far >= paths.near)
-        geometry_valid &= jnp.all(jnp.isfinite((paths.far * paths.scale[:, None]).astype(dtype)))
-        geometry_valid &= jnp.all((paths.offsets >= 0) & (paths.offsets < jnp.asarray(shape)))
+        geometry_valid &= nonnegative(chord_paths.scale) & jnp.all(chord_paths.scale > 0)
+        geometry_valid &= nonnegative(chord_paths.near) & jnp.all(chord_paths.far >= chord_paths.near)
+        geometry_valid &= jnp.all(jnp.isfinite((chord_paths.far * chord_paths.scale[..., None]).astype(dtype)))
+        geometry_valid &= jnp.all((chord_paths.offsets >= 0) & (chord_paths.offsets < jnp.asarray(shape)))
+        if grouped:
+            probabilities = paths.probabilities.astype(dtype)
+            geometry_valid &= nonnegative(probabilities)
+            geometry_valid &= jnp.all(jnp.abs(probabilities.sum(axis=-1) - 1) <= max(1e-10, 32 * eps))
+            paths = paths._replace(probabilities=probabilities)
     else:
         lengths = lengths.astype(dtype)
         geometry_valid &= nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)

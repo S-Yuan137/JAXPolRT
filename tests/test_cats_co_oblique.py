@@ -7,6 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from scipy.integrate import quad
+from scipy.special import exprel
 
 from jaxpolrt import trace_cartesian_rays
 from jaxpolrt.nonlocal_transport import cartesian_excitation_transport
@@ -94,22 +95,24 @@ def test_oblique_template_preserves_ordered_paths(monkeypatch, shape, order, x_s
     np.testing.assert_array_equal(lengths[:, count:], 0)
 
 
-@pytest.mark.parametrize("compact", [False, True], ids=["explicit", "streamed"])
-def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, compact):
+@pytest.mark.parametrize("layout", ["explicit", "streamed", "grouped"])
+def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, layout):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from benchmarks.cats_co_oblique_grid import chord_rule, paths_for
-    from benchmarks.cats_co_p0_control import ray_average
 
     shape = (2, 3, 4)
     count = int(np.prod(shape))
-    direction = np.array([2., -3., 5.]) / np.sqrt(38.)
+    # The mixed rule has 1, 9, and 63 real chords per direction. This
+    # exercises direction padding as well as a partial parallel chord tile.
+    directions = np.array([[0., -1., 0.], [.6, 0., -.8], [2., -3., 5.]])
+    angular_weights = np.array([.18, .29, .53])
     spacing = np.array([1/2, 1/3, 1/4])
-    angles, weights, rays = paths_for(shape, spacing, direction[None], [1.], 3)
-    entries, chords, _ = chord_rule(spacing, direction, 3)
-    targets = np.indices(shape).reshape(3, -1).T
-    midpoint = ((targets + entries[:, None, :]) * spacing
-                + .5 * chords[:, None, None] * direction)
-    direct = trace_cartesian_rays(shape, spacing, midpoint, direction)
+    angles, weights, rays = paths_for(shape, spacing, directions, angular_weights, 3)
+    rules = [chord_rule(spacing, direction, 3) for direction in directions]
+    entries, chords, _ = [np.concatenate(part) for part in zip(*rules, strict=True)]
+    cells = np.indices(shape).reshape(3, -1).T
+    midpoint = (cells + entries[:, None, :]) * spacing + .5 * chords[:, None, None] * angles[:, None, :]
+    direct = trace_cartesian_rays(shape, spacing, midpoint, angles[:, None, :])
     # Check the complete cell ordering as well as lengths. A uniform
     # absorber on its own cannot detect a permutation of upstream cells.
     for q, cell in np.ndindex(len(angles), count):
@@ -118,29 +121,47 @@ def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, 
         np.testing.assert_array_equal(rays.cell_index[q, cell, first], direct.cell_index[q, cell, second])
         np.testing.assert_allclose(rays.length[q, cell, first], direct.length[q, cell, second],
                                    rtol=0, atol=8e-15)
-    transport_paths = paths_for(shape, spacing, direction[None], [1.], 3, compact=True)[2] if compact else rays
-    offsets = np.linspace(-6., 6., 25)
-    profile = np.exp(-.5 * offsets**2)
-    spectral_weights = profile.copy()
+    transport = ((angles, weights, rays) if layout == "explicit" else
+                 paths_for(shape, spacing, directions, angular_weights, 3, compact=True, grouped=layout == "grouped"))
+    offsets = np.linspace(-8., 8., 25)
+    width = np.linspace(.9, 1.2, count)
+    velocity = (cells - np.asarray(shape) / 2) * [.45, -.25, .6]
+    dispersion = np.array([.04, .01, .09])
+    density = np.linspace(0., 17., count) * np.sqrt(2 * np.pi)
+    source = .64
+    spectral_weights = np.full(offsets.shape, offsets[1] - offsets[0])
     spectral_weights[[0, -1]] *= .5
-    spectral_weights /= spectral_weights.sum()
-    absorption = 17.0
+
+    # A spatially constant source function and nonuniform opacity have
+    # an exact occupation in terms of transmission along the whole chord.
+    shifted = offsets - (angles @ velocity.T)[..., None]
+    sigma = np.sqrt(width[None, :]**2 + angles**2 @ dispersion[:, None])[..., None]
+    profile = np.exp(-.5 * (shifted / sigma)**2) / (np.sqrt(2 * np.pi) * sigma)
+    integrated_profile = profile * spectral_weights
+    exact_coverage = integrated_profile.sum(axis=-1)
+    sample_weights = integrated_profile / exact_coverage[..., None]
+    opacity = density[None, :, None] * profile
+    segment_tau = direct.length[..., None] * opacity[np.arange(len(angles))[:, None, None], direct.cell_index]
+    upstream = segment_tau[:, :, 1:].sum(axis=2)
+    target_tau = 2 * segment_tau[:, :, 0]
+    attenuation = np.exp(-upstream) * exprel(-target_tau)
+    derivative = np.exp(-upstream - target_tau) - (1 + upstream) * attenuation
+    transmission, slope = [weights @ (sample_weights * value).sum(axis=-1).mean(axis=-1)
+                           for value in (attenuation, derivative)]
+    reference = (source + (1 - source) * transmission, (1 - source) * slope)
 
     def forward(s):
-        density = jnp.full((count, 1), s * absorption * np.sqrt(2 * np.pi))
+        angles, weights, paths = jax.tree.map(jnp.asarray, transport)
+        concentration = jnp.asarray(density)[:, None] * s
         exchange, lo, hi, valid = cartesian_excitation_transport(
-            jnp.asarray(offsets), jnp.asarray(angles), jnp.asarray(weights),
-            jax.tree.map(jnp.asarray, transport_paths), jnp.ones(count), jnp.zeros((count, 3)),
-            None, density, jnp.ones(1), active_profiles=jnp.ones(count, dtype=bool),
+            jnp.asarray(offsets), angles, weights, paths, jnp.asarray(width), jnp.asarray(velocity),
+            jnp.asarray(dispersion), concentration, jnp.ones(1), active_profiles=jnp.ones(count, dtype=bool),
             ray_batch_size=7, spectral_batch_size=13, grid_shape=shape,
         )
-        value = exchange(jnp.zeros_like(density), jnp.ones_like(density), total_occupation=True)
-        return jnp.where(valid & (lo > .99999) & (hi < 1.00001), value.mean(), jnp.nan)
+        value = exchange(jnp.full_like(concentration, source), jnp.ones_like(concentration), total_occupation=True)
+        coverage_valid = (jnp.abs(lo - exact_coverage.min()) < 1e-12) & (jnp.abs(hi - exact_coverage.max()) < 1e-12)
+        return jnp.where(valid & coverage_valid, value.mean(), jnp.nan)
 
     result = jax.jvp(jax.jit(forward), (1.,), (1.,))
-    reference = spectral_weights @ np.stack([
-        ray_average(tau, rays.length, weights, np.full(count, 1 / count))
-        for tau in absorption * profile
-    ])
     np.testing.assert_allclose(result, reference, rtol=3e-12, atol=0)
     np.testing.assert_allclose(jax.jit(jax.grad(forward))(1.), reference[1], rtol=3e-12, atol=0)

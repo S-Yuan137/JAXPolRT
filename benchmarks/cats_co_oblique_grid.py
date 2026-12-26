@@ -6,7 +6,7 @@ from operator import index
 import numpy as np
 
 from jaxpolrt.cartesian_rays import RayPaths, _grid
-from jaxpolrt.streamed_cartesian import _ChordRayTemplate
+from jaxpolrt.streamed_cartesian import _ChordRayTemplate, _GroupedChordRayTemplate
 
 
 _EPS = np.finfo(np.float64).eps
@@ -186,7 +186,26 @@ def _pack_templates(rules, templates, n_segments, forward):
     return _ChordRayTemplate(offsets, near, far, entry, advance, scale, half_length, forward)
 
 
-def paths_for(shape, spacing, directions, weights, order, *, compact=False):
+def _group_templates(paths, probabilities):
+    counts = np.array([len(probability) for probability in probabilities])
+    n_directions, n_chords = len(counts), counts.max()
+    flat_weights = np.concatenate(probabilities)
+    if np.all(counts == n_chords):
+        shape = (n_directions, n_chords)
+        chords = _ChordRayTemplate(*(value.reshape(*shape, *value.shape[1:]) for value in paths))
+        return _GroupedChordRayTemplate(chords, flat_weights.reshape(shape))
+
+    # A fixed chord axis supports scans with JIT and reverse-mode AD.
+    # Padding repeats valid geometry but has zero quadrature probability.
+    starts = np.cumsum(counts) - counts
+    rank = np.arange(n_chords)[None, :]
+    live = rank < counts[:, None]
+    rows = starts[:, None] + np.where(live, rank, 0)
+    chords = _ChordRayTemplate(*(value[rows] for value in paths))
+    return _GroupedChordRayTemplate(chords, np.where(live, flat_weights[rows], 0))
+
+
+def paths_for(shape, spacing, directions, weights, order, *, compact=False, grouped=False):
     """Expand an angular rule into volume-weighted benchmark chords.
 
     Returned directions are unit vectors. Each angle's input weight is
@@ -197,7 +216,13 @@ def paths_for(shape, spacing, directions, weights, order, *, compact=False):
     Its first segment holds half of the local chord length. The remaining
     segments run upstream from the target's entry face, nearest first,
     with zero padding.
+
+    With ``compact=True, grouped=True``, keep the original angular rule.
+    Store each direction's chord probabilities separately to share spectral
+    profiles between all chords of the same direction.
     """
+    if grouped and not compact:
+        raise ValueError("grouped chords require compact paths")
     shape, spacing = _grid(shape, spacing)
     n_cells = prod(shape)
     if n_cells > np.iinfo(np.int32).max:
@@ -215,23 +240,26 @@ def paths_for(shape, spacing, directions, weights, order, *, compact=False):
     directions = _unit_directions(directions)
     nodes, quadrature_weights = _quadrature(order)
 
-    angle_products, rules, templates = [], [], []
-    for direction, weight in zip(directions, weights, strict=True):
+    probabilities, rules, templates = [], [], []
+    for direction in directions:
         entries, lengths, probability, advance, scale = _local_chords(spacing, direction, nodes, quadrature_weights)
         rules.append((direction, advance, scale, entries, lengths))
-        angle_products.append(weight * probability)
+        probabilities.append(probability)
         templates.extend(
             _upstream_template(shape, entry, advance, (chord / scale) / 2)
             for entry, chord in zip(entries, lengths, strict=True)
         )
 
-    expanded_weights = np.concatenate(angle_products)
+    expanded_weights = np.concatenate([weight * probability for weight, probability in zip(weights, probabilities, strict=True)])
     if not np.all(expanded_weights > 0) or not np.isfinite(expanded_weights.sum()):
         raise ValueError("expanded angular weights and their sum must be positive and finite")
-    expanded_directions = np.repeat(directions, [len(products) for products in angle_products], axis=0)
+    counts = [len(probability) for probability in probabilities]
     n_segments = max(len(crossings) for _, crossings in templates)
     if compact:
-        paths = _pack_templates(rules, templates, max(1, n_segments - 1), expanded_directions > 0)
+        paths = _pack_templates(rules, templates, max(1, n_segments - 1), np.repeat(directions > 0, counts, axis=0))
+        if grouped:
+            return directions, weights, _group_templates(paths, probabilities)
+        expanded_directions = np.repeat(directions, counts, axis=0)
         return expanded_directions, expanded_weights, paths
     ray_shape = (expanded_weights.size, n_cells, n_segments)
     cell_index = np.zeros(ray_shape, dtype=np.int32)
@@ -241,4 +269,4 @@ def paths_for(shape, spacing, directions, weights, order, *, compact=False):
         for entry, full_length in zip(entries, lengths, strict=True):
             _place_template(shape, direction, advance, scale, entry, full_length, templates[r], cell_index[r], length[r])
             r += 1
-    return expanded_directions, expanded_weights, RayPaths(cell_index, length)
+    return np.repeat(directions, counts, axis=0), expanded_weights, RayPaths(cell_index, length)

@@ -52,3 +52,41 @@ python -m pytest -q tests/test_cats_co_oblique.py
 ```
 
 For device runs follow the [CUDA setup](../docs/cuda.md) and use a separate output directory. The complete 16³ solve and CUDA measurements remain open.
+
+## Shared profiles and batched chords
+
+For a fixed photon direction, all its chords use the same projected velocity, projected variance and Gaussian profile in each cell. Let $a_d$ denote the angular weight of direction $d$ and $p_{dk}$ the local volume probability of chord $k$. For each transport output $F$, group the sum as $\sum_d a_d \sum_k p_{dk} F_{dk}$. This shares profile work while preserving the local chord length and the ordered upstream emission and attenuation in every $F_{dk}$. The regrouping changes floating-point summation order. The profile-coverage extrema only need to visit each direction once.
+
+The JAX kernel scans directions, spectral and target tiles, and groups of up to four chords. Checkpointing bounds retained transport intermediates. A mixed rule can pad a direction with copies of a valid chord at zero volume probability. The target integration formula is shared by the general and axial transport kernels.
+
+Each row compares the original compact layout with four-chord tiles. One synchronized forward and JVP call per layout on a pinned CPU core, JAX 0.12.1 FP64. Other tasks ran concurrently. Wall time and memory vary with workload. Both comparisons passed the matched discretization checks for integrated brightness, populations and abundance tangents.
+
+| Grid / physical directions | Execution s | XLA temporary MB | Process peak GB | Maximum peak-relative difference |
+| --- | --- | --- | --- | --- |
+| 4³ / 16 | 26.69 → 39.39 | 0.971 → 2.203 | 0.712 → 1.034 | 6.36e-15 |
+| 8³ / 4 | 131.05 → 205.64 | 4.654 → 5.915 | 0.762 → 1.665 | 4.78e-15 |
+
+The maximum relative discrepancy against the prior explicit 4³ sixth-order result is 1.86e-14. Its grouped solve took 311.38 s and reached a 3.38 GB process peak. The XLA temporary buffer estimate for this solve was 2.27 MB. At 16³, 192 directions and sixth order, compile-only geometry is 61.90 MB and XLA temporary space is about 32.47 MB. Both matched solves took longer and had higher process peaks, so grouping remains an explicit benchmark option. The parallel optical prefix exceeded the screening budget. Single-chord groups and precomputed spectral coefficients also showed no CPU speed benefit in the sampled runs. CUDA remains unmeasured.
+
+A separate scratch ALI extrapolation trial ran sequentially on the same core at 4³. Iterations changed from 38 to 27 and first execution from 33.27 to 27.28 s. The trial covers one scene. Convergence robustness at high optical depth and other configurations remains open.
+
+Fixed-point acceleration reference [Walker & Ni (2011)](https://doi.org/10.1137/10078356X).
+
+[Grouped measurement report](results/cats_co_oblique_grouped.json)
+
+Use the same environment as above. Compare each grouped solve with a separately prepared archive of the same geometry and material:
+
+```sh
+set -e
+out=benchmarks/results/local/cats-co-oblique-compact
+python -m benchmarks.cats_co_oblique --model cats --order 2 --compact --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --compact --grouped \
+  --reference "$out/cats-2-compact.npz" --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --size 8 --angles 4 --compact --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 2 --size 8 --angles 4 --compact --grouped \
+  --reference "$out/cats-2-8cube-4angles-compact.npz" --output-dir "$out"
+python -m benchmarks.cats_co_oblique --model cats --order 6 --size 16 --angles 192 \
+  --compact --grouped --compile-only --output-dir "$out"
+```
+
+For a paired CUDA run, use the same commands for the compact and grouped layouts with `JAX_PLATFORMS=cuda`, `XLA_PYTHON_CLIENT_PREALLOCATE=false` and a fresh output directory. Use `--repeats 2` on the two solves to record synchronized warm timings. The JSON metadata records device allocator peaks when the backend exposes them.

@@ -41,6 +41,13 @@ class _ChordRayTemplate(NamedTuple):
     forward: jax.Array
 
 
+class _GroupedChordRayTemplate(NamedTuple):
+    """Fixed chord geometry and local probabilities indexed by direction and chord."""
+
+    chords: _ChordRayTemplate
+    probabilities: jax.Array
+
+
 def is_cartesian_axis_rule(directions):
     """Specialize only for a fixed host quadrature of signed unit axes."""
     if not isinstance(directions, np.ndarray):
