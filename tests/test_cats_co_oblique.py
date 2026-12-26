@@ -95,8 +95,10 @@ def test_oblique_template_preserves_ordered_paths(monkeypatch, shape, order, x_s
     np.testing.assert_array_equal(lengths[:, count:], 0)
 
 
-@pytest.mark.parametrize("layout", ["explicit", "streamed", "grouped"])
-def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, layout):
+@pytest.mark.parametrize(("layout", "limit"), [
+    ("explicit", 7), ("streamed", 7), ("grouped", 21), ("grouped", 3),
+])
+def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, layout, limit):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from benchmarks.cats_co_oblique_grid import chord_rule, paths_for
 
@@ -156,7 +158,7 @@ def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, 
         exchange, lo, hi, valid = cartesian_excitation_transport(
             jnp.asarray(offsets), angles, weights, paths, jnp.asarray(width), jnp.asarray(velocity),
             jnp.asarray(dispersion), concentration, jnp.ones(1), active_profiles=jnp.ones(count, dtype=bool),
-            ray_batch_size=7, spectral_batch_size=13, grid_shape=shape,
+            ray_batch_size=limit, spectral_batch_size=13, grid_shape=shape,
         )
         value = exchange(jnp.full_like(concentration, source), jnp.ones_like(concentration), total_occupation=True)
         coverage_valid = (jnp.abs(lo - exact_coverage.min()) < 1e-12) & (jnp.abs(hi - exact_coverage.max()) < 1e-12)
@@ -236,6 +238,22 @@ def test_compact_target_order_preserves_cellwise_exchange_and_ad(monkeypatch):
     # One ungrouped tile retains natural XYZ order with no inverse scatter.
     compact = (angles, weights, paths)
     natural = evaluate(compact, n)
-    for rays in (compact, grouped):
-        for tiled, expected in zip(evaluate(rays, batch), natural, strict=True):
+    # A non-divisible limit still packs 13 targets per four-chord tile.
+    for rays, limit in ((compact, batch), (grouped, 4 * batch + 1)):
+        for tiled, expected in zip(evaluate(rays, limit), natural, strict=True):
             np.testing.assert_allclose(tiled, expected, rtol=3e-12, atol=2e-14, equal_nan=False)
+
+
+def test_chord_tiles_respect_ray_budget():
+    from jaxpolrt.nonlocal_transport import _ray_tile_shape
+
+    for cells in (1, 7, 512):
+        for count in (1, 2, 3, 28, 63):
+            for limit in (1, 2, 3, 4, 7, 53, 64):
+                targets, chords = _ray_tile_shape(cells, count, limit)
+                assert 1 <= targets <= cells
+                assert 1 <= chords <= min(4, count)
+                assert targets * chords <= limit
+                if count == 1:
+                    assert targets == min(cells, limit)
+    assert _ray_tile_shape(512, 28, 64) == (16, 4)

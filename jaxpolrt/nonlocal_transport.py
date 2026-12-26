@@ -105,6 +105,12 @@ def _upstream_order(shape, template):
     return jnp.argsort(depth.ravel()).astype(dtype)
 
 
+def _ray_tile_shape(n_cells, n_chords, ray_batch_size):
+    """Each target/chord pair occupies one lane in the propagation scan."""
+    chords = min(4, n_chords, ray_batch_size)
+    return min(n_cells, ray_batch_size // chords), chords
+
+
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
     *, active_profiles, ray_batch_size, spectral_batch_size, grid_shape=None, cell_size_m=None, axis_rule=False,
@@ -133,7 +139,8 @@ def cartesian_excitation_transport(
     n_tiles = (channels.size + spectral_batch_size - 1) // spectral_batch_size
     n_channels = (channels.size + n_tiles - 1) // n_tiles
     spectral_padding = (-channels.size) % n_channels
-    batch = min(ray_batch_size, n_cells)
+    chord_count = paths.probabilities.shape[1] if grouped else 1
+    batch, chord_batch = _ray_tile_shape(n_cells, chord_count, ray_batch_size)
     padding = (-n_cells) % batch
     normal = jnp.sqrt(jnp.asarray(2 * jnp.pi, dtype=width.dtype))
     angular_weights = angular_weights / jnp.sum(angular_weights)
@@ -279,8 +286,6 @@ def cartesian_excitation_transport(
             if grouped:
                 # Pack a small group of chords into the ray axis. This
                 # shares the profile tile without keeping all chord states.
-                chord_count = angle_geometry.probabilities.size
-                chord_batch = min(4, chord_count)
                 missing = -chord_count % chord_batch
 
                 def blocks_for_chords(values):
