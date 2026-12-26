@@ -26,7 +26,7 @@ from .nonlocal_cartesian import CO_CATALOG_SHA256, co_catalog
 ORDERS = (1, 2, 3, 4, 6)
 MODELS = ("cats", "smooth")
 METRICS = ("mean", "bright_p95", "response")
-ANGLE_RULES = {4: (2, 2), 16: (4, 4), 192: (12, 16)}
+ANGLE_RULES = {4: (2, 2), 16: (4, 4), 32: (4, 8), 192: (12, 16)}
 
 
 def rule(angles=16):
@@ -86,8 +86,10 @@ def absorber_control():
             "rotation_matched_cube4_tau40": paired}
 
 
-def prepare_geometry(order, n, dx, angles, compact, *, grouped=False):
+def prepare_geometry(order, n, dx, angles, compact, *, grouped=False, cycle_axes=False):
     directions, weights = rule(angles)
+    if cycle_axes:
+        directions = directions[:, [1, 2, 0]]
     start = perf_counter()
     rays = paths_for((n,) * 3, (dx,) * 3, directions, weights, order, compact=compact, grouped=grouped)
     indexes = (np.arange(n, dtype=np.int32),) * 3
@@ -102,7 +104,8 @@ def prepare_geometry(order, n, dx, angles, compact, *, grouped=False):
     groups = dict(grouped=True, chord_slots=paths.probabilities.size) if grouped else {}
     # An explicit int32 index and FP64 length per cell and segment, including the local half chord.
     explicit_path_bytes = n**3 * ray_count * (chords.near.shape[-1] + 1) * 12 if compact else path_bytes
-    return grid, dict(size=n, angles=angles, compact=compact, geometry_s=prep_s, geometry_bytes=geometry_bytes,
+    return grid, dict(size=n, cell_size_m=float(dx), angles=angles, compact=compact, geometry_s=prep_s,
+                      geometry_bytes=geometry_bytes,
                       path_bytes=path_bytes, explicit_path_bytes=explicit_path_bytes, ray_count=ray_count,
                       directions=directions.tolist(), angular_weights=weights.tolist(), **groups)
 
@@ -129,6 +132,8 @@ def _load_reference(reference, case, *, same_layout=False):
                              ("catalog_sha256", None), ("crop_sha256", None)):
             if meta.get(key, default) != case[key]:
                 raise ValueError(f"Reference solve mismatch for {key}: {reference}")
+        if meta.get("control") != case.get("control"):
+            raise ValueError(f"Reference control mismatch: {reference}")
         if same_layout:
             for key in ("compact", "grouped"):
                 if meta.get(key, False) != case.get(key, False):
@@ -159,6 +164,16 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
              compile_only=False, grouped=False):
     args, geometry = prepare(model, order, size=size, angles=angles, compact=compact, grouped=grouped)
 
+    name = _case_name(model, order, size, angles, compact, grouped)
+    return _evaluate_prepared(catalog, model, order, output, repeats, args, geometry, name,
+                              reference=reference, compile_only=compile_only)
+
+
+def _evaluate_prepared(catalog, model, order, output, repeats, args, geometry, name, *,
+                       reference=None, compile_only=False):
+    size = geometry["size"]
+    grouped = geometry.get("grouped", False)
+
     def response(scale, material, geometry):
         def predict(s):
             return forward(catalog, s, material, geometry, krylov_restart=16)
@@ -168,7 +183,6 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
     meta = dict(model=model, order=order, jax=jax.__version__, backend=jax.default_backend(),
                 device=jax.devices()[0].device_kind, case_seconds=stats, **geometry, process_rss_bytes=_memory(),
                 catalog_sha256=CO_CATALOG_SHA256, crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest())
-    name = _case_name(model, order, size, angles, compact, grouped)
     output.mkdir(parents=True, exist_ok=True)
     if compile_only:
         path = output / f"{name}-compile.json"
@@ -186,8 +200,9 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
     if not all(np.isfinite(x).all() for x in (w, dw, f, df)) or np.any(f < 0):
         raise ValueError("Invalid CO result")
     meta.update(iterations=int(iterations), balance=float(residual), coverage=[float(lo), float(hi)])
-    if compact:
-        independent = unpack(replay(catalog, scene_fields(size, model=model), f, df), pixels=size)
+    if geometry["compact"]:
+        fields = dict(jax.device_get(args[1]), cell_size_m=geometry["cell_size_m"])
+        independent = unpack(replay(catalog, fields, f, df), pixels=size)
         error = peak_error(np.stack([w, dw]), independent)
         np.testing.assert_array_less(error, 1e-9)
         meta["replay_error_w_dw"] = np.max(error, axis=(1, 2)).tolist()
