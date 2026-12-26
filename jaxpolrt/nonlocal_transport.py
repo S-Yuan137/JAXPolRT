@@ -74,6 +74,13 @@ def _upstream_order(shape, template):
     """Batch cells with similar ray lengths so empty tail steps can be skipped."""
     # The first upstream face fixes the length. This key only orders targets.
     # The actual chords still come from the same fixed-geometry DDA template.
+    if isinstance(template, _GroupedChordRayTemplate):
+        # All chords of a direction share the reflected axes and advance.
+        # The componentwise maximum entry bounds their upstream distances
+        # from above. Use it only as a shared sort key, never as a ray.
+        chords = template.chords
+        template = tree.map(lambda x: x[0], chords)._replace(entry=jnp.max(chords.entry, axis=0))
+
     def distance(axis):
         i = jnp.arange(shape[axis])
         if isinstance(template, _ChordRayTemplate):
@@ -197,7 +204,7 @@ def cartesian_excitation_transport(
                 copies = n_cells // angle_geometry.length.shape[0]
                 shifts = jnp.arange(copies, dtype=angle_geometry.cell_index.dtype) * angle_geometry.stride
                 order = (angle_geometry.cell_index[:, :1] + shifts).reshape(-1)
-            elif (paths is None or chord_template) and not axis_rule and 1 < batch < n_cells:
+            elif (paths is None or chord_template or grouped) and not axis_rule and 1 < batch < n_cells:
                 order = _upstream_order(grid_shape, angle_geometry)
 
             if n_tiles > 1:
@@ -301,7 +308,7 @@ def cartesian_excitation_transport(
                         (chord_blocks, probabilities),
                     )[0]
 
-                blocks = targets
+                blocks = targets if order is None else order[targets]
             elif translated:
                 copies = n_cells // angle_geometry.length.shape[0]
 

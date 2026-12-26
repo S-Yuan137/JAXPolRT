@@ -177,46 +177,65 @@ def test_compact_target_order_preserves_cellwise_exchange_and_ad(monkeypatch):
     n = int(np.prod(shape))
     batch = 13
     directions = np.array([[1., -2., 0.], [-2., 1., 3.]])
-    geometry = paths_for(shape, (.3, .2, .4), directions, np.array([.4, .6]), 2, compact=True)
+    rule = (shape, (.3, .2, .4), directions, np.array([.4, .6]), 2)
+    geometry = paths_for(*rule, compact=True)
     angles, weights, paths = jax.tree.map(jnp.asarray, geometry)
     paths = paths._replace(offsets=paths.offsets.astype(jnp.int8))
+    grouped = jax.tree.map(jnp.asarray, paths_for(*rule, compact=True, grouped=True))
+    assert np.any(np.asarray(grouped[2].probabilities) == 0)  # mixed chord counts
 
-    # Count the scan steps with any live lane. Each tile traverses the
-    # longest upstream path in it, including a possibly padded final tile.
-    order = np.asarray(jax.vmap(lambda chord: _upstream_order(shape, chord))(paths))
-    np.testing.assert_array_equal(np.sort(order), np.broadcast_to(np.arange(n), order.shape))
-    _, _, explicit = paths_for(shape, (.3, .2, .4), directions, np.array([.4, .6]), 2)
+    # Count steps with any live lane. Grouped blocks scan up to four chords
+    # together. Match the repeated valid geometry at zero probability.
+    _, _, explicit = paths_for(*rule)
     live = explicit.length[..., 1:] > 0
 
     def work(mask):
         padded = np.pad(mask, ((0, 0), (0, -n % batch), (0, 0)), mode="edge")
         return padded.reshape(-1, batch, mask.shape[-1]).any(axis=1).sum()
 
-    assert work(np.take_along_axis(live, order[..., None], axis=1)) < work(live)
+    def check_order(templates, mask):
+        order = np.asarray(jax.vmap(lambda chord: _upstream_order(shape, chord))(templates))
+        np.testing.assert_array_equal(np.sort(order), np.broadcast_to(np.arange(n), order.shape))
+        assert work(np.take_along_axis(mask, order[..., None], axis=1)) < work(mask)
+
+    check_order(paths, live)
+    # Union the four-chord masks before counting the steps in each tile.
+    probability = np.asarray(grouped[2].probabilities)
+    counts = np.count_nonzero(probability, axis=1)
+    starts = np.cumsum(counts) - counts
+    rank = np.arange(probability.shape[1])
+    rows = starts[:, None] + np.where(probability > 0, rank, 0)
+    blocks = live[rows].reshape(len(directions), -1, 4, n, live.shape[-1]).any(axis=2)
+    # Put the chord block axis next to the segment axis for a common sort.
+    check_order(grouped[2], blocks.swapaxes(1, 2).reshape(len(directions), n, -1))
 
     cells = jnp.arange(n, dtype=jnp.float64)
     upper = (.1 + .03 * jnp.cos(cells))[:, None]
-    density = jnp.stack((cells / n, 1 + 10 * cells / n), axis=1)
+    gas = (cells % 7 != 0) & (cells != n - 1)
+    density = jnp.stack((cells / n, 1 + 10 * cells / n), axis=1) * gas[:, None]
     probe = jnp.sin(cells[:, None] + jnp.arange(2))
 
-    def evaluate(tile):
+    def evaluate(rays, tile):
         def transfer(alpha):
-            exchange, *_ = cartesian_excitation_transport(
-                jnp.linspace(-5., 5., 11), angles, weights, paths,
+            exchange, lo, hi, valid = cartesian_excitation_transport(
+                jnp.linspace(-5., 5., 11), *rays,
                 1 + cells / n, jnp.sin(cells[:, None] + jnp.arange(3)), None,
-                alpha, jnp.array([.05, .12]), active_profiles=cells >= 0,
+                alpha, jnp.array([.05, .12]), active_profiles=gas,
                 ray_batch_size=tile, spectral_batch_size=6, grid_shape=shape,
             )
-            return exchange(upper, 1 - 2 * upper)
+            return exchange(upper, 1 - 2 * upper), (lo, hi, valid)
 
         @jax.jit
         def derivatives(alpha):
-            value, tangent = jax.jvp(transfer, (alpha,), (probe,))
-            adjoint = jax.grad(lambda a: sum((x * probe).sum() for x in transfer(a)))(alpha)
-            return value, tangent, adjoint
+            value, tangent, coverage = jax.jvp(transfer, (alpha,), (probe * gas[:, None],), has_aux=True)
+            adjoint = jax.grad(lambda a: sum((x * probe).sum() for x in transfer(a)[0]))(alpha)
+            return value, tangent, adjoint, coverage
 
         return jax.tree.leaves(derivatives(density))
 
-    # A single tile retains natural XYZ order and performs no inverse scatter.
-    for tiled, natural in zip(evaluate(batch), evaluate(n), strict=True):
-        np.testing.assert_allclose(tiled, natural, rtol=3e-12, atol=2e-14)
+    # One ungrouped tile retains natural XYZ order with no inverse scatter.
+    compact = (angles, weights, paths)
+    natural = evaluate(compact, n)
+    for rays in (compact, grouped):
+        for tiled, expected in zip(evaluate(rays, batch), natural, strict=True):
+            np.testing.assert_allclose(tiled, expected, rtol=3e-12, atol=2e-14, equal_nan=False)
