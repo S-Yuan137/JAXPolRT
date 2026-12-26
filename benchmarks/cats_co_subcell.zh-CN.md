@@ -1,6 +1,6 @@
 # M23 · 气体的哪些特征改变了相机响应？
 
-[English](cats_co_subcell.md) · 简体中文 · [实测数据](results/cats_co_subcell.json)
+[English](cats_co_subcell.md) · 简体中文 · [实测数据](results/cats_co_subcell.json) · [共享激发](cats_co_parent.zh-CN.md)
 
 [上次细化实验](cats_co_refinement.zh-CN.md)在 −z、CO(1–0)、从零计数的像素 (2,1) 上得到 −19.208 个百分点的气体贡献。固定同一组 8³ 细分网格布居和导数，仍以对应 4³ 母格导数图的绝对峰值归一化。[已有线型实验](cats_co_velocity.zh-CN.md)比较了不同近似，本次进一步独立交换气柱和归一化线型。
 

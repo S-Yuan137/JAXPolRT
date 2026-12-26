@@ -1,6 +1,6 @@
 # M23 · Which part of the gas changes the camera response?
 
-English · [简体中文](cats_co_subcell.zh-CN.md) · [Measurements](results/cats_co_subcell.json)
+English · [简体中文](cats_co_subcell.zh-CN.md) · [Measurements](results/cats_co_subcell.json) · [Shared excitation](cats_co_parent.md)
 
 **At the previously identified pixel, line shape dominates.** In the [coupled refinement study](cats_co_refinement.md), changing only the gas produced a −19.208 percentage point contribution at −z, CO(1–0), zero-based sky index (2,1). Keep those same 8³ split populations and their abundance tangents at each depth. The denominator remains the absolute peak of that 4³ parent derivative map. The [earlier velocity controls](cats_co_velocity.md) compared different profile approximations. Here the intermediate cameras also exchange column and normalized shape independently.
 
