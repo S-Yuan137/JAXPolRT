@@ -1,6 +1,6 @@
 # M23 · Compact oblique chords for non-LTE CO
 
-English · [简体中文](cats_co_oblique_compact.zh-CN.md) · [Numerical report](results/cats_co_oblique_compact.json) · [Explicit quadrature reference](cats_co_oblique.md)
+English · [简体中文](cats_co_oblique_compact.zh-CN.md) · [Numerical report](results/cats_co_oblique_compact.json) · [Explicit quadrature reference](cats_co_oblique.md) · [Coupled refinement](cats_co_refinement.md)
 
 ## Geometry and transport
 

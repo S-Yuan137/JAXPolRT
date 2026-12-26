@@ -1,6 +1,6 @@
 # M23 · 非 LTE CO 的紧凑斜向弦路径
 
-[English](cats_co_oblique_compact.md) · 简体中文 · [数值报告](results/cats_co_oblique_compact.json) · [显式求积参照](cats_co_oblique.zh-CN.md)
+[English](cats_co_oblique_compact.md) · 简体中文 · [数值报告](results/cats_co_oblique_compact.json) · [显式求积参照](cats_co_oblique.zh-CN.md) · [耦合细化对照](cats_co_refinement.zh-CN.md)
 
 ## 几何与传播
 
