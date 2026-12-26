@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _MASS_PER_H2_KG, _PLANCK_CONSTANT
+from ._velocity import diagonal_variance
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .config import (
@@ -278,13 +279,9 @@ def _vacuum_fractions(radiative, collision, tolerance):
     return fractions * _convergence_multiplier(valid, fractions.dtype)[..., None]
 
 
-def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation):
+def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation, variance):
     shape = molecule.shape
-    if "velocity_variance_m2_s2" in fields:
-        variance = fields["velocity_variance_m2_s2"]
-        variance = _broadcast_field(variance, (*shape, 3), dtype, "velocity_variance_m2_s2").mean(axis=-1)
-    else:
-        variance = 0.0
+    variance = 0.0 if variance is None else diagonal_variance(variance).mean(axis=-1)
     length_key = f"{line.name}_escape_length_m"
     length = _broadcast_field(fields.get(length_key, line.escape_length_m), shape, dtype, length_key)
     temperature = jnp.broadcast_to(temperature, shape)
@@ -381,11 +378,14 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
     collisions, _ = _cloud_collision_rates(catalog, dict(line.collider_fractions), hydrogen, temperature, dtype)
+    full = variance is not None and variance.ndim == 5
     solution = solve_nonlocal_cartesian(
         jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
         catalog.upper, catalog.lower, jnp.asarray(catalog.frequency_hz, dtype=dtype),
         jnp.asarray(catalog.einstein_a_s, dtype=dtype), collisions, molecule, width, temperature,
-        velocity_m_s=velocity, velocity_variance_m2_s2=variance,
+        velocity_m_s=velocity,
+        velocity_variance_m2_s2=None if full else variance,
+        velocity_covariance_m2_s2=variance if full else None,
         channel_velocity_m_s=jnp.linspace(settings.velocity_min_m_s, settings.velocity_max_m_s, settings.channels, dtype=dtype),
         directions=geometry.directions.astype(dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
         cell_size_m=geometry.spacing, background_temperature_k=line.background_temperature_k,
@@ -434,7 +434,7 @@ def prepare_cloud_line(
         hydrogen = density / _MASS_PER_H2_KG
         occupation = _excitation_occupation(line, properties, fields, density.shape, dtype, illumination)
         populations, diagnostics = _local_populations(
-            line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation,
+            line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation, variance,
         )
         if catalog.excitation is not None or occupation is not None:
             diagnostics.update({

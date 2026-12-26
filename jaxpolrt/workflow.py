@@ -13,6 +13,7 @@ from typing import Mapping
 import jax
 import numpy as np
 
+from ._velocity import check_covariance
 from .config import (
     ForwardConfig, _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _NONLOCAL_LINE_MODES,
     _has_excitation_transition_axis, config_from_mapping, config_to_mapping, load_config,
@@ -29,7 +30,7 @@ from .line_model import prepare_line_catalogs
 
 _INPUT_FIELDS = (
     "density", "velocity", "magnetic_field", "cell_size_m", "temperature_k",
-    "dust_temperature_k", "gas_temperature_k", "dust_alignment", "velocity_variance_m2_s2",
+    "dust_temperature_k", "gas_temperature_k", "dust_alignment", "velocity_variance_m2_s2", "velocity_covariance_m2_s2",
 )
 _LINE_INPUT_SUFFIXES = (
     "temperature_k", "abundance_per_h2", "micro_sigma_m_s", "escape_length_m",
@@ -81,6 +82,10 @@ def load_forward_fields(config: ForwardConfig, *, parameters=None) -> dict:
     source_fields = ILLUMINATION_FIELDS if config.illumination is not None else ()
     with source:
         fields = {name: source[name] for name in (*_INPUT_FIELDS, *line_fields, *source_fields) if name in source}
+    if "velocity_covariance_m2_s2" in fields:
+        if "velocity_variance_m2_s2" in fields:
+            raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+        check_covariance(fields["velocity_covariance_m2_s2"], np.shape(fields.get("density")))
     for name, array in fields.items():
         if array.dtype.kind not in "fiu" or not np.all(np.isfinite(array)):
             raise ValueError(f"NPZ field {name!r} must be finite and real")

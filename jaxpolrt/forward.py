@@ -15,6 +15,7 @@ from jax.typing import ArrayLike
 import numpy as np
 
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
+from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
 from .coupled import _planck_boundary, _render_triplet_channel
@@ -498,7 +499,7 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
         sign * orient(world_field[..., axes[2]]),
     ), axis=-1)
     velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
-    los_variance = None if variance is None else orient(variance[..., axes[2]])
+    los_variance = None if variance is None else orient(diagonal_variance(variance)[..., axes[2]])
     products = _render_transport(
         config, fields, density, prepared, spectra, orient, cell_size[axes[2]], velocity, field, los_variance,
     )
@@ -510,7 +511,9 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     camera = geometry.camera
     basis = jnp.asarray(camera.basis, dtype=density.dtype)
     world_los_velocity = None if world_velocity is None else world_velocity @ -basis[2]
-    world_los_variance = None if variance is None else variance @ (basis[2] ** 2)
+    world_los_variance = None if variance is None else projected_variance(
+        variance, basis[2], full=variance.ndim == 5,
+    )
     fields_camera_basis = world_field @ basis.T
     nx, ny, nsub, nseg = camera.paths.length.shape
     count = nx * ny
@@ -568,7 +571,10 @@ def render_forward(
     and gas_temperature_k override a common temperature_k field, followed
     by the configured model temperatures. A dust_alignment field can
     override the configured alignment. These fields broadcast over the
-    grid. The physical input arrays need finite values, nonnegative
+    grid. Named lines optionally accept velocity_covariance_m2_s2
+    (world-frame, final axes 3 by 3, symmetric positive semidefinite)
+    instead of velocity_variance_m2_s2 (diagonal XYZ variances).
+    The physical input arrays need finite values, nonnegative
     density, positive cell sizes and temperatures, and an alignment fraction
     compatible with the supplied opacities. The molecular LTE abundance
     uses a gas mass of 2.8 hydrogen-atom masses per H2.
@@ -687,7 +693,11 @@ def render_forward(
     velocity = variance = None
     if config.zeeman is not None or config.lines:
         velocity = _vector_field(fields, "velocity", shape, dtype)
-        if "velocity_variance_m2_s2" in fields:
+        if "velocity_covariance_m2_s2" in fields:
+            if "velocity_variance_m2_s2" in fields:
+                raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+            variance = covariance_field(fields["velocity_covariance_m2_s2"], shape, dtype)
+        elif "velocity_variance_m2_s2" in fields:
             variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
 
     geometry = {} if nonlocal_geometry is None else nonlocal_geometry

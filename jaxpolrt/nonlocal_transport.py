@@ -6,6 +6,7 @@ from typing import NamedTuple
 from jax import checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 
+from ._velocity import projected_variance
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
@@ -163,7 +164,9 @@ def cartesian_excitation_transport(
 
     def kinematics(direction):
         projected = velocity @ direction
-        sigma = width if variance is None else jnp.sqrt(width**2 + variance @ direction**2)
+        if variance is None:
+            return projected, width
+        sigma = jnp.sqrt(width**2 + projected_variance(variance, direction, full=variance.ndim == 3))
         return projected, sigma
 
     def profile_for(projected, sigma, velocity_samples):

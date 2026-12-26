@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED
+from ._velocity import covariance_field
 from .cartesian_rays import RayPaths
 from .excitation import (
     _collision_rates, _convergence_multiplier, _level_indices, _normalized_generator, _population_balance_error,
@@ -44,6 +45,7 @@ def solve_nonlocal_cartesian(
     *,
     velocity_m_s: ArrayLike = 0.0,
     velocity_variance_m2_s2: ArrayLike | None = None,
+    velocity_covariance_m2_s2: ArrayLike | None = None,
     channel_velocity_m_s: ArrayLike,
     directions: ArrayLike,
     angle_weights: ArrayLike,
@@ -71,7 +73,10 @@ def solve_nonlocal_cartesian(
     using the level energies in K. ``sigma_velocity_m_s`` is the thermal
     plus microturbulent Gaussian standard deviation. An optional diagonal
     velocity variance, in m^2/s^2 with final XYZ axis, adds a directionally
-    projected contribution to the squared width. A scalar ``velocity_m_s``
+    projected contribution to the squared width. Alternatively pass a
+    symmetric positive semidefinite world XYZ tensor in m^2/s^2 as
+    ``velocity_covariance_m2_s2``, ending in (3, 3). Each unit direction
+    n adds n.T @ covariance @ n once. A scalar ``velocity_m_s``
     denotes a uniform +z component. Otherwise it has a final XYZ axis.
 
     Supply ``cell_size_m`` as a scalar or XYZ vector for streamed open paths.
@@ -203,7 +208,11 @@ def solve_nonlocal_cartesian(
     # Prepared geometry is commonly stored in host FP64. Material precision
     # controls the calculation, so cast the path lengths after choosing it.
     shape = density.shape
-    variance = None if velocity_variance_m2_s2 is None else jnp.asarray(velocity_variance_m2_s2)
+    full = velocity_covariance_m2_s2 is not None
+    if full and velocity_variance_m2_s2 is not None:
+        raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+    variance = velocity_covariance_m2_s2 if full else velocity_variance_m2_s2
+    variance = None if variance is None else jnp.asarray(variance)
     inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
               einstein_a, *((variance,) if variance is not None else ()))
     if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
@@ -224,7 +233,9 @@ def solve_nonlocal_cartesian(
     elif velocity.shape[-1] != 3:
         raise ValueError("velocity_m_s must be scalar or end in an XYZ axis")
     velocity = jnp.broadcast_to(velocity.astype(dtype), (*shape, 3)).reshape(-1, 3)
-    if variance is not None:
+    if full:
+        variance = covariance_field(variance, shape, dtype).reshape(-1, 3, 3)
+    elif variance is not None:
         if variance.ndim and variance.shape[-1] != 3:
             raise ValueError("velocity_variance_m2_s2 must be scalar or end in an XYZ axis")
         variance = jnp.broadcast_to(variance.astype(dtype), (*shape, 3)).reshape(-1, 3)
@@ -236,7 +247,9 @@ def solve_nonlocal_cartesian(
     material_valid = valid_indices & _valid_material(
         energies, weights, upper, lower, frequency, einstein_a, down, density, width, kinetic, bath,
     )
-    material_valid &= jnp.all(jnp.isfinite(velocity)) & (True if variance is None else nonnegative(variance))
+    material_valid &= jnp.all(jnp.isfinite(velocity))
+    if variance is not None:
+        material_valid &= jnp.all(jnp.isfinite(variance)) if full else nonnegative(variance)
     geometry_valid = jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
     geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
     if paths is None:
