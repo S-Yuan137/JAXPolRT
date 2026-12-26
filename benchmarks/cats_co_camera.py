@@ -19,25 +19,26 @@ def _planck(nu, temperature):
     return (2 * h / c**2) * nu**3 / np.expm1(h * nu / (k * temperature))
 
 
-def _boundary(rest):
-    return _planck(rest[:, None] * (1 - VELOCITY / c), 2.725)
+def _boundary(rest, velocity=VELOCITY):
+    return _planck(rest[:, None] * (1 - velocity / c), 2.725)
 
 
 def _prefactor(catalog):
     return 1e-4 * catalog.einstein_a_s[:2] * (c / catalog.frequency_hz[:2])**3 / (8 * np.pi)
 
 
-def _ray_columns(catalog, fields, axis):
+def _ray_columns(catalog, fields, axis, velocity=VELOCITY):
     """Molecular velocity profile times H2 column, ordered far to near."""
     order = (axis, (axis + 1) % 3, (axis + 2) % 3)
     column = fields["density"] * fields["cell_size_m"] / (2.8 * HYDROGEN_MASS)
     width = np.sqrt(k * fields["gas_temperature_k"] / catalog.mass_kg
                     + _MICRO**2 + fields["velocity_variance_m2_s2"][..., axis])
-    x = (VELOCITY + fields["velocity"][..., axis, None]) / width[..., None]
+    x = (velocity + fields["velocity"][..., axis, None]) / width[..., None]
     return ((column / width)[..., None] * np.exp(-0.5 * x**2) / np.sqrt(2 * np.pi)).transpose(*order, 3)
 
 
-def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=None, integrate=True):
+def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=None, integrate=True,
+           velocity=VELOCITY):
     """Return W + i*STEP*dW/ds for each view and line, given f and df/ds at s=1.
 
     An optional profile callback supplies per-cell column profiles in camera
@@ -45,7 +46,7 @@ def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=No
     channel axis last and return complex spectral contrast.
     """
     rest = catalog.frequency_hz[:2]
-    bath = _boundary(rest)
+    bath = _boundary(rest, velocity)
     f = fractions[..., :3] + 1j * STEP * df[..., :3]
     ratio = catalog.weights[1:3] / catalog.weights[:2]
     delta = ratio * f[..., :2] - f[..., 1:]
@@ -57,13 +58,13 @@ def replay(catalog, fields, fractions, df, axes=(0, 1, 2), *, profile_at_axis=No
     for axis in axes:
         order = (axis, 3, (axis + 1) % 3, (axis + 2) % 3)
         intensity = bath[:, None, None, :]
-        columns = (_ray_columns(catalog, fields, axis) if profile_at_axis is None
+        columns = (_ray_columns(catalog, fields, axis, velocity) if profile_at_axis is None
                    else profile_at_axis(axis))
         for profile, opacity, src in zip(columns, alpha.transpose(order), source.transpose(order), strict=True):
             tau = opacity[..., None] * profile
             intensity = intensity + (src[..., None] - intensity) * (-np.expm1(-tau))
         contrast = intensity - bath[:, None, None, :]
-        maps.append(np.trapezoid(contrast, VELOCITY, axis=-1) if integrate else contrast)
+        maps.append(np.trapezoid(contrast, velocity, axis=-1) if integrate else contrast)
     return np.stack(maps)
 
 
