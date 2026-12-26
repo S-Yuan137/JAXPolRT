@@ -165,3 +165,58 @@ def test_oblique_volume_transport_matches_resolved_chord_integrals(monkeypatch, 
     result = jax.jvp(jax.jit(forward), (1.,), (1.,))
     np.testing.assert_allclose(result, reference, rtol=3e-12, atol=0)
     np.testing.assert_allclose(jax.jit(jax.grad(forward))(1.), reference[1], rtol=3e-12, atol=0)
+
+
+def test_compact_target_order_preserves_cellwise_exchange_and_ad(monkeypatch):
+    """Partial tiles, narrow offsets and nonuniform populations reveal misplaced targets."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_oblique_grid import paths_for
+    from jaxpolrt.nonlocal_transport import _upstream_order
+
+    shape = (5, 6, 7)
+    n = int(np.prod(shape))
+    batch = 13
+    directions = np.array([[1., -2., 0.], [-2., 1., 3.]])
+    geometry = paths_for(shape, (.3, .2, .4), directions, np.array([.4, .6]), 2, compact=True)
+    angles, weights, paths = jax.tree.map(jnp.asarray, geometry)
+    paths = paths._replace(offsets=paths.offsets.astype(jnp.int8))
+
+    # Count the scan steps with any live lane. Each tile traverses the
+    # longest upstream path in it, including a possibly padded final tile.
+    order = np.asarray(jax.vmap(lambda chord: _upstream_order(shape, chord))(paths))
+    np.testing.assert_array_equal(np.sort(order), np.broadcast_to(np.arange(n), order.shape))
+    _, _, explicit = paths_for(shape, (.3, .2, .4), directions, np.array([.4, .6]), 2)
+    live = explicit.length[..., 1:] > 0
+
+    def work(mask):
+        padded = np.pad(mask, ((0, 0), (0, -n % batch), (0, 0)), mode="edge")
+        return padded.reshape(-1, batch, mask.shape[-1]).any(axis=1).sum()
+
+    assert work(np.take_along_axis(live, order[..., None], axis=1)) < work(live)
+
+    cells = jnp.arange(n, dtype=jnp.float64)
+    upper = (.1 + .03 * jnp.cos(cells))[:, None]
+    density = jnp.stack((cells / n, 1 + 10 * cells / n), axis=1)
+    probe = jnp.sin(cells[:, None] + jnp.arange(2))
+
+    def evaluate(tile):
+        def transfer(alpha):
+            exchange, *_ = cartesian_excitation_transport(
+                jnp.linspace(-5., 5., 11), angles, weights, paths,
+                1 + cells / n, jnp.sin(cells[:, None] + jnp.arange(3)), None,
+                alpha, jnp.array([.05, .12]), active_profiles=cells >= 0,
+                ray_batch_size=tile, spectral_batch_size=6, grid_shape=shape,
+            )
+            return exchange(upper, 1 - 2 * upper)
+
+        @jax.jit
+        def derivatives(alpha):
+            value, tangent = jax.jvp(transfer, (alpha,), (probe,))
+            adjoint = jax.grad(lambda a: sum((x * probe).sum() for x in transfer(a)))(alpha)
+            return value, tangent, adjoint
+
+        return jax.tree.leaves(derivatives(density))
+
+    # A single tile retains natural XYZ order and performs no inverse scatter.
+    for tiled, natural in zip(evaluate(batch), evaluate(n), strict=True):
+        np.testing.assert_allclose(tiled, natural, rtol=3e-12, atol=2e-14)

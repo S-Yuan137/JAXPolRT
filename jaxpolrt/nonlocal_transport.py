@@ -75,16 +75,27 @@ def _upstream_order(shape, template):
     # The first upstream face fixes the length. This key only orders targets.
     # The actual chords still come from the same fixed-geometry DDA template.
     def distance(axis):
-        direction = template.direction[axis]
-        speed = jnp.abs(direction)
         i = jnp.arange(shape[axis])
-        widths = jnp.where(direction > 0, i, shape[axis] - 1 - i) + 0.5
-        length = widths * template.spacing[axis] / jnp.where(speed > 0, speed, 1)
+        if isinstance(template, _ChordRayTemplate):
+            # Measure from the entry point, in the reflected coordinates
+            # of chord_ray_block_from_template. Zero advance never exits.
+            forward = template.forward[axis]
+            speed = template.advance[axis]
+            upstream = jnp.where(forward, i, shape[axis] - 1 - i)
+            offset = upstream + template.entry[axis]
+        else:
+            direction = template.direction[axis]
+            speed = jnp.abs(direction)
+            widths = jnp.where(direction > 0, i, shape[axis] - 1 - i) + 0.5
+            offset = widths * template.spacing[axis]
+        length = offset / jnp.where(speed > 0, speed, 1)
         return jnp.where(speed > 0, length, jnp.inf)
 
     plane = jnp.minimum(distance(0)[:, None], distance(1)[None, :])
     depth = jnp.minimum(plane[..., None], distance(2))
-    return jnp.argsort(depth.ravel()).astype(template.offsets.dtype)
+    # A compact offset can fit in fewer bits than a flattened target ID.
+    dtype = jnp.int64 if prod(shape) > jnp.iinfo(jnp.int32).max else jnp.int32
+    return jnp.argsort(depth.ravel()).astype(dtype)
 
 
 def cartesian_excitation_transport(
@@ -186,7 +197,7 @@ def cartesian_excitation_transport(
                 copies = n_cells // angle_geometry.length.shape[0]
                 shifts = jnp.arange(copies, dtype=angle_geometry.cell_index.dtype) * angle_geometry.stride
                 order = (angle_geometry.cell_index[:, :1] + shifts).reshape(-1)
-            elif paths is None and not axis_rule and 1 < batch < n_cells:
+            elif (paths is None or chord_template) and not axis_rule and 1 < batch < n_cells:
                 order = _upstream_order(grid_shape, angle_geometry)
 
             if n_tiles > 1:
@@ -208,7 +219,7 @@ def cartesian_excitation_transport(
                 )
             if order is not None:
                 # Invert the permutation after the padded rows have been dropped.
-                means = jnp.zeros_like(means).at[order].set(means, unique_indices=True)
+                return accumulated.at[order].add(weight * means, unique_indices=True), None
             return accumulated + weight * means, None
 
         def integrate_channel_block(profile, quadrature, normalizer, angle_geometry, order):
