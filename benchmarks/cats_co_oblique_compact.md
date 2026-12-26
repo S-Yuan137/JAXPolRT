@@ -90,3 +90,123 @@ python -m benchmarks.cats_co_oblique --model cats --order 6 --size 16 --angles 1
 ```
 
 For a paired CUDA run, use the same commands for the compact and grouped layouts with `JAX_PLATFORMS=cuda`, `XLA_PYTHON_CLIENT_PREALLOCATE=false` and a fresh output directory. Use `--repeats 2` on the two solves to record synchronized warm timings. The JSON metadata records device allocator peaks when the backend exposes them.
+
+## Target ordering for compact chords
+
+A target tile computes one propagation step if **any** lane is still inside
+the grid. In XYZ order a short path often shares a tile with a long one.
+For each ungrouped compact chord, sort the targets by the upstream exit
+distance above, then scatter the weighted tile results back to their original
+cells. This changes neither the segment order along a ray nor the order of
+the angular sum. Ties, including rays entering exactly at the upstream
+boundary, can be processed in either target order. The sort uses one key
+per cell for the current chord. A single tile or a single lane skips sorting.
+Grouped chords keep their shared target order.
+
+For example, on the 8³ CATS grid with four rotated directions, order two
+and tiles of 64, there are 112 chords. Count each upstream segment column
+with at least one positive length in a tile, before multiplying by the number
+of lines. There are 6,296 such columns in XYZ order and 4,460 in exit order.
+The reduction is 29.2%. The fixed scan still visits the empty steps but skips
+the attenuation calculation. Sorting and scattering have a cost. The benefit
+depends on path lengths, tile size and backend.
+
+### Measurements against 2f3fd63
+
+Python 3.12.14, JAX and jaxlib 0.12.1, FP64 CPU on an AMD EPYC 9V74, one
+pinned core per process on a shared host. The fixed-population benchmark
+uses the same 0.125 pc CATS volume, six CO levels, 65 excitation samples,
+2.725 K background, abundance 10⁻⁴ and 10 K Boltzmann fractions throughout.
+One call returns target transmission and the incident contribution for
+every cell and transition. The JVP varies the abundance multiplier alone.
+These calls exclude rate solves, coverage diagnostics and the camera.
+
+Median seconds from six synchronized warm calls per executable, alternating
+which implementation went first on identical device inputs. Both revisions
+here use ordinary compact chords. The two grids use different chord orders
+to limit the cost and do not constitute a spatial refinement sequence.
+
+| Grid / directions / order | Sweep before → after | Sweep + JVP before → after | XLA temp MB with JVP before → after |
+| --- | --- | --- | --- |
+| 8³ / 4 / 2 | 0.858 → 0.663 | 1.352 → 1.045 | 0.885 → 0.887 |
+| 16³ / 4 / 1 | 0.448 → 0.322 | 0.752 → 0.565 | 4.518 → 4.534 |
+
+The coupled runs use the same six levels, 129 camera channels, three views
+and four rotated directions at 8³. Each process compiled once and ran the
+forward model plus implicit abundance JVP three times. The first execution
+excludes compilation. The two warm calls show host variability.
+
+| Order / version | Compile s | First s | Warm s | XLA temp MB | Process peak MB |
+| --- | --- | --- | --- | --- | --- |
+| 1 / before | 15.02 | 3.98 | 4.52, 3.84 | 4.65 | 738 |
+| 1 / after | 16.36 | 4.05 | 3.35, 3.25 | 4.66 | 726 |
+| 2 / before | 13.86 | 105.75 | 101.77, 120.88 | 4.65 | 786 |
+| 2 / after | 15.41 | 78.50 | 85.85, 78.00 | 4.66 | 786 |
+
+Both revisions took 69 iterations at order one and 66 at order two.
+Maximum relative balance error was below 4.65e-11 and profile coverage
+was within 5e-16 of unity. Populations, integrated brightness and both
+abundance tangents matched exactly at order one. At order two, the
+largest peak-relative discrepancy was below 5e-15, normalizing each
+line and view separately for maps. Independent camera replay errors
+were below 1.4e-15. Fresh 8³ order-one compact solves at multipliers
+1±0.001 gave peak-relative brightness and population derivative errors
+of 5.76e-7 and 5.53e-7 against centered differences. This check uses the
+same solver. The SciPy control below uses independent rate equations.
+
+XLA temporary sizes are compiler estimates. Linux process peaks include
+compilation. The CPU backend reported no device allocator peak. CUDA and
+a 16³, 192-direction, sixth-order execution remain unmeasured.
+
+### Reproduction
+
+Use the pinned catalog from the commands above. Run each version in a
+separate checkout with its own output directory. For the baseline sweep,
+copy only `benchmarks/cats_co_oblique_sweep.py` to the 2f3fd63 checkout.
+Use the same CPU affinity for both versions. The standalone CLI reports
+lowering, compilation, first call and each warm call separately. Add
+`--compare` for an all-cell grouped comparison in the same process. Use
+fresh processes for separate memory measurements.
+
+```sh
+export JAX_PLATFORMS=cpu
+python -m benchmarks.cats_co_oblique_sweep --size 8 --angles 4 --order 2 --repeats 6
+python -m benchmarks.cats_co_oblique_sweep --size 8 --angles 4 --order 2 --jvp --repeats 6
+python -m benchmarks.cats_co_oblique_sweep --size 16 --angles 4 --order 1 --jvp --repeats 6
+out=benchmarks/results/local/compact-order
+for order in 1 2
+do
+  python -m benchmarks.cats_co_oblique --model cats --size 8 --angles 4 \
+    --order "$order" --compact --repeats 2 --output-dir "$out"
+done
+# On the new revision, use the same geometry flags as the archived run.
+python -m benchmarks.cats_co_oblique --model cats --size 8 --angles 4 \
+  --order 1 --compact --verify --output-dir "$out"
+python -m pytest -q tests/test_cats_co_oblique.py tests/test_cats_co_oblique_sweep.py
+```
+
+### Independent boundary and derivative control
+
+The tutorial CLI uses its own centre rays. This separate control compares
+the same gas aperture with and without one transparent cell on every face.
+It checks native IQUV and the gas-only abundance JVP at the same pixels
+and requires the outer rim to reproduce the incident bath. Only I is
+nonzero. The independent M23 SciPy solver and camera recompute the 4³
+three-level case at twice the nominal abundance. Peak optical depths span
+36.03–89.33. The maximum absolute change in either cube under padding was
+8.02e-32 or less in SI units. For relative steps 0.002 and 0.001, peak-relative
+integrated brightness JVP errors were 2.12e-6 and 5.30e-7. Population JVP
+errors were 1.86e-6 and 4.66e-7. These are fixed-grid checks.
+
+```sh
+python -m examples.cats_co_scene --fetch-catalog
+jaxpolrt forward --config examples/cats_co.toml \
+  --set lines.co.levels=3 --set lines.co.abundance_per_h2=2e-4 \
+  --set lines.co.nonlocal_excitation.polar_order=4 \
+  --set lines.co.nonlocal_excitation.azimuth_count=4 \
+  --set lines.co.nonlocal_excitation.channels=65 \
+  --set lines.co.nonlocal_excitation.tolerance=1e-10 \
+  --set 'run.output="../build/cats_co/double.npz"'
+python -m benchmarks.cats_co_collar --products build/cats_co/double.npz
+python -m pytest -q tests/test_cats_co_collar.py
+```

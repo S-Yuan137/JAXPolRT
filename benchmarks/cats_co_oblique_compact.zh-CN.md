@@ -90,3 +90,71 @@ python -m benchmarks.cats_co_oblique --model cats --order 6 --size 16 --angles 1
 ```
 
 做 CUDA 配对实测时，两种布局均使用同一组命令，设置 `JAX_PLATFORMS=cuda` 和 `XLA_PYTHON_CLIENT_PREALLOCATE=false`，并选用独立输出目录。两次求解可加 `--repeats 2` 记录预热后的同步耗时。后端提供分配器峰值时，档案中的 JSON 元数据会一并记录。
+
+## 紧凑弦的目标格排序
+
+一个批次里只要还有一条射线留在网格中，整批就要计算该步的衰减。原先按 XYZ 顺序分批时，长短路径常混在一起。现在对每条未分组的紧凑弦，先按上式的上游出界距离排列目标格，再把加权结果累加回原来的格点。每条射线内部的段序和角度求和顺序均保持不变。相同出界距离的目标格可以交换次序。每次只需为当前弦的每个格点生成一个排序键。单批、每批仅一个目标格或每个方向共享多条弦的分组路径均保留原顺序。
+
+以 8³ CATS、4 个旋转方向、二阶求积、每批 64 个目标格为例，共有 112 条弦。每批每个上游段只要有一条射线长度为正就计一步，暂不乘谱线数。按 XYZ 排列需计算 6,296 步，排序后为 4,460 步，减少 29.2%。固定长度的扫描仍会访问空步，但可以跳过衰减计算。排序及写回也有开销，实际收益取决于路径、批大小和后端。
+
+### 与 2f3fd63 的对照
+
+Python 3.12.14，JAX 和 jaxlib 0.12.1，AMD EPYC 9V74 共享主机，CPU FP64，每个进程固定在一个核心。固定布居测试使用 0.125 pc 的 CATS 区域、6 个 CO 能级、65 个激发频率采样点、2.725 K 背景、10⁻⁴ 丰度和 10 K 玻尔兹曼布居。单次扫描返回各格各跃迁的目标弦透射率和入射辐射贡献。JVP 只扰动丰度倍率。计时不包括速率方程求解、谱线覆盖率诊断和相机。
+
+下表给出相同设备输入下，新旧可执行程序轮换先后顺序、各同步热运行六次的中位数。两者均使用未分组的紧凑弦。为控制成本，两种网格采用不同求积阶数，不能据此判断空间收敛。
+
+| 网格 / 方向 / 阶数 | 扫描（秒）改前 → 改后 | 扫描含 JVP（秒）改前 → 改后 | 含 JVP 的 XLA 临时空间（MB）改前 → 改后 |
+| --- | --- | --- | --- |
+| 8³ / 4 / 2 | 0.858 → 0.663 | 1.352 → 1.045 | 0.885 → 0.887 |
+| 16³ / 4 / 1 | 0.448 → 0.322 | 0.752 → 0.565 | 4.518 → 4.534 |
+
+耦合求解采用 8³ 网格、4 个旋转方向、6 个能级、3 个视角和 129 个相机通道。每个进程编译一次，正演加隐式丰度 JVP 共运行三次。首次执行不含编译，另列两次热运行以显示主机波动。
+
+| 阶数 / 版本 | 编译（秒） | 首次执行（秒） | 热运行（秒） | XLA 临时空间（MB） | 进程峰值（MB） |
+| --- | --- | --- | --- | --- | --- |
+| 1 / 改前 | 15.02 | 3.98 | 4.52, 3.84 | 4.65 | 738 |
+| 1 / 改后 | 16.36 | 4.05 | 3.35, 3.25 | 4.66 | 726 |
+| 2 / 改前 | 13.86 | 105.75 | 101.77, 120.88 | 4.65 | 786 |
+| 2 / 改后 | 15.41 | 78.50 | 85.85, 78.00 | 4.66 | 786 |
+
+一阶和二阶分别迭代 69 和 66 次，改动前后次数相同。最大相对平衡残差低于 4.65e-11，谱线覆盖率与 1 相差不到 5e-16。比较布居、各视角各谱线的积分亮度以及二者的丰度导数，一阶结果完全相同，二阶峰值归一化误差均低于 5e-15。独立相机回放的误差低于 1.4e-15。8³ 一阶紧凑弦重新求解丰度倍率 1±0.001 时，积分亮度和布居导数相对于中心差分的峰值归一化误差分别为 5.76e-7 和 5.53e-7。此项差分使用同一个求解器，独立的 SciPy 检查见下文。
+
+XLA 临时空间是编译器估算，Linux 进程峰值包含编译。CPU 后端没有提供设备分配器峰值。本次没有测量 CUDA 或 16³、192 方向、六阶求积的执行时间。
+
+### 复现
+
+按上文命令取得固定版本的谱线表。新旧版本使用各自的检出目录和输出目录。对旧版本进行固定布居对照时，只需将新版的 `benchmarks/cats_co_oblique_sweep.py` 复制到 2f3fd63 对应位置。两版绑定相同 CPU 核心。独立命令分别报告转换为中间表示、编译、首次执行和每次热运行的时间。加入 `--compare` 可在同一进程中逐格比较分组和未分组结果，单独测量内存时请分进程运行。
+
+```sh
+export JAX_PLATFORMS=cpu
+python -m benchmarks.cats_co_oblique_sweep --size 8 --angles 4 --order 2 --repeats 6
+python -m benchmarks.cats_co_oblique_sweep --size 8 --angles 4 --order 2 --jvp --repeats 6
+python -m benchmarks.cats_co_oblique_sweep --size 16 --angles 4 --order 1 --jvp --repeats 6
+out=benchmarks/results/local/compact-order
+for order in 1 2
+do
+  python -m benchmarks.cats_co_oblique --model cats --size 8 --angles 4 \
+    --order "$order" --compact --repeats 2 --output-dir "$out"
+done
+# 在新版本上验证时，几何参数要与生成存档时保持一致。
+python -m benchmarks.cats_co_oblique --model cats --size 8 --angles 4 \
+  --order 1 --compact --verify --output-dir "$out"
+python -m pytest -q tests/test_cats_co_oblique.py tests/test_cats_co_oblique_sweep.py
+```
+
+### 独立边界与导数检查
+
+教程命令使用自身的中心射线。此项单独检查在气体区域六个面各加一层透明单元，保持物理孔径和像素位置不变。比较原生 IQUV 和仅作用于气体的丰度 JVP，并验证外围空射线返回入射背景。标量模型仅有 I 非零。独立的 M23 SciPy 求解器和相机在 4³、三个能级、双倍丰度下重新求解，峰值光深为 36.03–89.33。添加透明层后，原生数据和导数的最大绝对变化均不超过 8.02e-32（SI）。相对步长分别为 0.002 和 0.001 时，积分亮度 JVP 的峰值归一化误差为 2.12e-6 和 5.30e-7，布居 JVP 的误差为 1.86e-6 和 4.66e-7。所有比较均固定离散网格。
+
+```sh
+python -m examples.cats_co_scene --fetch-catalog
+jaxpolrt forward --config examples/cats_co.toml \
+  --set lines.co.levels=3 --set lines.co.abundance_per_h2=2e-4 \
+  --set lines.co.nonlocal_excitation.polar_order=4 \
+  --set lines.co.nonlocal_excitation.azimuth_count=4 \
+  --set lines.co.nonlocal_excitation.channels=65 \
+  --set lines.co.nonlocal_excitation.tolerance=1e-10 \
+  --set 'run.output="../build/cats_co/double.npz"'
+python -m benchmarks.cats_co_collar --products build/cats_co/double.npz
+python -m pytest -q tests/test_cats_co_collar.py
+```
