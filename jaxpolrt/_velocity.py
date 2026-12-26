@@ -61,4 +61,7 @@ def projected_variance(variance, direction, *, full):
         return variance @ direction**2
     # Only roundoff at a null direction can be negative after validation.
     projected = jnp.einsum("...ij,j->...i", variance, direction, precision=lax.Precision.HIGHEST)
-    return jnp.maximum(jnp.sum(projected * direction, axis=-1), 0)
+    value = jnp.sum(projected * direction, axis=-1)
+    # Correct only the primal roundoff. maximum(value, 0) halves the
+    # derivative at zero, even for perturbations into the PSD cone.
+    return value - lax.stop_gradient(jnp.minimum(value, 0))

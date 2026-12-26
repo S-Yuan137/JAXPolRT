@@ -47,6 +47,16 @@ def test_projected_width_and_implicit_derivative():
     for h in (.002, .001):
         fd = (upper(direction, COV + h * change) - upper(direction, COV - h * change)) / (2 * h)
         np.testing.assert_allclose(slope, fd, rtol=1e-6)
+    # Zero unresolved dispersion is common on native grids. The feasible
+    # one-sided derivative must agree with an independent width perturbation.
+    zero = jnp.zeros((3, 3))
+    _, right = jax.jvp(lambda x: upper(direction, x), (zero,), (jnp.eye(3),))
+    adjoint = jnp.trace(jax.grad(upper, argnums=1)(direction, zero))
+    h = 1.
+    samples = [excitation(direction, np.sqrt(85.**2 + i * h)).fractions[0, 0, 0, 1] for i in range(3)]
+    one_sided = (-3 * samples[0] + 4 * samples[1] - samples[2]) / (2 * h)
+    assert abs(one_sided) > 1e-8
+    np.testing.assert_allclose([right, adjoint], one_sided, rtol=1e-6)
     assert np.isnan(upper(direction, -COV))
     assert np.isnan(upper(direction, COV * np.nan))
     assert np.isfinite(upper(direction, np.ones((3, 3)) * 1000))
