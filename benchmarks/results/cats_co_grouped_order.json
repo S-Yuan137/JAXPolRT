@@ -1,0 +1,999 @@
+{
+  "scope": "M23 CATS 0.125 pc, six CO levels, 10 K, CO/H2 1e-4, 2.725 K background, 85 m/s micro dispersion. Rotated rules from cats_co_oblique.rule. 65 excitation samples over +/-2100 m/s. ray_batch_size=64, spectral cap 128. Four chords times 64 targets originally and with sorting alone, four times 16 with the ray cap enforced. Coupled runs use three views and 129 camera channels.",
+  "baseline_commit": "bb50aeb8cdfd0105382031602bb22253088631ed",
+  "sort_only_transport_git_blob": "349f5724376abf0467f9c8b896c3e6fb83e6d464",
+  "bounded_transport_git_blob": "1f17c390806bf8e972850f59f4383487306e6634",
+  "environment": "JAX and jaxlib 0.12.1 FP64 CPU, Python 3.12.14, AMD EPYC 9V74. One pinned core per process, shared CPU quota, concurrent jobs and throttling. Allocator peaks unavailable.",
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+  "fixed_population_method": "10 K Boltzmann populations. Grouped XYZ then grouped shared order with the ray cap enforced. The first 8/4/2 run shared a core with a tile screen. It is archived separately. Pairs of seconds for compilation, first execution and synchronized warm calls. Execution order alternates on warm calls. Per-output max absolute difference divided by original absolute peak, transmission then incident contribution then their abundance tangents. No camera or rate solve.",
+  "fixed_population": [
+    {
+      "size": 8,
+      "directions": 16,
+      "order": 2,
+      "chords": 448,
+      "mode": "sweep",
+      "compile_s": [
+        1.9560590199998842,
+        2.1750497759994687
+      ],
+      "first_s": [
+        3.621632561000297,
+        2.8351545019995683
+      ],
+      "warm_s": [
+        [
+          3.418148247999852,
+          2.8415410150000753
+        ],
+        [
+          3.767492745000709,
+          2.3354201599995577
+        ]
+      ],
+      "xla_temp_bytes": [
+        1239216,
+        633160
+      ],
+      "peak_relative_errors": [
+        3.389141817105942e-16,
+        2.762621070248156e-16
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 16,
+      "order": 2,
+      "chords": 448,
+      "mode": "response",
+      "compile_s": [
+        2.2786560530003044,
+        3.2209772650003288
+      ],
+      "first_s": [
+        9.241617388000122,
+        5.96547357899999
+      ],
+      "warm_s": [
+        [
+          10.289397635000569,
+          5.668826728999193
+        ],
+        [
+          9.493155272999502,
+          6.042444160000741
+        ]
+      ],
+      "xla_temp_bytes": [
+        2160072,
+        942432
+      ],
+      "peak_relative_errors": [
+        3.389141817105942e-16,
+        2.762621070248156e-16,
+        4.376714013198896e-16,
+        2.2041631787468902e-16
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 4,
+      "chords": 448,
+      "mode": "sweep",
+      "compile_s": [
+        2.5785018289998334,
+        2.5905806360005954
+      ],
+      "first_s": [
+        5.0844783970005665,
+        2.1214481420001903
+      ],
+      "warm_s": [
+        [
+          3.8198249750003015,
+          2.54378534100033
+        ],
+        [
+          2.935823120999885,
+          2.9256384809996234
+        ]
+      ],
+      "xla_temp_bytes": [
+        1248048,
+        660424
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 4,
+      "chords": 448,
+      "mode": "response",
+      "compile_s": [
+        2.327847616999861,
+        2.5248094320004384
+      ],
+      "first_s": [
+        5.933588994999809,
+        4.566093335000005
+      ],
+      "warm_s": [
+        [
+          7.508337219000168,
+          5.316972587999771
+        ],
+        [
+          7.267221559999598,
+          4.8716813820001335
+        ]
+      ],
+      "xla_temp_bytes": [
+        2168904,
+        971744
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 6,
+      "chords": 1008,
+      "mode": "sweep",
+      "compile_s": [
+        1.9166935109997212,
+        2.783166831000017
+      ],
+      "first_s": [
+        7.317439529000694,
+        4.9604860850004115
+      ],
+      "warm_s": [
+        [
+          6.766204417000154,
+          4.1857222179996825
+        ],
+        [
+          7.813764286000151,
+          4.934874904000026
+        ]
+      ],
+      "xla_temp_bytes": [
+        1309744,
+        722120
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 6,
+      "chords": 1008,
+      "mode": "response",
+      "compile_s": [
+        2.1598091689993453,
+        2.2673255520003295
+      ],
+      "first_s": [
+        14.089772523999272,
+        9.931063908000397
+      ],
+      "warm_s": [
+        [
+          13.331225751000602,
+          10.483941845000118
+        ],
+        [
+          15.196847000000162,
+          11.239553129000342
+        ]
+      ],
+      "xla_temp_bytes": [
+        2230600,
+        1033440
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 16,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "sweep",
+      "compile_s": [
+        2.1115528240006824,
+        2.1755074789998616
+      ],
+      "first_s": [
+        14.167035282999677,
+        9.55327813400072
+      ],
+      "warm_s": [
+        [
+          11.16722236700025,
+          8.205239650000294
+        ],
+        [
+          10.152169126000445,
+          8.32476021399998
+        ]
+      ],
+      "xla_temp_bytes": [
+        4168624,
+        3535496
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 16,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "response",
+      "compile_s": [
+        2.17220553199968,
+        2.3541567359998226
+      ],
+      "first_s": [
+        22.755655222000314,
+        18.689812446999895
+      ],
+      "warm_s": [
+        [
+          24.467382922999604,
+          15.924225314000068
+        ],
+        [
+          21.623470645999987,
+          16.009004702999846
+        ]
+      ],
+      "xla_temp_bytes": [
+        5750984,
+        4594848
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 192,
+      "order": 2,
+      "chords": 5376,
+      "mode": "sweep",
+      "compile_s": [
+        1.8278583720002644,
+        1.8921919859994887
+      ],
+      "first_s": [
+        43.54948575000071,
+        28.849435357999937
+      ],
+      "warm_s": [
+        [
+          48.03268731400021,
+          28.635036876000413
+        ],
+        [
+          44.513722556000175,
+          28.589178572000492
+        ]
+      ],
+      "xla_temp_bytes": [
+        1268336,
+        643848
+      ],
+      "peak_relative_errors": [
+        3.3883594204298915e-16,
+        2.7694147767610654e-16
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 192,
+      "order": 2,
+      "chords": 5376,
+      "mode": "response",
+      "compile_s": [
+        2.1631160090000776,
+        2.557150372000251
+      ],
+      "first_s": [
+        101.24742112400054,
+        60.816467831999944
+      ],
+      "warm_s": [
+        [
+          86.69904849899922,
+          57.035734470000534
+        ],
+        [
+          90.83392321300016,
+          55.786920507000104
+        ]
+      ],
+      "xla_temp_bytes": [
+        2189192,
+        951072
+      ],
+      "peak_relative_errors": [
+        3.3883594204298915e-16,
+        2.7694147767610654e-16,
+        3.3240856927027884e-16,
+        2.2073358184159673e-16
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "sweep",
+      "compile_s": [
+        2.083859211001254,
+        2.0669447079999372
+      ],
+      "first_s": [
+        0.7143395159982902,
+        0.47593535399937537
+      ],
+      "warm_s": [
+        [
+          0.661279388001276,
+          0.4681250909998198
+        ],
+        [
+          0.6679104619979626,
+          0.4649835919990437
+        ],
+        [
+          0.6532942599988019,
+          0.4652704179970897
+        ],
+        [
+          0.6910531329995138,
+          0.48819497899967246
+        ]
+      ],
+      "xla_temp_bytes": [
+        1211440,
+        623816
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "response",
+      "compile_s": [
+        2.0209823040022457,
+        2.4568390950007597
+      ],
+      "first_s": [
+        1.6132762279994495,
+        1.328516880999814
+      ],
+      "warm_s": [
+        [
+          1.8165928720009106,
+          1.874853585002711
+        ],
+        [
+          1.7660278830007883,
+          1.6105116680009814
+        ],
+        [
+          1.6320202399983827,
+          1.2767919010002515
+        ],
+        [
+          1.7391944999981206,
+          1.2766423989996838
+        ]
+      ],
+      "xla_temp_bytes": [
+        2132296,
+        935136
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "contended_8_4_2": [
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "sweep",
+      "compile_s": [
+        3.9464575289994173,
+        4.287474586000826
+      ],
+      "first_s": [
+        1.6165696230000322,
+        0.9589587929995105
+      ],
+      "warm_s": [
+        [
+          1.929374614000153,
+          1.329972178999924
+        ],
+        [
+          1.8951012429997718,
+          1.3451366899998902
+        ],
+        [
+          1.9327595619997737,
+          1.15917118499965
+        ],
+        [
+          1.9350247399997897,
+          1.2240520740006104
+        ]
+      ],
+      "xla_temp_bytes": [
+        1211440,
+        623816
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "size": 8,
+      "directions": 4,
+      "order": 2,
+      "chords": 112,
+      "mode": "response",
+      "compile_s": [
+        4.6167505140001595,
+        4.742177824999999
+      ],
+      "first_s": [
+        2.931085279999934,
+        2.197108555000341
+      ],
+      "warm_s": [
+        [
+          3.273248751999745,
+          2.2241967990003104
+        ],
+        [
+          1.327706027000204,
+          1.423379124999883
+        ],
+        [
+          1.456596714000625,
+          1.0321484490004877
+        ],
+        [
+          1.7140633159997378,
+          1.2158924079994904
+        ]
+      ],
+      "xla_temp_bytes": [
+        2132296,
+        935136
+      ],
+      "peak_relative_errors": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "lane_counts_8_16_2": {
+    "physical_segments": 1082884,
+    "xyz": 2101248,
+    "sort_only": 1381888,
+    "bounded": 1241408
+  },
+  "sort_only_method": "Initial paired fixed population screen, original XYZ vs shared order at unchanged 4 x 64 lanes. Same ordering of columns and interleaved warm calls.",
+  "sort_only": [
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 2,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          0.5908548080005858,
+          0.5355821630000719
+        ],
+        [
+          0.6211133430006157,
+          0.4870164170006319
+        ],
+        [
+          0.6818689700003233,
+          0.581399808000242
+        ],
+        [
+          0.6661184039994623,
+          0.6450215069999103
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 2,
+      "mode": "response",
+      "warm_s": [
+        [
+          1.405121118000352,
+          1.1598924339996302
+        ],
+        [
+          1.3411308350005129,
+          0.9882715009998719
+        ],
+        [
+          1.3446260029995756,
+          1.2091825400002563
+        ],
+        [
+          1.6369447739998577,
+          1.1803316440000344
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 16,
+      "order": 2,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          3.1563573729999916,
+          2.3135996689998137
+        ],
+        [
+          4.013162310000553,
+          2.2482277889994293
+        ]
+      ],
+      "max_peak_error": 3.389141817105942e-16
+    },
+    {
+      "size": 8,
+      "angles": 16,
+      "order": 2,
+      "mode": "response",
+      "warm_s": [
+        [
+          8.004845555999964,
+          5.64511838999988
+        ],
+        [
+          7.729880278000564,
+          5.830119131000174
+        ]
+      ],
+      "max_peak_error": 4.376714013198896e-16
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 4,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          2.940121751999868,
+          2.320646764999765
+        ],
+        [
+          2.598171239000294,
+          2.1461285100003806
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 4,
+      "mode": "response",
+      "warm_s": [
+        [
+          6.601518525999381,
+          5.176711878999413
+        ],
+        [
+          6.663713336999535,
+          5.402319233000526
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 6,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          7.965930298000785,
+          6.804152308000084
+        ],
+        [
+          7.847520039999836,
+          6.666985544000454
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 6,
+      "mode": "response",
+      "warm_s": [
+        [
+          14.20304782399944,
+          13.125300147999951
+        ],
+        [
+          15.215198625000085,
+          14.225325727000381
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 16,
+      "angles": 4,
+      "order": 2,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          12.823352098000214,
+          9.12224794300073
+        ],
+        [
+          11.401317501000449,
+          7.649757225999565
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 16,
+      "angles": 4,
+      "order": 2,
+      "mode": "response",
+      "warm_s": [
+        [
+          24.64985283599981,
+          19.521850934000213
+        ],
+        [
+          24.646325554000214,
+          20.06039616399994
+        ]
+      ],
+      "max_peak_error": 0.0
+    },
+    {
+      "size": 8,
+      "angles": 192,
+      "order": 2,
+      "mode": "sweep",
+      "warm_s": [
+        [
+          55.44193918699966,
+          38.67817960699995
+        ],
+        [
+          58.04097935200025,
+          39.48279467900011
+        ]
+      ],
+      "max_peak_error": 3.3883594204298915e-16
+    },
+    {
+      "size": 8,
+      "angles": 192,
+      "order": 2,
+      "mode": "response",
+      "warm_s": [
+        [
+          117.66027292600029,
+          78.92877937399953
+        ],
+        [
+          110.50102851300016,
+          82.38064688300074
+        ]
+      ],
+      "max_peak_error": 3.3883594204298915e-16
+    }
+  ],
+  "layout_checks": [
+    {
+      "size": 8,
+      "angles": 16,
+      "order": 2,
+      "grouped_jvp_warm_s": [
+        6.125875336000718,
+        6.031623889000002
+      ],
+      "ordinary_jvp_warm_s": [
+        7.211996349999936,
+        4.677038985999388
+      ],
+      "peak_errors_relative_to_grouped": {
+        "transmission": 3.2761704232024105e-15,
+        "incident": 2.071965802686117e-15,
+        "d_transmission": 3.720206911219062e-15,
+        "d_incident": 1.5429142251228236e-15
+      }
+    },
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 6,
+      "grouped_jvp_warm_s": [
+        12.221496682999714,
+        11.632521405999796
+      ],
+      "ordinary_jvp_warm_s": [
+        12.981974715000433,
+        10.429070657000011
+      ],
+      "peak_errors_relative_to_grouped": {
+        "transmission": 6.327365587061729e-15,
+        "incident": 2.2528391333727854e-15,
+        "d_transmission": 4.899660756867599e-15,
+        "d_incident": 3.093859287006307e-15
+      }
+    }
+  ],
+  "sensitivity_method": "Ordinary compact, earlier case to 8^3/16 directions/order 2. Aligned 4x4 maps. Max absolute relative mean change, 95th percentile bright-pixel relative change (1% mask fixed by earlier map), max dW/ds change relative to earlier peak. Worst of six maps. Limits 0.01, 0.03, 0.03. Each row is one step only.",
+  "sensitivity": [
+    {
+      "size": 8,
+      "angles": 4,
+      "order": 2,
+      "archive_sha256": "1a6962bea14b80946dc5d4beb0f3143a11be3d59047a9e38cbdbea5acc1cb0f1",
+      "changes": [
+        0.037517576469405595,
+        0.1009217519919461,
+        0.06644259807106856
+      ],
+      "within_limits": false
+    },
+    {
+      "size": 8,
+      "angles": 16,
+      "order": 1,
+      "archive_sha256": "4f29a4d905914353c5fba75f982dcc1ac23ffdde558d23d1ec6c3b365aa04160",
+      "changes": [
+        0.0720832881265096,
+        0.08861930888337805,
+        0.08725258440826557
+      ],
+      "within_limits": false
+    },
+    {
+      "size": 4,
+      "angles": 16,
+      "order": 2,
+      "archive_sha256": "6bbf651c4bd39790b82b5c5a02481ac2b3c109654f12bb25576ca60ec0611ab0",
+      "changes": [
+        0.08614370187770048,
+        0.1575242379327715,
+        0.23788797143872062
+      ],
+      "within_limits": false
+    }
+  ],
+  "coupled_method": "8^3 / 16 directions / order 2. CPU process high-water marks include setup and compilation. Peak-relative errors for W, dW/ds, populations and their tangent. First listed case gives denominators. Maps normalized by line and view. Finite differences re-solve ordinary compact.",
+  "coupled": {
+    "ordinary": {
+      "archive_sha256": "43e7017f32cf0547807fa0c476502623c8d57cf0c50159f908fdc456f5a8fec8",
+      "ray_count": 448,
+      "geometry_s": 0.07370815600006608,
+      "input_upload_s": 0.008739576000152738,
+      "iterations": 61,
+      "balance": 4.036775994479678e-11,
+      "coverage": [
+        0.9999999999999969,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        3.3198284110699283e-16,
+        1.2474122021598269e-15
+      ],
+      "case_seconds": {
+        "lower_s": 1.98738353599947,
+        "compile_s": 17.752806409000186,
+        "argument_bytes": 295560,
+        "temp_bytes": 4670360,
+        "first_s": 441.60255342300024,
+        "warm_s": []
+      },
+      "process_rss_bytes": 970813440
+    },
+    "grouped_xyz": {
+      "archive_sha256": "99d776414cc6903d20b7669736280f45000a34d8965c19880611629d7827b7d9",
+      "ray_count": 448,
+      "geometry_s": 0.09229623100054596,
+      "input_upload_s": 0.011329681999995955,
+      "iterations": 61,
+      "balance": 4.0367609764324904e-11,
+      "coverage": [
+        0.9999999999999969,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        5.624918633008488e-16,
+        1.5628607229487788e-15
+      ],
+      "case_seconds": {
+        "lower_s": 2.61601661900022,
+        "compile_s": 16.03141462199983,
+        "argument_bytes": 285320,
+        "temp_bytes": 5944424,
+        "first_s": 613.2145322389997,
+        "warm_s": [
+          650.0736685530001,
+          565.8147847120008
+        ]
+      },
+      "process_rss_bytes": 4295208960
+    },
+    "grouped_sort_only": {
+      "archive_sha256": "6b9621ad12118f585d478d815eb29b6e8805e0891fdfa0c86715c5c461492650",
+      "ray_count": 448,
+      "geometry_s": 0.07498175299951981,
+      "input_upload_s": 0.008685783999681007,
+      "iterations": 61,
+      "balance": 4.036753467408896e-11,
+      "coverage": [
+        0.9999999999999969,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        5.439756252544224e-16,
+        1.2586145322444589e-15
+      ],
+      "case_seconds": {
+        "lower_s": 2.7739564020002945,
+        "compile_s": 17.924771078999584,
+        "argument_bytes": 285320,
+        "temp_bytes": 5951136,
+        "first_s": 430.28548910099926,
+        "warm_s": [
+          421.2308609620004,
+          391.5162613350003
+        ]
+      },
+      "process_rss_bytes": 4159590400
+    },
+    "grouped_bounded": {
+      "archive_sha256": "18c2dbc9af7d4d74006430b235c245af02ed845022ff61a01bd261a3f058641e",
+      "ray_count": 448,
+      "geometry_s": 0.060768166000343626,
+      "input_upload_s": 0.019110496999928728,
+      "iterations": 61,
+      "balance": 4.036753467408896e-11,
+      "coverage": [
+        0.9999999999999969,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        5.439756252544224e-16,
+        1.2586145322444589e-15
+      ],
+      "case_seconds": {
+        "lower_s": 2.3120052660015062,
+        "compile_s": 17.41155300799801,
+        "argument_bytes": 285320,
+        "temp_bytes": 4720032,
+        "first_s": 336.9584704689987,
+        "warm_s": [
+          329.44925437300117,
+          310.94934211299915
+        ]
+      },
+      "process_rss_bytes": 740196352
+    }
+  },
+  "parity": {
+    "ordinary_to_xyz": [
+      2.1025579936776214e-15,
+      8.283161831628497e-15,
+      1.213155246219298e-15,
+      6.37761004074916e-15
+    ],
+    "ordinary_to_sort_only": [
+      1.828098555727759e-15,
+      6.4329187203605606e-15,
+      1.3234420867846886e-15,
+      6.516253737287185e-15
+    ],
+    "xyz_to_sort_only": [
+      1.5051124326147024e-15,
+      6.407728964089994e-15,
+      9.925815650885167e-16,
+      3.1888050203745803e-15
+    ],
+    "xyz_to_bounded": [
+      1.5051124326147024e-15,
+      6.407728964089994e-15,
+      9.925815650885167e-16,
+      3.1888050203745803e-15
+    ],
+    "ordinary_to_bounded": [
+      1.828098555727759e-15,
+      6.4329187203605606e-15,
+      1.3234420867846886e-15,
+      6.516253737287185e-15
+    ]
+  },
+  "finite_difference": {
+    "model": "cats",
+    "order": 2,
+    "size": 8,
+    "angles": 16,
+    "compact": true,
+    "grouped": false,
+    "archive_sha256": "43e7017f32cf0547807fa0c476502623c8d57cf0c50159f908fdc456f5a8fec8",
+    "steps": [
+      {
+        "step": 0.002,
+        "error_w_f": [
+          2.036601431852448e-06,
+          2.091614643704479e-06
+        ]
+      },
+      {
+        "step": 0.001,
+        "error_w_f": [
+          5.096307028851929e-07,
+          5.214557862249178e-07
+        ]
+      }
+    ]
+  }
+}

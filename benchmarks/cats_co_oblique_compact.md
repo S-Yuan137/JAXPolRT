@@ -210,3 +210,65 @@ jaxpolrt forward --config examples/cats_co.toml \
 python -m benchmarks.cats_co_collar --products build/cats_co/double.npz
 python -m pytest -q tests/test_cats_co_collar.py
 ```
+
+## Shared target order and bounded grouped batches
+
+[Measurements and input hashes](results/cats_co_grouped_order.json)
+
+For each direction take the componentwise maximum of its chord entries
+in reflected coordinates. Substituting this vector into the exit formula
+bounds each chord's upstream distance from above. Sort once by this bound.
+Each chord still uses its own entry, path and probability. The inverse
+scatter restores XYZ order before the next direction.
+
+The grouped kernel previously gave every chord a full target batch.
+Now each target–chord pair counts against `ray_batch_size`. With 64 rays
+and four chords this gives 16 targets. On 8³ with 16 directions at order
+two, count every lane of a segment tile if any lane is active. For
+1,082,884 physical upstream segments this gives 2,101,248 lanes in XYZ
+order, 1,381,888 with sorting alone and 1,241,408 with both changes.
+
+The six-level coupled CATS runs below used 448 chords per cell, three
+cameras and the implicit abundance JVP. Times are seconds on one pinned
+EPYC 9V74 core, JAX 0.12.1 CPU FP64. Each row used a separate process.
+Host load varied and the final row ran after a workspace restart.
+
+| Grouped 8³ / 16 / 2 | Compile | First | Synchronized warm calls | XLA temp MB | Peak RSS MB |
+| --- | --- | --- | --- | --- | --- |
+| bb50aeb | 16.03 | 613.21 | 650.07, 565.81 | 5.94 | 4295 |
+| Shared order | 17.92 | 430.29 | 421.23, 391.52 | 5.95 | 4160 |
+| Shared order and ray limit | 17.41 | 336.96 | 329.45, 310.95 | 4.72 | 740 |
+
+All three runs took 61 iterations with relative balance below 4.04e-11
+and profile coverage within 4e-15 of unity. The final populations, W and
+both tangents matched the baseline and ordinary compact solve within
+6.6e-15 of their respective peaks. Fresh ordinary compact solves at 1±0.001
+gave relative JVP errors of 5.10e-7 for W and 5.22e-7 for populations.
+
+At fixed populations, mean warm time including JVP went from 88.77 to
+56.41 s at 8³ / 192 / 2, 14.26 to 10.86 s at 8³ / 4 / 6 and 23.05 to
+15.97 s at 16³ / 4 / 2. Each pair alternated execution order over two
+synchronized repeats. Grouping still did not consistently beat ordinary
+compact transport. CUDA and device allocator peaks remain unmeasured.
+
+The accuracy limits still fail. On aligned 4×4 maps, the worst relative
+change in abundance response was 6.64% for 4→16 directions, 8.73% for
+order 1→2 and 23.79% for 4³→8³. Each ordinary compact comparison changed
+one setting ending at 8³ / 16 / 2. None met the 3% response target.
+
+Use separate output directories for each revision. Run the ordinary
+solve first for the independent layout comparison. The last command
+checks the ordinary tangent with four fresh solves.
+
+```sh
+python -m examples.cats_co_scene --fetch-catalog
+python -m benchmarks.cats_co_oblique_sweep --grouped --size 8 --angles 192 --order 2 --jvp --repeats 2
+out=benchmarks/results/local/grouped-order
+run_co() {
+  python -m benchmarks.cats_co_oblique --model cats --compact --size 8 \
+    --angles 16 --order 2 --output-dir "$out" "$@"
+}
+run_co
+run_co --grouped --repeats 2 --reference "$out/cats-2-8cube-16angles-compact.npz"
+run_co --verify
+```
