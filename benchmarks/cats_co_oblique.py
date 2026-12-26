@@ -122,21 +122,29 @@ def _case_name(model, order, size, angles, compact, grouped=False):
     return name + ("-grouped" if grouped else "-compact" if compact else "")
 
 
-def _compare_reference(reference, case, values):
+def _load_reference(reference, case, *, same_layout=False):
     with np.load(reference, allow_pickle=False) as archive:
         meta = json.loads(archive["meta"].item())
         for key, default in (("size", 4), ("angles", 16), ("model", None), ("order", None), ("ray_count", None),
                              ("catalog_sha256", None), ("crop_sha256", None)):
             if meta.get(key, default) != case[key]:
                 raise ValueError(f"Reference solve mismatch for {key}: {reference}")
-        if meta.get("grouped", False) or (meta.get("compact", False) and not case.get("grouped", False)):
+        if same_layout:
+            for key in ("compact", "grouped"):
+                if meta.get(key, False) != case.get(key, False):
+                    raise ValueError(f"Reference layout mismatch for {key}: {reference}")
+        elif meta.get("grouped", False) or (meta.get("compact", False) and not case.get("grouped", False)):
             raise ValueError("Use an explicit reference or a legacy compact reference for a grouped solve")
         lo, hi = meta["coverage"]
         if not 0 <= meta["balance"] <= 1e-9 or not 0.995 <= lo <= hi <= 1.005:
             raise ValueError("Reference solve failed residual or coverage checks")
         for key in ("directions", "angular_weights"):
             np.testing.assert_allclose(meta[key], case[key], rtol=0, atol=1e-14)
-        expected = [archive[key] for key in ("w", "dw", "f", "df")]
+        return [archive[key] for key in ("w", "dw", "f", "df")]
+
+
+def _compare_reference(reference, case, values):
+    expected = _load_reference(reference, case)
     if any((ref.shape, ref.dtype) != (value.shape, value.dtype) for ref, value in zip(expected, values, strict=True)):
         raise ValueError("Reference solve returned different array shapes or precision")
     w, dw, f, df = values
@@ -191,12 +199,20 @@ def evaluate(catalog, model, order, output, repeats, *, size=4, angles=16, compa
     print(path, meta["ray_count"], "chords per target", "first seconds", stats["first_s"], flush=True)
 
 
-def check_tangent(catalog, model, order, directory):
+def check_tangent(catalog, model, order, directory, *, size=4, angles=16, compact=False, grouped=False):
     """Independently re-solve statistical equilibrium at shifted abundance."""
-    args, _ = prepare(model, order)
-    path = directory / f"{model}-{order}.npz"
-    with np.load(path, allow_pickle=False) as z:
-        dw, df = z["dw"], z["df"]
+    name = _case_name(model, order, size, angles, compact, grouped)
+    path = directory / f"{name}.npz"
+    if not path.is_file():
+        raise FileNotFoundError(f"Run the matching forward benchmark first: {path}")
+    args, geometry = prepare(model, order, size=size, angles=angles, compact=compact, grouped=grouped)
+    case = dict(geometry, model=model, order=order, catalog_sha256=CO_CATALOG_SHA256,
+                crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest())
+    _, dw, _, df = _load_reference(path, case, same_layout=True)
+    if dw.shape != (3, 2, size, size) or df.shape != (size, size, size, 6):
+        raise ValueError(f"Unexpected tangent shapes: {path}")
+    if any(x.dtype != np.float64 or not np.isfinite(x).all() or not np.any(x) for x in (dw, df)):
+        raise ValueError(f"Expected nonzero finite FP64 tangents: {path}")
     reference = (dw, df)
 
     @jax.jit
@@ -218,8 +234,9 @@ def check_tangent(catalog, model, order, directory):
         records.append(dict(step=step, error_w_f=error))
         print(model, order, "FD", step, error, flush=True)
     np.testing.assert_array_less([record["error_w_f"] for record in records], 1e-5)
-    result = dict(model=model, order=order, archive_sha256=sha256(path.read_bytes()).hexdigest(), steps=records)
-    (directory / f"{model}-{order}-fd.json").write_text(json.dumps(result, allow_nan=False, indent=2) + "\n")
+    result = dict(model=model, order=order, size=size, angles=angles, compact=compact, grouped=grouped,
+                  archive_sha256=sha256(path.read_bytes()).hexdigest(), steps=records)
+    (directory / f"{name}-fd.json").write_text(json.dumps(result, allow_nan=False, indent=2) + "\n")
 
 
 def summarize(catalog, directory):
@@ -306,7 +323,7 @@ def main():
     mode.add_argument("--absorber-only", action="store_true")
     mode.add_argument("--geometry-only", action="store_true", help="measure host path preparation and storage without a solve")
     mode.add_argument("--compile-only", action="store_true", help="lower and compile an individual case without execution")
-    mode.add_argument("--verify", action="store_true", help="re-solve around s=1 for the chosen archived case")
+    mode.add_argument("--verify", action="store_true", help="check the matching archived JVP by re-solving around s=1")
     args = parser.parse_args()
     if args.grouped and not args.compact:
         parser.error("--grouped requires --compact")
@@ -315,15 +332,15 @@ def main():
             parser.error("--geometry-only needs --order and takes no --model or --repeats")
     elif args.repeats < 0 or (args.model is None) != (args.order is None):
         parser.error("Choose both --model and --order and a nonnegative repeat count")
-    if args.verify and (args.model, args.order) != ("cats", 2):
-        parser.error("--verify uses the archived CATS order-two case")
+    if args.verify and (args.model is None or args.repeats):
+        parser.error("--verify needs --model and --order and takes no --repeats")
     if args.absorber_only and args.model is not None:
         parser.error("--absorber-only does not take a CO model or order")
     solve = args.model is not None and not args.verify
     if args.compile_only and (not solve or args.repeats != 0):
         parser.error("--compile-only needs --model and --order and takes no --repeats")
-    if not (solve or args.geometry_only) and (args.compact or (args.size, args.angles) != (4, 16)):
-        parser.error("--compact, --size, and --angles apply to individual solves or geometry measurements")
+    if not (solve or args.verify or args.geometry_only) and (args.compact or (args.size, args.angles) != (4, 16)):
+        parser.error("--compact, --size, and --angles apply to individual solves, verification or geometry measurements")
     if args.reference is not None and not (solve and args.compact and not args.compile_only):
         parser.error("--reference applies to an individual compact solve")
     if args.reference is not None and not args.reference.is_file():
@@ -342,7 +359,8 @@ def main():
         if source["catalog_sha256"] != CO_CATALOG_SHA256:
             raise ValueError("Expected pinned M23 molecular catalog")
         if args.verify:
-            return check_tangent(catalog, args.model, args.order, args.output_dir)
+            return check_tangent(catalog, args.model, args.order, args.output_dir,
+                                 size=args.size, angles=args.angles, compact=args.compact, grouped=args.grouped)
         if solve:
             return evaluate(catalog, args.model, args.order, args.output_dir, args.repeats,
                             size=args.size, angles=args.angles, compact=args.compact, reference=args.reference,
