@@ -50,7 +50,11 @@ def solve_dust_equilibrium(
     the incoming photon direction, opposite the outward ray from the
     cell centre to the boundary. The value is uniform along the boundary
     for a given angle. Nonnegative deposited heat, in W/kg, and positive
-    initial temperatures broadcast to the density grid.
+    initial temperatures broadcast to the density grid. All physical
+    inputs must be finite. Negative density, opacity, incident intensity,
+    heat or angular weights invalidate the solve, including under JIT.
+    Zero density gives the equilibrium of a test grain. Zero absorption
+    in every band leaves the temperature undefined.
 
     Prepare open cell-centre paths with cell_center_ray_paths. They have
     axes (angle, flattened XYZ cell, segment) and begin at the target.
@@ -83,9 +87,8 @@ def solve_dust_equilibrium(
         incident_intensity, initial_temperature_k, heating_w_kg, paths.length,
     )))
     dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
-    frequency, bandwidth, opacity, density, weights, incident, initial, heat, lengths = (
-        value.astype(dtype) for value in inputs
-    )
+    inputs = tuple(value.astype(dtype) for value in inputs)
+    frequency, bandwidth, opacity, density, weights, incident, initial, heat, lengths = inputs
     if frequency.ndim != 1 or not frequency.size or bandwidth.shape != frequency.shape or opacity.shape != frequency.shape:
         raise ValueError("frequency, integration weights and opacity must be matching nonempty vectors")
     if density.ndim != 3 or min(density.shape) == 0:
@@ -103,7 +106,8 @@ def solve_dust_equilibrium(
     shape, n_cells = density.shape, density.size
     initial = jnp.broadcast_to(initial, shape).reshape(n_cells)
     heat = jnp.broadcast_to(heat, shape).reshape(n_cells)
-    weights = weights / weights.sum()
+    total_weight = weights.sum()
+    weights = weights / jnp.where(total_weight > 0, total_weight, 1)
     if incident.ndim < 2:
         incident_mean = jnp.broadcast_to(incident, frequency.shape)
         incident = incident_mean[:, None]
@@ -113,7 +117,16 @@ def solve_dust_equilibrium(
         raise ValueError("incident_intensity must broadcast to (frequency,) or have shape (frequency, angle)")
     quadrature = (4 * jnp.pi) * bandwidth * opacity
     absorbing_bands = (frequency > 0) & (quadrature > 0)
-    thermal_coupling = jnp.any(absorbing_bands)
+    # Check values inside the traced function, including the dark branch.
+    # A zero density is allowed (test-grain limit), but without absorption
+    # the temperature is unconstrained even in a dark scene.
+    valid_inputs = (
+        jnp.any(absorbing_bands) & jnp.all(jnp.isfinite(quadrature))
+        & jnp.all(frequency > 0) & jnp.all(bandwidth > 0) & jnp.all(initial > 0)
+        & (total_weight > 0) & jnp.isfinite(total_weight)
+    )
+    for value in inputs:
+        valid_inputs &= jnp.all(jnp.isfinite(value) & (value >= 0))
     batch = min(frequency_batch_size, frequency.size)
     tiny = jnp.finfo(dtype).tiny
 
@@ -216,7 +229,7 @@ def solve_dust_equilibrium(
         net, emitted = energy(source), quadrature @ source
         mean = lax.map(checkpoint(mean_per_frequency), (opacity, incident, source), batch_size=batch)
         _, error = convergence_error(net, emitted, slope)
-        converged = thermal_coupling & escape_resolved & jnp.all(jnp.isfinite(error) & (error <= tolerance))
+        converged = escape_resolved & jnp.all(jnp.isfinite(error) & (error <= tolerance))
         valid = _convergence_multiplier(converged, dtype)
         return DustEquilibriumSolution(
             jnp.exp(log_t).reshape(shape) * valid, mean.reshape((frequency.size, *shape)) * valid,
@@ -230,10 +243,19 @@ def solve_dust_equilibrium(
         # Only transparent bands can be illuminated on this branch. Their
         # open-boundary intensity propagates uniformly through the grid.
         mean = jnp.broadcast_to(incident_mean.reshape((-1, 1, 1, 1)), (frequency.size, *shape))
-        valid = _convergence_multiplier(thermal_coupling, dtype)
         return DustEquilibriumSolution(
-            zero * valid, mean * valid, zero * valid, zero,
-            jnp.asarray(0, dtype=jnp.int32), lax.stop_gradient(thermal_coupling),
+            zero, mean, zero, zero, jnp.asarray(0, dtype=jnp.int32), jnp.asarray(True),
         )
 
-    return lax.cond(jnp.any(absorbing_bands & (incident_mean != 0)) | jnp.any(heat != 0), illuminated, dark)
+    def invalid():
+        # A constant NaN would have a zero derivative. Retain dependence
+        # on each continuous input when rejecting a traced trial.
+        bad = jnp.asarray(jnp.nan, dtype) * sum(jnp.sum(value) for value in inputs)
+        field = jnp.broadcast_to(bad, shape)
+        return DustEquilibriumSolution(
+            field, jnp.broadcast_to(field, (frequency.size, *shape)), field, lax.stop_gradient(field),
+            jnp.asarray(0, dtype=jnp.int32), jnp.asarray(False),
+        )
+
+    lit = jnp.any(absorbing_bands & (incident_mean != 0)) | jnp.any(heat != 0)
+    return lax.cond(valid_inputs, lambda: lax.cond(lit, illuminated, dark), invalid)

@@ -10,6 +10,13 @@ from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from .stokes import _formal_solve_lte_dichroic, _mean_transmission, propagation_matrix
 
 
+def _temperature_guard(temperature):
+    # A failed equilibrium solve yields NaN, which compares false just like
+    # zero in the vacuum branches. Keep its tangent and pullback invalid too.
+    valid = jnp.isfinite(temperature) & (temperature >= 0)
+    return temperature * jnp.where(valid, 0., jnp.nan)
+
+
 def planck_nu(frequency_hz: ArrayLike, temperature_k: ArrayLike) -> Array:
     """Planck specific intensity in W m^-2 Hz^-1 sr^-1.
 
@@ -31,7 +38,7 @@ def planck_nu(frequency_hz: ArrayLike, temperature_k: ArrayLike) -> Array:
     correction = safe_x * jnp.exp(-safe_x) / -jnp.expm1(-safe_x)
     correction = jnp.where(x == 0, 1.0, jnp.where(finite_positive_x, correction, 0.0))
     rayleigh_jeans = 2.0 * _BOLTZMANN_CONSTANT * (frequency / _LIGHT_SPEED) ** 2
-    return jnp.where(warm, rayleigh_jeans * temperature * correction, 0.0)
+    return jnp.where(warm, rayleigh_jeans * temperature * correction, 0.0) + _temperature_guard(temperature)
 
 
 def planck_nu_difference(
@@ -80,7 +87,8 @@ def planck_nu_difference(
     )
     intensity = rayleigh_jeans * correction * jnp.where(small_x, 0, emitting_temperature)
     far = intensity * (-jnp.expm1(-gap) / -jnp.expm1(-regular_x))
-    return jnp.where(small_x, near, jnp.where(warmer, far, -far))
+    difference = jnp.where(small_x, near, jnp.where(warmer, far, -far))
+    return difference + _temperature_guard(temperature) + _temperature_guard(reference)
 
 
 def _aligned_dust_vector(density_factor, kappa_i, kappa_p, magnetic_field, alignment):

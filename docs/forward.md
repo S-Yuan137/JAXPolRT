@@ -191,7 +191,31 @@ equilibrium = solve_dust_equilibrium(
 images = render_forward(config, {**fields, "dust_temperature_k": equilibrium.temperature_k})
 ```
 
-Prepare geometry and any named-line catalogs before tracing a repeated solve. A solve used in a forward calculation should satisfy `equilibrium.converged`. The implicit derivative holds the geometry fixed.
+Prepare geometry and any named-line catalogs before tracing a repeated solve. Check `equilibrium.converged` before interpreting an image. Invalid physical inputs and failed iterations return NaN temperatures. Thermal emission and direct contrast propagate this failure. A dark cloud with nonzero absorption can have zero equilibrium temperature. If every absorption opacity is zero, energy balance leaves the temperature undetermined. Zero density with nonzero absorption per mass gives the temperature of a test grain. The implicit derivative holds the geometry fixed. Check that the requested derivatives are finite too, since a linear solve can fail after a successful temperature solve.
+
+#### Direct stellar heating in an absorbing cloud
+
+For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.
+
+```python
+import jax.numpy as jnp
+from jaxpolrt import prepare_point_source_paths, point_source_mean_intensity
+
+# Prepare once, using the same grid as the diffuse cell-centre paths above.
+stellar_paths = prepare_point_source_paths(fields["density"].shape, cell_size_m, stellar_positions_m)
+
+def heated_scene(density, kappa, luminosity):
+    direct = point_source_mean_intensity(
+        luminosity, kappa[:, None, None, None] * density, stellar_paths,
+    )
+    absorbed = 4 * jnp.pi * jnp.einsum("f,fxyz->xyz", integration_weights_hz * kappa, direct)
+    return solve_dust_equilibrium(
+        heating_frequency_hz, integration_weights_hz, kappa, density,
+        solid_angle_weights, paths, incident_spectrum, heating_w_kg=absorbed,
+    )
+```
+
+Here `incident_spectrum` excludes the stars already counted in the deposited power. The returned mean intensity excludes those direct beams. Pass the solved temperature and matching density to the camera as above. If a camera band shares a varied opacity, also pass its updated value in `parameters["dust"]`. This calculation uses scalar absorption for heating and can render aligned dust afterward. It omits scattering and polarization feedback on heating. The [discrete comparison](../tests/test_illumination.py) checks a finite grid and quadrature. It does not establish continuum convergence.
 
 For a stratified cloud, `solve_nonlocal_slab` solves multilevel populations on a plane-parallel depth grid. The solver exchanges line radiation between layers in both directions and uses complete redistribution within each line. Lines share the populations but have separate transfer windows. Supply downward collisional rates in s⁻¹, molecular number density in m⁻³, layer lengths, gas temperatures and the one-dimensional Doppler standard deviation in m/s. The model includes line radiation with blackbody boundaries and omits dust in the excitation step. The solved populations can also feed a separate forward camera with thermal dust at the same frequencies.
 
