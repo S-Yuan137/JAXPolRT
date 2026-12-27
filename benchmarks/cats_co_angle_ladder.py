@@ -25,15 +25,22 @@ from .nonlocal_cartesian import CO_CATALOG_SHA256, co_catalog
 COUNTS = (16, 32, 48, 96)
 
 
-def rotated_case(catalog, directory, angles):
+def _rotated_name(angles, volume):
+    return f"twice-volume-{angles}" if volume else f"twice-{angles}"
+
+
+def rotated_case(catalog, directory, angles, *, volume=False):
     """Apply the same proper rotation a second time, holding all fields fixed."""
-    fields = scene_fields(16)
-    grid, geometry = prepare_geometry(1, 16, fields.pop("cell_size_m"), angles, True, twice=True)
+    size, order = (8, 2) if volume else (16, 1)
+    fields = scene_fields(size)
+    grid, geometry = prepare_geometry(order, size, fields.pop("cell_size_m"), angles, True,
+                                      twice=True, grouped=volume)
     geometry["control"] = "twice"
     start = perf_counter()
     args = jax.block_until_ready(jax.device_put((np.float64(1), fields, grid)))
     geometry["input_upload_s"] = perf_counter() - start
-    _evaluate_prepared(catalog, "cats", 1, directory, 0, args, geometry, f"twice-{angles}")
+    name = _rotated_name(angles, volume)
+    _evaluate_prepared(catalog, "cats", order, directory, 0, args, geometry, name)
 
 
 def absorber(angles, twice, size, order, reference):
@@ -61,11 +68,18 @@ def absorber(angles, twice, size, order, reference):
     return results
 
 
+def _check_geometry(meta, geometry):
+    """Match the deterministic grouped template metadata, excluding build time."""
+    for key, value in geometry.items():
+        if key != "geometry_s" and meta.get(key) != value:
+            raise ValueError(f"Grouped geometry mismatch for {key}")
+
+
 def read(directory, catalog, angles, size, order, twice):
     """Validate the archive and recover channel-resolved intensity and derivative."""
     rays, weights = rule(angles, twice=twice)
     grouped = order == 2
-    name = f"twice-{angles}" if twice else _case_name("cats", order, size, angles, True, grouped)
+    name = _rotated_name(angles, grouped) if twice else _case_name("cats", order, size, angles, True, grouped)
     path = directory / f"{name}.npz"
     expected = dict(model="cats", size=size, angles=angles, order=order, control="twice" if twice else None,
                     compact=True, grouped=grouped, directions=rays, angular_weights=weights,
@@ -74,12 +88,18 @@ def read(directory, catalog, angles, size, order, twice):
     w, dw, f, df = _load_reference(path, expected, same_layout=True)
     with np.load(path, allow_pickle=False) as archive:
         meta = json.loads(archive["meta"].item())
+    fields = scene_fields(size)
+    # The older 16-A and 32-A archives predate cell_size_m metadata.
+    if grouped and angles == 48:
+        _, geometry = prepare_geometry(order, size, fields["cell_size_m"], angles, True,
+                                       twice=twice, grouped=True)
+        _check_geometry(meta, geometry)
     if (w.shape != (3, 2, size, size) or dw.shape != w.shape or f.shape != (size, size, size, 6)
             or df.shape != f.shape or np.any(f < 0) or not all(np.isfinite(x).all() for x in (w, dw, f, df))):
         raise ValueError(f"Invalid CO arrays in {path}")
     for x, total in ((f, 1.), (df, 0.)):
         np.testing.assert_allclose(x.sum(axis=-1), total, atol=1e-9, rtol=0)
-    contrast = replay(catalog, scene_fields(size), f, df, integrate=False)
+    contrast = replay(catalog, fields, f, df, integrate=False)
     spectra = np.stack((contrast.real, contrast.imag / STEP))
     error = peak_error(np.stack((w, dw)), np.trapezoid(spectra, VELOCITY, axis=-1))
     np.testing.assert_array_less(error, 1e-9)
@@ -99,7 +119,7 @@ def difference(before, after, anchor):
                 intensity_percent=metrics(intensity[None], image[None])["native"][0])
 
 
-def report(catalog=None, directory=None):
+def report(catalog=None, directory=None, *, volume_pair=False):
     """Without a catalog run the analytic controls alone."""
     reference = control()["side_depths"]
     output = dict(continuum={key: row["continuum"] for key, row in reference.items()})
@@ -109,7 +129,8 @@ def report(catalog=None, directory=None):
         cases, changes = {}, {}
         previous = {}
         for angles in counts:
-            for twice in ((False, True) if order == 1 else (False,)):
+            paired = order == 1 or (volume_pair and angles == 48)
+            for twice in ((False, True) if paired else (False,)):
                 key = f"{angles}-{'B' if twice else 'A'}"
                 cases[key] = dict(absorber=absorber(angles, twice, size, order, reference))
                 if catalog is None:
@@ -177,6 +198,42 @@ def check_native(catalog, catalog_path, directory):
         np.stack((intensity, expected[1])), np.stack((cube[..., 0], tangent[..., 0]))))
 
 
+def _endpoint_spectrum(catalog, fields, scale, result):
+    (w, fractions), (ok, _, balance, lo, hi) = result
+    if not ok or not 0 <= balance <= 1e-9 or not 0.995 <= lo <= hi <= 1.005:
+        raise RuntimeError(f"Unresolved solution at abundance multiplier {scale}")
+    # Only the camera column scales here. The collider density in the
+    # independent excitation solve stays fixed.
+    columns = dict(fields, density=fields["density"] * scale)
+    spectrum = replay(catalog, columns, fractions, np.zeros_like(fractions), integrate=False).real
+    np.testing.assert_array_less(peak_error(w, np.trapezoid(spectrum, VELOCITY, axis=-1)), 1e-9)
+    return spectrum
+
+
+def check_volume_fd(catalog, directory):
+    """Check the 48-B implicit derivative against fresh nonlinear solves."""
+    from .cats_co_p0 import forward
+
+    (_, _, spectra, _), info = read(directory, catalog, 48, 8, 2, True)
+    fields = scene_fields(8)
+    grid, _ = prepare_geometry(2, 8, fields["cell_size_m"], 48, True, grouped=True, twice=True)
+    material = {key: value for key, value in fields.items() if key != "cell_size_m"}
+
+    @jax.jit
+    def solve(scale, gas, geometry):
+        return forward(catalog, scale, gas, geometry, krylov_restart=16)
+
+    def endpoint(scale):
+        result = jax.device_get(solve(np.float64(scale), material, grid))
+        return _endpoint_spectrum(catalog, fields, scale, result)
+
+    errors = {}
+    for h in (.002, .001):
+        estimate = (endpoint(1 + h) - endpoint(1 - h)) / (2 * h)
+        errors[str(h)] = metrics(spectra[1:], estimate[None])
+    return dict(archive_sha256=info["archive_sha256"], fd_percent=errors)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, nargs="?", help="directory of validated coupled archives")
@@ -185,9 +242,12 @@ def main(argv=None):
     mode.add_argument("--absorber-only", action="store_true", help="check both angular orientations without CO files")
     mode.add_argument("--check-native", action="store_true", help="run forward model and fresh centered solves")
     mode.add_argument("--twice", type=int, choices=COUNTS)
+    mode.add_argument("--volume-twice", action="store_true", help="solve grouped 8³ order-two 48-B")
+    mode.add_argument("--volume-pair", action="store_true", help="include grouped 48-B in the ladder report")
+    mode.add_argument("--volume-fd", action="store_true", help="run four displaced grouped 48-B solves")
     args = parser.parse_args(argv)
     if args.absorber_only:
-        print(json.dumps(report(), allow_nan=False, indent=2))
+        print(json.dumps(report(volume_pair=True), allow_nan=False, indent=2))
         return
     if args.directory is None:
         parser.error("provide an archive directory for coupled CO cases")
@@ -195,10 +255,18 @@ def main(argv=None):
     catalog, info = co_catalog(args.catalog, levels=6)
     if info["catalog_sha256"] != CO_CATALOG_SHA256:
         parser.error("expected the pinned CO catalog")
+    if args.volume_twice:
+        rotated_case(catalog, args.directory, 48, volume=True)
+        return
     if args.twice:
         rotated_case(catalog, args.directory, args.twice)
         return
-    result = check_native(catalog, args.catalog, args.directory) if args.check_native else report(catalog, args.directory)
+    if args.check_native:
+        result = check_native(catalog, args.catalog, args.directory)
+    elif args.volume_fd:
+        result = check_volume_fd(catalog, args.directory)
+    else:
+        result = report(catalog, args.directory, volume_pair=args.volume_pair)
     print(json.dumps(result, allow_nan=False, indent=2))
 
 

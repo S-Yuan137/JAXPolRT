@@ -78,9 +78,32 @@ def test_absorber_cli_separates_chord_and_angular_bias(ladder, capsys):
     result = json.loads(capsys.readouterr().out)
     central = result["size16_order1"]["cases"]
     volume = result["size8_order2"]["cases"]
-    assert len(central) == 8 and len(volume) == 3
+    assert len(central) == 8 and len(volume) == 4 and "48-B" in volume
     for key, case in volume.items():
         for depth, row in case["absorber"].items():
             np.testing.assert_allclose(row["exact"], central[key]["absorber"][depth]["exact"])
             total = 100 * (np.asarray(row["sampled"]) / result["continuum"][depth] - 1)
             np.testing.assert_allclose(total, np.add(row["angular_percent"], row["spatial_percent"]), atol=1e-12)
+
+
+def test_grouped_pair_geometry_identity(ladder):
+    dx = ladder.scene_fields(8)["cell_size_m"]
+    _, a = ladder.prepare_geometry(2, 8, dx, 48, True, grouped=True)
+    _, b = ladder.prepare_geometry(2, 8, dx, 48, True, grouped=True, twice=True)
+    assert a["ray_count"] == b["ray_count"] == a["chord_slots"] == b["chord_slots"] == 1344
+    assert a["angular_weights"] == b["angular_weights"]
+    ladder._check_geometry(dict(b, geometry_s=0), b)
+    with pytest.raises(ValueError, match="directions"):
+        ladder._check_geometry(a, b)
+    for key in ("chord_slots", "cell_size_m", "path_bytes"):
+        with pytest.raises(ValueError, match=key):
+            ladder._check_geometry(dict(b, **{key: 2 * b[key]}), b)
+
+
+@pytest.mark.parametrize("ok,residual,lo,hi", [
+    (False, 0., 1., 1.), (True, np.nan, 1., 1.), (True, 0., .95, 1.), (True, 0., 1., 1.1),
+])
+def test_unresolved_volume_endpoint_rejected_before_replay(ladder, ok, residual, lo, hi):
+    result = ((None, None), (ok, 10, residual, lo, hi))
+    with pytest.raises(RuntimeError, match="Unresolved solution"):
+        ladder._endpoint_spectrum(None, {}, .998, result)
