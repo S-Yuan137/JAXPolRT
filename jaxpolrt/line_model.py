@@ -623,6 +623,16 @@ def _render_overlapping(
     sigma = radio_frequency_offset(rest, sigma_v[..., None])
     opacity = jnp.stack([orient(value) for value in prepared.extinction], axis=-1)
     emission = None if prepared.emission is None else jnp.stack([orient(value) for value in prepared.emission], axis=-1)
+    if emission is not None and dtype == jnp.float32:
+        # Weak polarized emissivity per metre can be subnormal at radio
+        # frequencies. Work in unit segments so both j ds and K ds enter
+        # the profile calculation before small polarization factors.
+        lengths = jnp.asarray(ds, dtype=dtype)
+        opacity = opacity * lengths[..., None]
+        emission = emission * lengths[..., None]
+        if continuum is not None:
+            continuum = (continuum[0] * lengths, *continuum[1:])
+        ds = 1.
     shifts = jnp.asarray(catalog.shifts_hz_t, dtype=dtype)
     weights = jnp.asarray(catalog.weights, dtype=dtype)
     damping = jnp.asarray(catalog.damping_hz, dtype=dtype)
