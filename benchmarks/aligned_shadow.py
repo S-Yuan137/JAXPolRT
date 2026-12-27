@@ -155,10 +155,13 @@ def lattice(n, rays, weights, g, channel, rhs):
     raise RuntimeError("independent source iteration failed")
 
 
-def reference(point, n, stars, order, degree=12, splits=4):
+def reference(point, n, stars, order, degree=12, splits=4, *, secondary_moment=None):
     g, channel, power = optics(point)
     xyz = (np.moveaxis(np.indices((n,)*3), 0, -1) + .5) / n
-    rhs = incident(g, stars, power, xyz)
+    if secondary_moment is None:
+        rhs = incident(g, stars, power, xyz)
+    else:
+        rhs = incident(g, stars[:1], power[:1], xyz) + secondary_moment
     mean, residual = lattice(n, *rule(order), g, channel, rhs)
     # Integrate down the entire camera chord with independently refined panels.
     edges = ((EXIT[:, None] - np.arange(1, n) / n) / N[:, None]).ravel()
