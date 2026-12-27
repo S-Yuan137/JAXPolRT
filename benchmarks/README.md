@@ -29,6 +29,8 @@ See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO trans
 
 [M22 non-local OH](milestones.md#m22-oh) checks the coupled populations and IQUV against a separate SciPy solution. A density perturbation off the camera ray tests whether radiative exchange affects its Zeeman V spectrum.
 
+[Ordered Zeeman transfer](zeeman_layers.md) separates circular-mode signs, foreground absorption and weak-field fit bias on a fixed sightline.
+
 [CATS dust and OH polarimetry](cats_polarimetry.md) checks a local magnetic perturbation in three oblique views, sky rotation, circular polarity and the installed CLI.
 
 [M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution. · [Grid size, accuracy and hardware costs](cats_co_scale.md)
