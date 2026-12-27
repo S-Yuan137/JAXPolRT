@@ -501,3 +501,142 @@ output = "result.npz"
     tangent = jax.jit(lambda s: jax.jvp(observe, (s,), (1.,))[1])(1.)
     adjoint = jax.jit(jax.grad(observe))(1.)
     np.testing.assert_allclose([tangent, adjoint], fd, rtol=1e-5)
+
+
+def test_oblique_oh_material_derivatives(tmp_path):
+    """Differentiate the native cube through nonlocal excitation and polarized transfer."""
+    from jaxpolrt import prepare_forward_camera, prepare_nonlocal_geometry
+
+    line = _OH[0]
+    _write_catalogs(tmp_path, "OH", 17, (0., line.frequency_hz / (100 * _C)), (5, 5), _OH)
+    # Illustrative temperature-dependent collision rates, away from table knots.
+    with (tmp_path / "gas.dat").open("a", encoding="utf-8") as stream:
+        stream.write("1\n1 H2\n1\n2\n5 20\n1 2 1 2e-12 5e-12\n")
+
+    x, y, z = np.indices((2, 2, 3), dtype=float)
+    fields = {
+        "density": (1.5 + x + .4 * y + .3 * z) * 1e-18,
+        "gas_temperature_k": 9 + 2 * x + y + z,
+        "velocity": np.stack((40 * y - 30 * z, 45 * x - 20, 65 * z - 70), axis=-1),
+        "magnetic_field": np.stack((2 - .3 * x, 1 + .5 * z, -.7 - .6 * y), axis=-1) * 1e-8,
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    path = tmp_path / "scene.toml"
+    path.write_text(f"""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = [1e14, 2e14, 1.5e14]
+[lines.oh]
+mode = "zeeman_nonlocal"
+catalog = "gas.dat"
+zeeman_catalog = "splitting.dat"
+transitions = [3]
+levels = 2
+abundance_per_h2 = 1.5e-5
+micro_sigma_m_s = 42.0
+collider_fractions = {{ "1" = 1.0 }}
+[lines.oh.nonlocal_excitation]
+directions = [[0,0,1], [0,0,-1], [0.36,0.48,0.8], [-0.36,-0.48,-0.8]]
+weights_sr = {[float(np.pi)] * 4}
+velocity_min_m_s = -800
+velocity_max_m_s = 800
+channels = 49
+ray_batch_size = 8
+chord_order = 2
+chord_layout = "grouped"
+tolerance = 1e-12
+linear_tolerance = 1e-11
+[observation]
+line_velocity_min_m_s = -350
+line_velocity_max_m_s = 350
+line_channels = 17
+[observation.oblique]
+los_direction = [2, -1, 3]
+sky_up = [0, 1, 0]
+image_shape = [3, 3]
+pixel_size_m = 1e14
+ray_batch_size = 4
+[run]
+precision = "float64"
+output = "result.npz"
+""", encoding="utf-8")
+    main(["forward", "--config", str(path)])
+    config = load_config(path)
+    camera = prepare_forward_camera(config, fields)
+    geometry = prepare_nonlocal_geometry(config, fields)
+    catalogs = prepare_line_catalogs(config)
+
+    def observe(scene):
+        result = render_forward(config, scene, camera=camera, line_catalogs=catalogs, nonlocal_geometry=geometry)
+        return result["line_oh_iquv"], result["line_oh_excitation_converged"]
+
+    evaluate = jax.jit(observe)
+    cube, valid = evaluate(fields)
+    assert valid
+    with np.load(tmp_path / "result.npz") as products:
+        np.testing.assert_allclose(cube, products["line_oh_iquv"], rtol=1e-8, atol=1e-36)
+
+    def peak(a):
+        return np.max(abs(np.asarray(a)), axis=(0, 1, 2))
+
+    np.testing.assert_allclose(camera.camera.basis[2], -np.array([2., -1., 3.]) / np.sqrt(14.))
+    assert cube.shape == (17, 3, 3, 4)
+    assert np.all(peak(cube) > 1e-24)
+    tangent = jax.jit(lambda scene, direction: jax.jvp(observe, (scene,), (direction,), has_aux=True)[1])
+    zero = {key: np.zeros_like(value) for key, value in fields.items()}
+
+    # A common active rotation of B about the photon axis leaves the
+    # scalar rates, I and V unchanged and rotates Q+iU by twice the angle.
+    photon = -np.array([2., -1., 3.]) / np.sqrt(14.)
+    rotation = tangent(fields, dict(zero, magnetic_field=np.cross(photon, fields["magnetic_field"])))
+    expected = np.zeros_like(cube)
+    expected[..., 1] = -2 * cube[..., 2]
+    expected[..., 2] = 2 * cube[..., 1]
+    np.testing.assert_allclose(rotation, expected, rtol=1e-10, atol=1e-33)
+
+    # One central pixel, all channels and all Stokes. Scale the SI signal
+    # before taking the pullback to keep its contraction well resolved.
+    seed = np.zeros_like(cube)
+    seed[:, 1, 1] = np.linspace(-.5, 1., 17)[:, None] * np.array([1., -2., 3., .5]) * 1e24
+    reverse = jax.jit(jax.grad(lambda scene: (observe(scene)[0] * seed).sum()))
+    pullback = reverse(fields)
+
+    def check(key, delta):
+        derivative = tangent(fields, {**zero, key: delta})
+        scale = peak(derivative)
+        assert np.all(scale > 1e-25)
+        contraction = np.vdot(seed, derivative)
+        assert abs(contraction) > 1
+        np.testing.assert_allclose(np.vdot(pullback[key], delta), contraction, rtol=1e-8)
+        errors = []
+        for h in (.004, .002):
+            plus, minus = [evaluate({**fields, key: fields[key] + sign * h * delta}) for sign in (1, -1)]
+            assert plus[1] and minus[1]
+            fd = (plus[0] - minus[0]) / (2 * h)
+            errors.append(peak(fd - derivative) / scale)
+        np.testing.assert_allclose(np.vdot(seed, fd), contraction, rtol=1e-5)
+        assert np.all(errors[1] < 1e-6)
+        assert np.all(errors[1] < .35 * errors[0])
+
+    check("density", fields["density"] * (1 - .4 * x + .2 * y))
+    check("gas_temperature_k", 2 + y - x)
+    check("velocity", np.stack((20 * z, 50 * x - 30, 40 * y - 20), axis=-1))
+    check("magnetic_field", np.stack((1 + x, y - .4, .5 - z), axis=-1) * 1e-8)
+
+    # An off-ray density change can reach this pixel through excitation.
+    # An off-ray magnetic perturbation cannot enter the unsplit rates.
+    local = np.zeros_like(x)
+    local[0, 0, 2] = fields["density"][0, 0, 2]
+    paths = camera.camera.paths
+    cells = paths.cell_index[1, 1][paths.length[1, 1] > 0]
+    assert not np.any(local.ravel()[cells])
+    np.testing.assert_array_equal(pullback["magnetic_field"][0, 0, 2], 0.)
+    check("density", local)
+
+    # Reuse the same compiled kernels with inadmissible traced material.
+    invalid = dict(fields, density=fields["density"] - 2 * local)
+    bad, ok = evaluate(invalid)
+    assert not ok and np.isnan(bad[:, 1, 1]).all()
+    assert np.isnan(tangent(invalid, dict(zero, density=local))[:, 1, 1]).all()
+    assert np.isnan(reverse(invalid)["density"][0, 0, 2])

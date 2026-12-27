@@ -121,3 +121,28 @@ def test_streamed_thermal_balance_in_every_cell(oblique, restart, layout):
         derivative = jax.jit(jax.grad(lambda t: (solve(t)[0] * weights).sum()))(temperature)
         np.testing.assert_allclose(derivative, weights.sum() * expected_upper * (1 - expected_upper)
                                    * excitation / temperature, rtol=1e-8)
+
+
+@pytest.mark.parametrize("fail_primal", [True, False])
+def test_exhausted_cartesian_solve_invalidates_both_derivatives(fail_primal):
+    """A converged primal alone cannot certify a one-vector Krylov solve."""
+    density = np.geomspace(50., 2000., 6).reshape(2, 1, 3)
+    temperature = np.linspace(6., 16., 6).reshape(density.shape)
+    limits = ({"max_iterations": 1} if fail_primal else
+              {"linear_max_iterations": 1, "krylov_restart": 1, "linear_tolerance": 1e-11})
+
+    def solve(scale):
+        solution = solve_nonlocal_cartesian(
+            [0., 5.53], [1., 3.], [1], [0], [115.271e9], [7.2e-8],
+            np.array([[0., 0.], [1e-7, 0.]]), density * scale, 90., temperature,
+            channel_velocity_m_s=np.linspace(-800., 800., 41),
+            directions=np.array([[.6, 0., .8], [-.6, 0., -.8]]), angle_weights=np.ones(2),
+            cell_size_m=1e14, **limits,
+        )
+        return solution.fractions[..., 1].sum(), solution.converged
+
+    value, tangent, valid = jax.jit(lambda s: jax.jvp(solve, (s,), (1.,), has_aux=True))(1.)
+    adjoint = jax.jit(jax.grad(lambda s: solve(s)[0]))(1.)
+    assert bool(valid) == (not fail_primal)
+    assert bool(np.isfinite(value)) == bool(valid)
+    assert np.isnan(tangent) and np.isnan(adjoint)
