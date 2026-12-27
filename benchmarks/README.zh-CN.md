@@ -31,7 +31,7 @@ python benchmarks/scientific_stress.py --strict \
 
 [M23 CATS CO](milestones.zh-CN.md#m23-co) 固定视场，检验三视角积分强度及其丰度响应对能级数、角度、频谱和空间分辨率的敏感性。 · [规模、科学精度与硬件开销](cats_co_scale.zh-CN.md)
 
-[对齐颗粒单星照明细化实验](aligned_refinement.md)利用均匀介质的独立 FFT 参考解，区分原生偏振图及其导数的角度与空间误差。
+[对齐颗粒单星照明细化实验](aligned_refinement.md)利用均匀介质的独立 FFT 参考解，区分原生偏振图及其导数的角度与空间误差。 [双星遮蔽和内嵌点源的能量检验](aligned_shadow.md)
 
 ## 外部软件对照
 
