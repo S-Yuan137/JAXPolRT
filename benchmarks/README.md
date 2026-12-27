@@ -31,6 +31,8 @@ See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO trans
 
 [M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution. · [Grid size, accuracy and hardware costs](cats_co_scale.md)
 
+[Aligned-star refinement](aligned_refinement.md) separates angular and spatial errors in native polarized images and their derivatives using a homogeneous FFT reference.
+
 ## External comparisons
 
 | Reference | What to run | What the comparison tests |
