@@ -112,6 +112,8 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
                 "or illumination_scattering_cosine and illumination_mueller_matrix in the scene arrays"
             )
         cosine, matrix = validate_mueller_table(cosine, matrix)
+        # Keep a snapshot even if the caller later edits the scene in place.
+        cosine = cosine.copy()
         if matrix.ndim == 4 and matrix.shape[0] not in (1, len(model.frequencies_hz)):
             raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
     if model.directions is None:
@@ -213,10 +215,9 @@ def _unpolarized(intensity):
 def _mueller_inputs(prepared, fields, dtype):
     if prepared.scattering_cosine is None:
         return None, None
-    if "illumination_scattering_cosine" in fields:
-        cosine = fields["illumination_scattering_cosine"]
-        if not isinstance(cosine, Tracer) and not np.array_equal(cosine, prepared.scattering_cosine):
-            raise ValueError("rebuild illumination geometry after changing the scattering cosine nodes")
+    cosine = fields.get("illumination_scattering_cosine", prepared.scattering_cosine)
+    if not isinstance(cosine, Tracer) and not np.array_equal(cosine, prepared.scattering_cosine):
+        raise ValueError("rebuild illumination geometry after changing the scattering cosine nodes")
     nodes = np.asarray(prepared.scattering_cosine, dtype=np.dtype(dtype))
     if np.any(np.diff(nodes) <= 0):
         raise ValueError("scattering cosine nodes must remain distinct in the run precision. Use float64.")
@@ -228,7 +229,13 @@ def _mueller_inputs(prepared, fields, dtype):
     bands = len(prepared.model.frequencies_hz)
     if tables.ndim == 4 and tables.shape[0] not in (1, bands):
         raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
-    return jnp.asarray(nodes), jnp.broadcast_to(tables.astype(dtype), (bands, nodes.size, 4, 4))
+    tables = tables.astype(dtype)
+    if isinstance(cosine, Tracer):
+        # Never interpret a replacement table on stale nodes under jit.
+        # Multiplication invalidates the table tangent as well as its value.
+        matches = jnp.array_equal(cosine, prepared.scattering_cosine)
+        tables *= jnp.where(matches, 1., jnp.nan)
+    return jnp.asarray(nodes), jnp.broadcast_to(tables, (bands, nodes.size, 4, 4))
 
 
 def _volume_incident(faces, prepared):
