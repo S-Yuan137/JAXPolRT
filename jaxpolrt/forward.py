@@ -17,6 +17,7 @@ import numpy as np
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
+from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
 from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
 from .coupled import _planck_boundary, _render_triplet_channel
 from .dust import _render_thermal_dust_pair, render_thermal_dust
@@ -49,10 +50,13 @@ class _NonlocalGeometry:
     spacing: np.ndarray
     directions: np.ndarray
     weights: np.ndarray
+    chord_paths: RayPaths | _ChordPaths | None = None
 
     @cached_property
-    def paths(self) -> RayPaths:
-        """Materialize explicit paths when requested by callers comparing geometry."""
+    def paths(self) -> RayPaths | _ChordPaths:
+        """Prepared chord paths, or materialized central rays for comparisons."""
+        if self.chord_paths is not None:
+            return self.chord_paths
         return cell_center_ray_paths(self.shape, self.spacing, self.directions)
 
 
@@ -134,8 +138,8 @@ def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayL
     """Prepare fixed open-boundary geometry for each configured non-local line group.
 
     Supply the same SI fields and configuration as render_forward. Models
-    with identical angular rules share directions and weights. Call outside JIT and reuse
-    until the cloud grid or excitation angular rule changes.
+    with identical angular and chord rules share geometry. Call outside JIT
+    and rebuild after changing grid or excitation settings.
     """
     lines = tuple(line for line in config.lines if line.mode in _NONLOCAL_LINE_MODES)
     if not lines:
@@ -145,6 +149,7 @@ def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayL
     shape, spacing = _grid(np.shape(fields["density"]), _cell_size_value(config, fields))
     rules = {}
     geometries = {}
+    quadratures = {}
     for line in lines:
         settings = line.nonlocal_excitation
         key = (settings.polar_order, settings.azimuth_count, settings.directions, settings.weights_sr)
@@ -162,7 +167,15 @@ def prepare_nonlocal_geometry(config: ForwardConfig, fields: Mapping[str, ArrayL
                 directions = np.asarray(settings.directions, dtype=np.float64)
                 weights = np.asarray(settings.weights_sr, dtype=np.float64)
             rules[key] = directions, weights
-        geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *rules[key])
+        if settings.chord_order == 1 and settings.chord_layout == "compact":
+            geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *rules[key])
+            continue
+        selection = key, settings.chord_order, settings.chord_layout
+        if selection not in quadratures:
+            quadratures[selection] = prepare_chord_quadrature(
+                shape, spacing, *rules[key], order=settings.chord_order, layout=settings.chord_layout,
+            )
+        geometries[line.name] = _NonlocalGeometry(settings, shape, spacing, *quadratures[selection])
     return geometries
 
 

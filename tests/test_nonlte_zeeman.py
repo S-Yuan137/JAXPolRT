@@ -1,7 +1,8 @@
 """File-backed Zeeman camera regressions with prescribed non-LTE populations."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -410,3 +411,93 @@ output = "result.npz"
     cotangent = np.broadcast_to([0.5, 0.2, -0.1, 0.4], expected.shape)
     reverse = jax.vjp(observe, nominal)[1](cotangent)[0]
     np.testing.assert_allclose(reverse, np.sum(cotangent * expected), rtol=2e-7, atol=4e-9)
+
+
+def test_grouped_nonlocal_zeeman_cli_matches_explicit_chords(tmp_path, monkeypatch):
+    """Polarized observation of unsplit two-level excitation on a mixed ray rule."""
+    from jaxpolrt import config_from_mapping, config_to_mapping, prepare_nonlocal_geometry
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from benchmarks.cats_co_oblique_grid import paths_for
+
+    line = _OH[0]
+    _write_catalogs(tmp_path, "OH", 17, (0., line.frequency_hz / (100 * _C)), (5, 5), _OH)
+    with (tmp_path / "gas.dat").open("a", encoding="utf-8") as stream:
+        stream.write("1\n1 H2\n1\n1\n10\n1 2 1 3e-12\n")
+
+    shape = (2, 1, 3)
+    fields = {
+        "density": np.linspace(0., 4e-18, 6).reshape(shape),
+        "gas_temperature_k": np.linspace(9., 13., 6).reshape(shape),
+        "velocity": np.arange(18).reshape(*shape, 3) * 5.,
+        "magnetic_field": np.broadcast_to([2e-8, 1e-8, -1e-8], (*shape, 3)),
+        "velocity_covariance_m2_s2": np.array([[900., 0., 500.], [0., 400., 0.], [500., 0., 600.]]),
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    path = tmp_path / "scene.toml"
+    path.write_text(f"""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = [1e14, 2e14, 3e14]
+[lines.oh]
+mode = "zeeman_nonlocal"
+catalog = "gas.dat"
+zeeman_catalog = "splitting.dat"
+transitions = [3]
+levels = 2
+abundance_per_h2 = 1.5e-5
+micro_sigma_m_s = 42.0
+collider_fractions = {{ "1" = 1.0 }}
+[lines.oh.nonlocal_excitation]
+directions = [[0,0,1], [0,0,-1], [0.6,0,0.8], [-0.6,0,-0.8]]
+weights_sr = {[float(np.pi)] * 4}
+velocity_min_m_s = -700
+velocity_max_m_s = 700
+channels = 41
+ray_batch_size = 5
+chord_order = 2
+[observation]
+los_axis = "-z"
+line_velocity_min_m_s = -350
+line_velocity_max_m_s = 350
+line_channels = 17
+[run]
+precision = "float64"
+output = "result.npz"
+""", encoding="utf-8")
+    override = 'lines.oh.nonlocal_excitation.chord_layout="grouped"'
+    main(["forward", "--config", str(path), "--set", override])
+    config = load_config(path, (override,))
+    assert config_from_mapping(config_to_mapping(config)) == config
+    geometry = prepare_nonlocal_geometry(config, fields)["oh"]
+    directions, weights, paths = paths_for(geometry.shape, geometry.spacing, geometry.directions, geometry.weights, 2)
+    catalogs = prepare_line_catalogs(config)
+
+    explicit = replace(geometry, directions=directions, weights=weights, chord_paths=paths)
+    expected = render_forward(config, fields, line_catalogs=catalogs, nonlocal_geometry={"oh": explicit})
+    with np.load(tmp_path / "result.npz") as result:
+        settings = json.loads(result["metadata_json"].item())["config"]["lines"]["oh"]["nonlocal_excitation"]
+        assert (settings["chord_order"], settings["chord_layout"]) == (2, "grouped")
+        assert result["line_oh_excitation_converged"].item()
+        assert np.all(np.max(abs(result["line_oh_iquv"]), axis=(0, 1, 2)) > 0)
+        for name in ("line_oh_population_fraction", "line_oh_iquv"):
+            np.testing.assert_allclose(result[name], expected[name], rtol=1e-8, atol=1e-36)
+
+    # Hold the geometry fixed. Perturb the xz covariance symmetrically
+    # inside the positive definite cone. A -z camera has no direct xz
+    # contribution, so this response must come through the oblique rates.
+    def observe(scale):
+        covariance = fields["velocity_covariance_m2_s2"]
+        diagonal = np.diag(np.diag(covariance))
+        scene = dict(fields, velocity_covariance_m2_s2=diagonal + scale * (covariance - diagonal))
+        output = render_forward(config, scene, line_catalogs=catalogs, nonlocal_geometry={"oh": geometry})
+        return output["line_oh_iquv"][:, 1, 0, 3].sum() * 1e24
+
+    evaluate = jax.jit(observe)
+    h = 1e-3
+    fd = (evaluate(1. + h) - evaluate(1. - h)) / (2 * h)
+    assert np.isfinite(fd) and abs(fd) > 0
+    tangent = jax.jit(lambda s: jax.jvp(observe, (s,), (1.,))[1])(1.)
+    adjoint = jax.jit(jax.grad(observe))(1.)
+    np.testing.assert_allclose([tangent, adjoint], fd, rtol=1e-5)

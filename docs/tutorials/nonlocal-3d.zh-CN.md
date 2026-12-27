@@ -130,6 +130,15 @@ jaxpolrt forward --config examples/nonlocal_cartesian.toml \
 
 对比基础和加密输出的 `line_co_population_fraction` 和 `view_pz__line_co_contrast_iquv`。若要分别估计角度误差和谱采样误差，每次只加密其中一个网格。体素中心激发规则在每个离散方向上，沿贯穿体素中心的均匀弦做精确传输积分。体素内平均强度的横向变化由这条中心弦取样，因此单体素内梯度较大时还要提高空间分辨率。
 
+保持角度规则和相机不变，单独改变体素内求积。去掉布局覆盖可对照同阶的紧凑展开格式。
+
+```bash
+jaxpolrt forward --config examples/nonlocal_cartesian.toml \
+  --set lines.co.nonlocal_excitation.chord_order=2 \
+  --set 'lines.co.nonlocal_excitation.chord_layout="grouped"' \
+  --set 'run.output="../build/nonlocal_cartesian/chords.npz"'
+```
+
 若要和局部逃逸概率闭合对比，可保持材料与相机设置并指定局部速度相干长度。本例取一个体素间距进行对照。长度的选择会影响局部解。
 
 ```sh

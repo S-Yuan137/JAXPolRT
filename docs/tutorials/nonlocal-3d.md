@@ -130,6 +130,15 @@ jaxpolrt forward --config examples/nonlocal_cartesian.toml \
 
 Compare the refined and basic `line_co_population_fraction` and `view_pz__line_co_contrast_iquv` arrays. To isolate angular and spectral errors, refine only one grid at a time. The cell-centered excitation rule uses exact transport along the central homogeneous chord of each voxel for each ordinate. The transverse variation of the mean intensity within a voxel is sampled by that chord, so spatial refinement is also necessary for a large gradient across one cell.
 
+To isolate within-cell quadrature, keep the angular rule and cameras fixed. Omit the layout override to compare the flattened compact representation at the same order.
+
+```bash
+jaxpolrt forward --config examples/nonlocal_cartesian.toml \
+  --set lines.co.nonlocal_excitation.chord_order=2 \
+  --set 'lines.co.nonlocal_excitation.chord_layout="grouped"' \
+  --set 'run.output="../build/nonlocal_cartesian/chords.npz"'
+```
+
 To compare with the local escape-probability closure, keep the material and camera settings and supply a local velocity-coherent length. The one-cell length below is a controlled comparison for this fixture. The choice of length affects the local result.
 
 ```sh

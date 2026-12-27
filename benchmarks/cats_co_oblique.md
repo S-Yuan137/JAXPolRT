@@ -14,7 +14,7 @@ $$
 
 For chords leaving through the opposite face, their length is $1/a_i$. The entrance rectangle has side lengths $1-a_j/a_i$ and $1-a_k/a_i$. Both sides must be positive for this chart to carry weight. Apply positive Gauss–Legendre quadrature to each chart. Order two integrates the total geometric weights exactly. Check transport and population responses separately. A strictly inactive coordinate can use its midpoint because the ray stays in one plane along that axis.
 
-Trace each chord upstream from its target cell. Store half of the local chord in the first path entry so the existing transport can integrate the full target chord analytically. Multiply each chord's weight by its direction's angular weight. Prepare geometry on the host and keep it fixed when differentiating with respect to abundance or material. Order one denotes the centre-crossing baseline. [Geometry](cats_co_oblique_grid.py) · [Transport and derivative tests](../tests/test_cats_co_oblique.py)
+Trace each chord upstream from its target cell. Store half of the local chord in the first path entry so the existing transport can integrate the full target chord analytically. Multiply each chord's weight by its direction's angular weight. Prepare geometry on the host and keep it fixed when differentiating with respect to abundance or material. Order one denotes the centre-crossing baseline. [Geometry](../jaxpolrt/chord_quadrature.py) · [Transport and derivative tests](../tests/test_cats_co_oblique.py)
 
 ## Independent absorber check
 
@@ -87,3 +87,31 @@ python -m benchmarks.cats_co_oblique --output-dir "$out" --model cats --order 2 
 python -m benchmarks.cats_co_oblique --output-dir "$out"
 python -m pytest -q tests/test_cats_co_oblique.py
 ```
+
+## Forward workflow check
+
+Use the [CATS inputs](../docs/tutorials/cats-co.md) with `python -m examples.cats_co_scene --size 4 --full-covariance`. In `examples/cats_co.toml`, under `lines.co.nonlocal_excitation`, set `channels = 65`, `ray_batch_size = 64`, `krylov_restart = 16`, `chord_order = 2` and `chord_layout = "grouped"`. Replace the two generated angular settings with the output below. Keep the other settings, including six levels and all three 129-channel views. Run `jaxpolrt forward --config examples/cats_co.toml` with a distinct output for each layout.
+
+```python
+import numpy as np
+from benchmarks.cats_co_oblique import rule
+
+d, w = rule(4)
+print("directions =", d.tolist())
+print("weights_sr =", (4 * np.pi * w).tolist())
+```
+
+The 4³ case took 39 updates with maximum relative balance error below 2.4e-11. Both coverage extrema were within 1e-14 of one. For the same rule, grouped versus flat compact and explicit paths agreed within 3e-15 in population fractions, native IQUV (scalar CO has zero QUV), integrated contrast maps and their abundance JVPs. Errors use maximum absolute difference divided by the maximum absolute reference per array. The explicit control shares the face quadrature and materializes all cell paths. The [OH regression](../tests/test_nonlte_zeeman.py) exercises nonzero QUV and differentiates an off-diagonal covariance through the oblique rates.
+
+Scale the abundance by s about one. The grouped derivative of mean −z CO(1–0) velocity-integrated contrast in SI units was 4.968329e-15 in forward and reverse mode (relative difference 9.4e-11). Fresh centered solves at steps 0.002 and 0.001 gave native cube JVP errors of 1.77e-6 and 4.42e-7. With **diagonal** fields and `rule(16)`, the grouped workflow matched the existing `python -m benchmarks.cats_co_oblique --model cats --size 4 --angles 16 --order 2 --compact` fractions, integrated maps and both JVPs within 6e-15. These checks test implementation parity at fixed sampling. They do not establish spatial or angular convergence.
+
+JAX 0.12.1 FP64, one CPU core per process. [Timing helper](cats_co_memory.py) on JIT render returning all three cubes, integrated maps, populations and solver diagnostics with prepared geometry and scalar abundance scale. Seconds exclude host preparation and file I/O. Warm calls are synchronized. Template bytes exclude angular arrays. Temporary bytes are compiler estimates for the primal. CPU allocator peaks were unavailable. Process RSS includes compilation and derivative checks and is therefore not comparable across different check sets.
+
+| Four directions | Path bytes | Lower / compile | First | Warm | JVP warm | Temp bytes |
+| --- | ---: | --- | ---: | --- | --- | ---: |
+| Streamed centre | 0 | 1.35 / 6.70 | 0.078 | 0.071 / 0.082 | — | 1094192 |
+| Explicit order 2 | 602112 | 0.81 / 5.34 | 2.34 | 2.32 / 2.30 | 6.64 / 6.38 | 1091920 |
+| Compact order 2 | 26320 | 0.99 / 6.61 | 1.89 | 2.01 / 1.99 | 5.47 / 5.34 | 1089608 |
+| Grouped order 2 | 27216 | 1.24 / 6.43 | 1.28 | 1.22 / 1.17 | 3.80 / 3.92 | 1138160 |
+
+The four-direction grouped process peaked at 880736 KiB including reverse mode (7.22 / 7.21 s warm) and finite differences. The 16-direction diagonal case took 5.85 / 5.48 s warm and 16.15 / 17.05 s for its JVP. Higher-order quadrature can multiply the cost even when grouping helps. The central rule remains the default.

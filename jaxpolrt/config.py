@@ -162,6 +162,8 @@ class NonlocalExcitationConfig:
     linear_tolerance: float | None = None
     spectral_batch_size: int = 64
     krylov_restart: int | None = None
+    chord_order: int = 1
+    chord_layout: str = "compact"
 
 
 @dataclass(frozen=True)
@@ -639,7 +641,14 @@ def _nonlocal_excitation_config(settings, section):
     coverage = _number(values.get("minimum_profile_coverage", 0.995), f"{section}.minimum_profile_coverage", minimum=0)
     if coverage > 1:
         raise ValueError(f"{section}.minimum_profile_coverage must be at most 1")
+    order = _integer(values.get("chord_order", 1), f"{section}.chord_order", minimum=1)
+    layout = _choice(values.get("chord_layout", "compact"), f"{section}.chord_layout", ("compact", "grouped"))
+    if order > 6:
+        raise ValueError(f"{section}.chord_order must be at most 6")
+    if layout == "grouped" and order == 1:
+        raise ValueError(f"{section}.chord_layout=grouped requires chord_order >= 2")
     return NonlocalExcitationConfig(
+        chord_order=order, chord_layout=layout,
         velocity_min_m_s=lower, velocity_max_m_s=upper, channels=channels,
         polar_order=_integer(values.get("polar_order", 4), f"{section}.polar_order", minimum=1),
         azimuth_count=_integer(values.get("azimuth_count", 8), f"{section}.azimuth_count", minimum=1),

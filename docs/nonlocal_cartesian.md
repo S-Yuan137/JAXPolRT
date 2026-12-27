@@ -25,7 +25,26 @@ Each row of `directions` is a unit photon propagation vector $\hat{\boldsymbol n
 
 `cell_center_ray_paths(shape, cell_size, directions)` supplies the near-to-far path from each cell centre backward to the illuminated box face. Its two arrays, `cell_index` and `length`, have shape `(angle, nx*ny*nz, segment)`. Lengths are in metres, and zero-length padding carries no optical depth or emissivity. The first segment runs from the target centre to the upstream face of that voxel. Its length is one half of the central chord, since the voxel is a box and the ray goes through its centre.
 
-For each target and direction the solver propagates from the boundary through the remote segments to the entrance of the target chord. It then integrates the mean intensity **exactly along the full central chord** under the constant-coefficient transfer equation. This uses one characteristic through the centre per voxel and direction. A full voxel-volume mean would also integrate over the impact parameters of parallel rays. In a general three-dimensional field, the difference is part of the spatial discretization error. For a plane-parallel layer with lateral widths large enough that every sampled upstream ray crosses only the $z$ boundaries, the central chords span the same layer segments as the plane-parallel solver. Match the directions and spectral quadrature when comparing the two discretizations.
+By default, for each target and direction the solver propagates from the boundary through the remote segments to the entrance of the target chord. It then integrates the mean intensity **exactly along the full central chord** under the constant-coefficient transfer equation. This uses one characteristic through the centre per voxel and direction. A full voxel-volume mean would also integrate over the impact parameters of parallel rays. In a general three-dimensional field, the difference is part of the spatial discretization error. For a plane-parallel layer with lateral widths large enough that every sampled upstream ray crosses only the $z$ boundaries, the central chords span the same layer segments as the plane-parallel solver. Match the directions and spectral quadrature when comparing the two discretizations.
+
+### Optional volume quadrature
+
+For orders 2–6 the solver samples parallel chords over pairs of entry and exit faces using positive Gauss–Legendre weights. Each chord receives a volume weight proportional to projected area times length. Each direction retains its total solid angle. The same photon direction sets the Doppler shift and projected variance $n^T\Sigma n$ for all its chords. Only the scalar excitation changes. Camera rays, apertures, boundary temperature and the piecewise-constant gas stay fixed. Increasing order cannot restore unresolved structure. Check spatial, angular, chord and spectral refinements separately.
+
+For the low-level solver build geometry on the host before JIT. Use all three outputs together and omit `cell_size_m` from the solve. Rebuild when grid, directions, weights, order or layout change.
+
+```python
+from jaxpolrt import prepare_chord_quadrature, solve_nonlocal_cartesian
+
+rays, weights, paths = prepare_chord_quadrature(
+    shape, cell_size_m, directions, weights_sr, order=2, layout="grouped",
+)
+solution = solve_nonlocal_cartesian(
+    **material_and_spectrum, directions=rays, angle_weights=weights, paths=paths,
+)
+```
+
+At order $q$ each direction has at most $7q^2$ chords. Compact paths store one upstream sequence per chord, with at most $n_x+n_y+n_z$ segments, independent of target count. Grouping pads to the largest chord count with zero probability. Each target–chord pair consumes one lane of `ray_batch_size`, with up to four chords per tile. This limit does not cap host template storage, full-grid profiles or derivative workspaces. Start at order two with a small angular rule. [Geometry checks](../benchmarks/cats_co_oblique.md)
 
 ## Line profile and spectral coverage
 
@@ -186,6 +205,8 @@ The `[lines.<name>.nonlocal_excitation]` table is required for `mode = "nonlocal
 | `polar_order`, `azimuth_count` | `4`, `8` | Gauss–Legendre nodes in direction cosine and uniform azimuths over the full sphere. |
 | `directions`, `weights_sr` | Generated rule | Optional paired arrays of unit XYZ directions and strictly positive weights summing to $4\pi$. The pair overrides the generated rule. |
 | `ray_batch_size` | `64` | Maximum number of target rays in a spectral transport block. |
+| `chord_order` | `1` | Integer 1–6. One streams the central chord. Higher orders integrate transverse positions inside each target voxel. |
+| `chord_layout` | `"compact"` | Flatten chords into the angle axis or use `"grouped"` (order ≥ 2) to reuse each direction's profile. |
 | `spectral_batch_size` | `64` | Maximum excitation channels per profile and transport tile. The full grid and quadrature weights are retained. |
 | `minimum_profile_coverage` | `0.995` | Lower endpoint of the profile area acceptance interval. The upper endpoint is `2 - minimum_profile_coverage`. |
 | `max_iterations` | `500` | Maximum number of global population iterations. |

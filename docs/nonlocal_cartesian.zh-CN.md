@@ -25,7 +25,26 @@ $$
 
 `cell_center_ray_paths(shape, cell_size, directions)` 从每个体素中心逆光追踪到来光侧边界，提供由近及远的路径。返回数组 `cell_index` 和 `length` 的形状均为 `(angle, nx*ny*nz, segment)`。长度以 m 为单位，零长度填充不贡献光学深度和发射。首段从目标体素中心到来光侧体素面，长度为中央弦长的一半，因为射线经过长方体体素的中心。
 
-对每个目标和方向，求解器先从边界穿过远端线段传播辐射，直至目标体素中央弦的入口。随后在系数恒定的传输方程下，**精确积分整条中央弦上的平均强度**。每个体素、每个方向使用一条穿过中心的特征线。完整体积平均还需对平行射线的横向位置积分。对一般三维场，两种平均的差异属于空间离散误差。在横向足够宽的平行平面层中，如果所有采样射线只穿过 $z$ 向边界，中央弦和一维平行平面求解器覆盖相同的层内线段。比较两种离散时应使用一致的方向和谱求积。
+默认情况下，对每个目标和方向，求解器先从边界穿过远端线段传播辐射，直至目标体素中央弦的入口。随后在系数恒定的传输方程下，**精确积分整条中央弦上的平均强度**。每个体素、每个方向使用一条穿过中心的特征线。完整体积平均还需对平行射线的横向位置积分。对一般三维场，两种平均的差异属于空间离散误差。在横向足够宽的平行平面层中，如果所有采样射线只穿过 $z$ 向边界，中央弦和一维平行平面求解器覆盖相同的层内线段。比较两种离散时应使用一致的方向和谱求积。
+
+### 可选体积求积
+
+2–6 阶在入射面与出射面配对的区域上用正权 Gauss–Legendre 求积采样平行弦。体积权重按投影面积乘弦长分配，每个方向的总立体角保持不变。同一方向的弦使用相同的光子传播方向计算多普勒频移和投影方差 $n^T\Sigma n$。该选项仅改变标量激发求积，相机射线、孔径、边界温度和分片常数气体场保持不变。提高阶数无法恢复未分辨结构。空间、角度、弦阶数和谱采样需分别检验。
+
+底层求解时，在 JIT 外的主机上构建几何，三个返回值一起传入，求解时省略 `cell_size_m`。网格、方向、权重、阶数或布局改变后需重建。
+
+```python
+from jaxpolrt import prepare_chord_quadrature, solve_nonlocal_cartesian
+
+rays, weights, paths = prepare_chord_quadrature(
+    shape, cell_size_m, directions, weights_sr, order=2, layout="grouped",
+)
+solution = solve_nonlocal_cartesian(
+    **material_and_spectrum, directions=rays, angle_weights=weights, paths=paths,
+)
+```
+
+阶数 $q$ 下每方向至多有 $7q^2$ 条弦。紧凑格式每弦只存一条上游序列，长度至多 $n_x+n_y+n_z$ 段，无需逐目标复制。分组格式按最大弦数补零权重。每个目标与弦的组合占用 `ray_batch_size` 的一个名额，每块至多并排计算四条弦。该上限不约束主机模板、全网格线型或求导工作区内存。建议先用二阶和少量方向。[几何验证](../benchmarks/cats_co_oblique.zh-CN.md)
 
 ## 线型与频率覆盖
 
@@ -186,6 +205,8 @@ print(solution.fractions.shape)
 | `polar_order`、`azimuth_count` | `4`、`8` | 球面上的 Gauss–Legendre 方向余弦节点数和均匀方位角数。 |
 | `directions`、`weights_sr` | 自动生成规则 | 可选的一对数组，含单位 XYZ 方向与严格为正、总和为 $4\pi$ 的立体角权重。两者一起提供时覆盖自动生成规则。 |
 | `ray_batch_size` | `64` | 一次谱传输块中的目标射线数上限。 |
+| `chord_order` | `1` | 整数 1–6。1 沿中央弦分块传输，更高阶在每个目标体素内对横向位置求积。 |
+| `chord_layout` | `"compact"` | 默认把弦展开到角度轴。阶数 ≥ 2 时可选 `"grouped"`，同方向的弦共享线型。 |
 | `spectral_batch_size` | `64` | 一次线型与传输块使用的最多激发通道数。保留完整求积网格和积分权重。 |
 | `minimum_profile_coverage` | `0.995` | 线型面积允许区间的下端点。上端点为 `2 - minimum_profile_coverage`。 |
 | `max_iterations` | `500` | 全局布居迭代次数上限。 |

@@ -83,7 +83,10 @@ def solve_nonlocal_cartesian(
     Alternatively pass explicit ``paths`` from ``cell_center_ray_paths`` in
     the unit photon direction order. The first segment of each explicit path
     is the upstream half chord of its target voxel. Angle weights are
-    positive and normalized internally. The strictly increasing spectral
+    positive and normalized internally. For volume quadrature supply the
+    directions, angle_weights and paths returned together by
+    prepare_chord_quadrature, omitting cell_size_m.
+    The strictly increasing spectral
     samples have frequency detuning ``frequency_hz * channel_velocity_m_s/c``
     for each line. The line centre is shifted by the material velocity
     projected along the photon propagation direction. Every incoming face

@@ -8,7 +8,7 @@ import jax
 import numpy as np
 import pytest
 
-from jaxpolrt import solve_nonlocal_cartesian
+from jaxpolrt import load_config, prepare_chord_quadrature, prepare_nonlocal_geometry, solve_nonlocal_cartesian
 from jaxpolrt.workflow import main
 
 
@@ -53,8 +53,28 @@ def test_nonlocal_tutorial_archives_two_views_and_rejects_an_unresolved_grid(tmp
     assert not rejected.exists()
 
 
-@pytest.mark.parametrize(("oblique", "restart"), [(False, None), (True, None), (True, 8)])
-def test_streamed_thermal_balance_in_every_cell(oblique, restart):
+def test_chord_settings_and_default_geometry():
+    path = Path(__file__).resolve().parents[1] / "examples" / "nonlocal_cartesian.toml"
+    fields = {"density": np.ones((2, 1, 3)), "cell_size_m": 1.}
+    assert prepare_nonlocal_geometry(load_config(path), fields)["co"].chord_paths is None
+    for setting in ("chord_order=0", "chord_order=7", "chord_order=true", "chord_order=2.5",
+                    'chord_layout="explicit"', 'chord_layout="grouped"'):
+        with pytest.raises(ValueError, match="chord_"):
+            load_config(path, ["lines.co.nonlocal_excitation." + setting])
+
+    rule = ((2, 1, 3), 1., [[1., 2., 3.]], [1.])
+    for order, layout in ((1, "grouped"), (2, "explicit"), (7, "compact"), (True, "compact")):
+        with pytest.raises(ValueError, match="order|layout"):
+            prepare_chord_quadrature(*rule, order=order, layout=layout)
+    geometry = prepare_nonlocal_geometry(load_config(path, ["lines.co.nonlocal_excitation.chord_order=2"]), fields)
+    assert geometry["co"].directions.shape[0] > 12
+    np.testing.assert_allclose(geometry["co"].weights.sum(), 4 * np.pi)
+
+
+@pytest.mark.parametrize(("oblique", "restart", "layout"), [
+    (False, None, None), (True, None, None), (True, 8, None), (True, 8, "compact"), (True, 8, "grouped"),
+])
+def test_streamed_thermal_balance_in_every_cell(oblique, restart, layout):
     """Detailed balance fixes both the level ratio and the photon occupation."""
     # A two-level CO-like molecule in a Planck bath. Check the faces and
     # interior, including partial batches of rays and frequency channels.
@@ -65,12 +85,21 @@ def test_streamed_thermal_balance_in_every_cell(oblique, restart):
     vectors /= np.linalg.norm(vectors, axis=-1, keepdims=True)
     directions = np.concatenate((vectors, -vectors))
 
+    spacing = np.array([2., 3., 4.]) * 1e14
+    weights_sr = np.ones(6)
+    geometry = {"cell_size_m": spacing}
+    if layout:
+        directions, weights_sr, paths = prepare_chord_quadrature(
+            density.shape, spacing, directions, weights_sr, order=2, layout=layout,
+        )
+        geometry = {"paths": paths}
+
     def solve(temperature):
         solution = solve_nonlocal_cartesian(
             [0., spacing_k], [1., 3.], [1], [0], [frequency], [7.2e-8],
             np.array([[0., 0.], [1e-7, 0.]]), density, 90., temperature,
             background_temperature_k=temperature, channel_velocity_m_s=np.linspace(-800., 800., 41),
-            directions=directions, angle_weights=np.ones(6), cell_size_m=np.array([2., 3., 4.]) * 1e14,
+            directions=directions, angle_weights=weights_sr, **geometry,
             ray_batch_size=5, spectral_batch_size=17, krylov_restart=restart,
         )
         return solution.fractions[..., 1], solution.mean_photon_occupation[..., 0]
