@@ -90,13 +90,12 @@ def _component_shifts(line, degeneracy):
                            for m, n in pairs if m - n == branch]) for branch in (0, 1, -1))
 
 
-def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, population, micro, ds, channels, incident):
-    expm = pytest.importorskip("scipy.linalg").expm
+def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, population, micro, ds, channels, incident,
+                        *, dust=None):
     wofz = pytest.importorskip("scipy.special").wofz
-    intensity_scale = np.max(incident[:, 0])
-    state = np.column_stack((incident / intensity_scale, np.ones(len(channels))))
-    depth = []
-    for t, v, b, levels in zip(temperature, velocity, field, population, strict=True):
+    layers = []
+    lengths = np.broadcast_to(ds, (len(temperature),))
+    for i, (t, v, b, levels) in enumerate(zip(temperature, velocity, field, population, strict=True)):
         angle = _projected_dipoles(b)
         opacity = np.zeros((len(channels), 4), complex)
         emissivity = np.zeros((len(channels), 4))
@@ -122,6 +121,19 @@ def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, p
             spontaneous = _H * frequency / (4 * np.pi) * line.einstein_a_s * levels[upper]
             opacity += extinction * projected
             emissivity += spontaneous * projected.real
+        if dust is not None:
+            opacity += dust[i][0]
+            emissivity += dust[i][1]
+        layers.append((lengths[i], opacity, emissivity))
+    return _ordered_reference(layers, incident)
+
+
+def _ordered_reference(layers, incident):
+    expm = pytest.importorskip("scipy.linalg").expm
+    intensity_scale = np.max(incident[:, 0])
+    state = np.column_stack((incident / intensity_scale, np.ones(len(incident))))
+    depth = []
+    for ds, opacity, emissivity in layers:
         for channel, (vector, emission) in enumerate(zip(opacity, emissivity, strict=True)):
             eta_i, eta_q, eta_u, eta_v = vector.real
             rho_q, rho_u, rho_v = vector.imag[1:]
@@ -640,3 +652,153 @@ output = "result.npz"
     assert not ok and np.isnan(bad[:, 1, 1]).all()
     assert np.isnan(tangent(invalid, dict(zero, density=local))[:, 1, 1]).all()
     assert np.isnan(reverse(invalid)["density"][0, 0, 2])
+
+
+def test_oblique_oh_with_aligned_dust(tmp_path):
+    """One ordered ray through six cells, with a polarized camera boundary."""
+    from jaxpolrt import prepare_forward_camera
+
+    rest = _OH[0].frequency_hz
+    _write_catalogs(tmp_path, "OH", 17, (0., rest / (100 * _C)), (5, 5), _OH)
+    x, y, z = np.indices((3, 2, 3), dtype=float)
+    channels = np.linspace(-350., 350., 9)
+    frequency = rest * (1 - channels / _C)
+    bath = 2 * _H * frequency**3 / (_C**2 * np.expm1(_H * frequency / (_K * 6.3)))
+    incident = bath[:, None] * [1., .12, -.10, .06]
+    fields = {
+        "density": (1 + .4 * x + .2 * y + .1 * z) * 1e-15,
+        "gas_temperature_k": 9 + 3 * x + y + z,
+        "dust_temperature_k": 26 - 5 * z + 2 * y,
+        "dust_alignment": .3 + .2 * x + .1 * y,
+        "velocity": np.stack((50 * y - 10, 40 * x, 80 * z - 90), axis=-1),
+        "magnetic_field": np.stack((1.5 - x, 1 + .4 * z, 1.2 - 2 * y), axis=-1) * 2e-8,
+        "mol_populations_m3": np.stack((2500 + 200 * x, 2200 - 100 * y), axis=-1),
+        "mol_boundary_iquv": incident,
+    }
+    np.savez(tmp_path / "scene.npz", **fields)
+    path = tmp_path / "scene.toml"
+    path.write_text(f"""
+[input]
+format = "npz"
+path = "scene.npz"
+cell_size_m = 1e14
+[dust]
+kappa_i_m2_kg = 1.2
+kappa_p_m2_kg = 0.6
+background_temperature_k = 6.3
+[zeeman]
+rest_frequency_hz = {rest}
+coefficient_hz_per_t = 9.81e9
+sigma_velocity_m_s = 85
+integrated_extinction_hz_m2_kg = 1800
+dust_kappa_i_m2_kg = 1.2
+dust_kappa_p_m2_kg = 0.6
+background_temperature_k = 6.3
+[lines.mol]
+mode = "zeeman_populations"
+catalog = "gas.dat"
+zeeman_catalog = "splitting.dat"
+transitions = [3]
+micro_sigma_m_s = 53
+dust_kappa_i_m2_kg = 1.2
+dust_kappa_p_m2_kg = 0.6
+[observation]
+line_velocity_min_m_s = -350
+line_velocity_max_m_s = 350
+line_channels = 9
+dust_frequencies_hz = [{rest}]
+output_contrast = true
+[observation.oblique]
+los_direction = [-2, -1, -3]
+sky_up = [0, 1, 0]
+image_shape = [1, 1]
+subpixels = 1
+[run]
+precision = "float64"
+channel_batch_size = 4
+output = "result.npz"
+""", encoding="utf-8")
+
+    # Central ray x=2z/3, y=z/3. Intersections at z = ±3/4, ±1/2, 0
+    # in cell units. Photon travels toward increasing z. +Q along sky x.
+    cells = ([0, 1, 1, 1, 1, 2], [0, 0, 0, 1, 1, 1], [0, 0, 1, 1, 2, 2])
+    lengths = np.array([.75, .25, .5, .5, .25, .75]) * 1e14 * np.sqrt(14) / 3
+    basis = np.array([[3, 0, -2], [-2, 13, -3], [2, 1, 3]]) / np.sqrt([[13], [182], [14]])
+    scale = bath.max()
+
+    field = fields["magnetic_field"][cells] @ basis.T
+    velocity = fields["velocity"][cells] @ basis[2]
+    temperature = fields["gas_temperature_k"][cells]
+    density = fields["density"][cells]
+
+    def planck(t):
+        return 2 * _H * frequency**3 / (_C**2 * np.expm1(_H * frequency / (_K * t)))
+
+    dust, triplet = [], []
+    for i, b in enumerate(field):
+        bx, by, _ = b / np.linalg.norm(b)
+        pol = .6 * fields["dust_alignment"][cells][i]
+        eta = density[i] * np.array([1.2, pol * (by**2 - bx**2), -2 * pol * bx * by, 0.])
+        emission = planck(fields["dust_temperature_k"][cells][i])[:, None] * eta
+        dust.append((eta, emission))
+
+        # The normal triplet uses a Planck boundary and no dispersion.
+        # Positive photon-frame Bz puts the +V component at higher frequency.
+        sigma = 85 * rest / _C
+        shifts = 9.81e9 * np.linalg.norm(b) * np.array([0., 1., -1.])
+        offset = -(channels + velocity[i])[:, None] * rest / _C - shifts
+        profiles = np.exp(-.5 * (offset / sigma)**2) / (np.sqrt(2 * np.pi) * sigma)
+        line = 1800 * density[i] * (profiles @ _projected_dipoles(b))
+        triplet.append((lengths[i], line + eta, line * planck(temperature[i])[:, None] + emission))
+
+    def reference(order):
+        return _reference_spectrum(
+            _OH, (5, 5), 17 * _AMU, temperature[order], velocity[order], field[order],
+            fields["mol_populations_m3"][cells][order], 53., lengths[order], channels, incident, dust=dust[order],
+        )[0]
+
+    expected = reference(slice(None))
+    assert np.max(abs(expected - reference(slice(None, None, -1)))) > .01 * scale
+    unpolarized = bath[:, None] * [1., 0., 0., 0.]
+    normal, _ = _ordered_reference(triplet, unpolarized)
+    dust_layers = [(length, eta[None], emission[4:5]) for length, (eta, emission) in zip(lengths, dust, strict=True)]
+    continuum, _ = _ordered_reference(dust_layers, unpolarized[4:5])
+
+    main(["forward", "--config", str(path)])
+    with np.load(tmp_path / "result.npz", allow_pickle=False) as archive:
+        for stem, contrast, boundary in (("line_mol", expected, incident), ("zeeman", normal, unpolarized),
+                                         ("dust", continuum, unpolarized[4:5])):
+            for suffix, target in (("_iquv", contrast + boundary), ("_contrast_iquv", contrast)):
+                actual = archive[stem + suffix][:, 0, 0]
+                np.testing.assert_allclose(actual / scale, target / scale, atol=2e-9, rtol=0)
+
+    config = load_config(path)
+    camera = prepare_forward_camera(config, fields)
+    catalogs = prepare_line_catalogs(config)
+
+    def native(p):
+        scene = dict(fields, dust_temperature_k=fields["dust_temperature_k"] + p[0] * (1 + z),
+                     dust_alignment=fields["dust_alignment"] + p[1] * (y == 1),
+                     magnetic_field=fields["magnetic_field"] + p[2] * 1e-8 * np.array([1., -.3, .7]))
+        opacity = {"dust_kappa_i_m2_kg": 1.2 + p[3], "dust_kappa_p_m2_kg": .6 + p[4]}
+        params = {"lines": {"mol": opacity}, "zeeman": opacity}
+        images = render_forward(config, scene, line_catalogs=catalogs, camera=camera, parameters=params)
+        return jnp.stack([images[stem + suffix][:, 0, 0]
+                          for suffix in ("_iquv", "_contrast_iquv")
+                          for stem in ("line_mol", "zeeman")]) / scale
+
+    origin = jnp.zeros(5)
+    evaluate = jax.jit(native)
+    tangent = jax.jit(lambda d: jax.jvp(native, (origin,), (d,))[1])
+    probe = jnp.sin(jnp.arange(4 * expected.size).reshape(4, *expected.shape) + .3)
+    gradient = jax.jit(jax.grad(lambda p: jnp.sum(native(p) * probe)))(origin)
+    for direction, adjoint in zip(np.eye(5), gradient, strict=True):
+        response = tangent(direction)
+        # Normalize each window and Stokes component by its own channel peak.
+        peak = np.max(abs(response), axis=1, keepdims=True)
+        assert np.min(peak) > 1e-4
+        np.testing.assert_allclose(response[:2] / peak[:2], response[2:] / peak[:2], rtol=0, atol=1e-10)
+        np.testing.assert_allclose(jnp.sum(probe * response), adjoint, rtol=1e-8, atol=1e-12)
+        for h in (.002, .001):
+            fd = (evaluate(h * direction) - evaluate(-h * direction)) / (2 * h)
+            np.testing.assert_allclose(fd / peak, response / peak, rtol=0, atol=.2 * h**2)
