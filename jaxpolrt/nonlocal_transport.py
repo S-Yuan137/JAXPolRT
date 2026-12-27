@@ -1,6 +1,6 @@
 """Discrete-ordinate molecular line transport along Cartesian cell chords."""
 
-from math import factorial, prod
+from math import prod
 from typing import NamedTuple
 
 from jax import checkpoint, lax, tree, vmap
@@ -49,17 +49,23 @@ class _TranslatedRayPaths(NamedTuple):
 
 def _attenuation(tau):
     """Transmission and its cell mean for a passive chord, including the vacuum limit."""
-    # Keep exp(-tau) for the transmitted beam and its derivative even when
-    # the absorbed fraction rounds to one. Below 1/4 use the series of
-    # (1-exp(-tau))/tau. First omitted term < 1.8e-19 (FP64), 1.6e-9 (FP32).
+    # Keep the beam and its derivative even when 1 - transmission rounds
+    # to one. For small depths use (1 + exp(-tau)) / (tau * coth(tau/2)).
+    # The denominator is even, with limit 2. Its series needs only half
+    # as many Horner steps as the direct expansion of the mean.
     transmission = jnp.exp(-tau)
     small = tau < 0.25
-    x = jnp.where(small, -tau, 0)
-    order = 12 if tau.dtype == jnp.float64 else 6
-    mean = 1 / factorial(order + 1)
-    for power in range(order - 1, -1, -1):
-        mean = 1 / factorial(power + 1) + x * mean
-    return transmission, jnp.where(small, mean, (1 - transmission) / jnp.where(small, 1, tau))
+    x = jnp.where(small, tau, 0)
+    z = x * x
+    # Coefficients 2 B_{2k} / (2k)!. First omitted denominator term at
+    # 1/4 is below 1.1e-19 in FP64 and 2.6e-11 in FP32.
+    coefficients = (1 / 6, -1 / 360, 1 / 15120, -1 / 604800, 1 / 23950080, -691 / 653837184000)
+    polynomial = 0.
+    for coefficient in reversed(coefficients if tau.dtype == jnp.float64 else coefficients[:3]):
+        polynomial = coefficient + z * polynomial
+    numerator = 1 + jnp.where(small, transmission, -transmission)
+    denominator = jnp.where(small, 2 + z * polynomial, tau)
+    return transmission, numerator / denominator
 
 
 def _chord_mean(incoming, chord, alpha, source, weights, total_occupation):
