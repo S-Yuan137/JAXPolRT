@@ -1,6 +1,7 @@
 """One M23 compact transport sweep at fixed LTE populations, without a rate solve."""
 
 import argparse
+from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -36,31 +37,32 @@ def material(catalog, fields):
             line_strength(catalog, scene), bath, f[:, u], difference)
 
 
-def sweep(rays, data):
+def sweep(rays, data, *, ray_batch_size=64):
     width, velocity, variance, strength, bath, upper, difference = data
     exchange, *_ = cartesian_excitation_transport(
         jnp.linspace(-2100., 2100., 65), *rays, width.ravel(), velocity, variance, strength, bath,
         grid_shape=width.shape, active_profiles=jnp.ones(width.size, dtype=bool),
-        ray_batch_size=64, spectral_batch_size=128,
+        ray_batch_size=ray_batch_size, spectral_batch_size=128,
     )
     return exchange(upper, difference)
 
 
-def response(rays, data):
+def response(rays, data, *, ray_batch_size=64):
     # Only line density varies with the abundance multiplier at unity.
     def evaluate(strength):
-        return sweep(rays, (*data[:3], strength, *data[4:]))
+        return sweep(rays, (*data[:3], strength, *data[4:]), ray_batch_size=ray_batch_size)
 
     return jax.jvp(evaluate, (data[3],), (data[3],))
 
 
-def run(args, data, dx, grouped):
+def run(args, data, dx, grouped, ray_batch_size):
     grid, info = prepare_geometry(args.order, args.size, dx, args.angles, True, grouped=grouped)
     start = perf_counter()
     inputs = jax.block_until_ready(jax.device_put((grid[:3], data)))
     upload = perf_counter() - start
-    result, stats = measure(response if args.jvp else sweep, inputs, args.repeats)
-    stats.update(grouped=grouped, chords=info["ray_count"], path_bytes=info["path_bytes"],
+    kernel = partial(response if args.jvp else sweep, ray_batch_size=ray_batch_size)
+    result, stats = measure(kernel, inputs, args.repeats)
+    stats.update(grouped=grouped, ray_batch_size=ray_batch_size, chords=info["ray_count"], path_bytes=info["path_bytes"],
                  geometry_s=info["geometry_s"], upload_s=upload, process_peak_bytes=_memory())
     for phase in ("compile", "execution"):
         stats.setdefault(f"allocator_peak_after_{phase}_bytes", None)
@@ -82,8 +84,13 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--jvp", action="store_true", help="include the fixed-population abundance tangent")
     parser.add_argument("--grouped", action="store_true", help="share profiles across chords of one direction")
-    parser.add_argument("--compare", action="store_true", help="also run the other layout and check all cells")
+    parser.add_argument("--ray-batch-size", type=int, default=64)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare-batch", type=int, help="check another ray cap with the same layout")
+    mode.add_argument("--compare", action="store_true", help="also run the other layout and check all cells")
     args = parser.parse_args(argv)
+    if args.ray_batch_size < 1 or (args.compare_batch is not None and args.compare_batch < 1):
+        parser.error("ray batch sizes must be positive")
     if args.repeats < 0:
         parser.error("repeats must be nonnegative")
     jax.config.update("jax_enable_x64", True)
@@ -93,13 +100,14 @@ def main(argv=None):
     fields = scene_fields(args.size)
     dx = fields["cell_size_m"]
     data = material(load_lamda_catalog(args.catalog, levels=args.levels), fields)
-    values, stats = run(args, data, dx, args.grouped)
+    values, stats = run(args, data, dx, args.grouped, args.ray_batch_size)
     report = dict(size=args.size, angles=args.angles, order=args.order, levels=args.levels,
                   catalog_sha256=digest, crop_sha256=sha256(CATS_CROP.read_bytes()).hexdigest(),
                   jax=jax.__version__, device=jax.devices()[0].device_kind, backend=jax.default_backend(),
                   jvp=args.jvp, primary=stats)
-    if args.compare:
-        other, report["comparison"] = run(args, data, dx, not args.grouped)
+    if args.compare or args.compare_batch is not None:
+        grouped = not args.grouped if args.compare else args.grouped
+        other, report["comparison"] = run(args, data, dx, grouped, args.compare_batch or args.ray_batch_size)
         errors = {}
         for name, x, y in zip(stats["means"], values, other, strict=True):
             np.testing.assert_allclose(x, y, rtol=2e-11, atol=2e-14)

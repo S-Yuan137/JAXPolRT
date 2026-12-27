@@ -26,13 +26,14 @@ from .nonlocal_cartesian import CO_CATALOG_SHA256, co_catalog
 ORDERS = (1, 2, 3, 4, 6)
 MODELS = ("cats", "smooth")
 METRICS = ("mean", "bright_p95", "response")
-ANGLE_RULES = {4: (2, 2), 16: (4, 4), 32: (4, 8), 192: (12, 16)}
+ANGLE_RULES = {4: (2, 2), 16: (4, 4), 32: (4, 8), 48: (6, 8), 96: (8, 12), 192: (12, 16)}
 
 
-def rule(angles=16):
+def rule(angles=16, *, twice=False):
     """Rotate all angular quadratures in exactly the same way."""
     rays, weights = angular_rule(*ANGLE_RULES[angles])
-    return _rotated(rays), weights
+    rays = _rotated(rays)
+    return (_rotated(rays) if twice else rays), weights
 
 
 def absorber_control():
@@ -86,8 +87,8 @@ def absorber_control():
             "rotation_matched_cube4_tau40": paired}
 
 
-def prepare_geometry(order, n, dx, angles, compact, *, grouped=False, cycle_axes=False):
-    directions, weights = rule(angles)
+def prepare_geometry(order, n, dx, angles, compact, *, grouped=False, cycle_axes=False, twice=False):
+    directions, weights = rule(angles, twice=twice)
     if cycle_axes:
         directions = directions[:, [1, 2, 0]]
     start = perf_counter()
