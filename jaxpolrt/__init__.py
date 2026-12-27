@@ -23,6 +23,7 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .stellar import prepare_stellar_deposition
 from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
 from .forward import (
@@ -107,6 +108,7 @@ __all__ = [
     "planck_nu_difference",
     "point_source_flux",
     "point_source_mean_intensity",
+    "prepare_stellar_deposition",
     "population_line_coefficients",
     "prepare_aligned_material",
     "prepare_chord_quadrature",

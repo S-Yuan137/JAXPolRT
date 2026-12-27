@@ -10,7 +10,7 @@ import numpy as np
 from scipy.linalg import expm
 from scipy.optimize import root
 
-from benchmarks.aligned_deposition import directions, intersections
+from benchmarks.aligned_deposition import directions
 from jaxpolrt import (
     cell_center_ray_paths,
     config_from_mapping,
@@ -18,10 +18,9 @@ from jaxpolrt import (
     prepare_point_source_paths,
     render_forward,
     solve_dust_equilibrium,
-    trace_cartesian_rays,
+    prepare_stellar_deposition,
 )
 from jaxpolrt.illumination import point_source_rayleigh_blocked
-from jaxpolrt.nonlocal_transport import _attenuation
 
 SIDE = 2e14
 NU = np.array([0.6, 1.5, 3.0]) * 1e12
@@ -44,29 +43,12 @@ def material(n, p):
     return density, kappa, power, field
 
 
-def volume(n, star, rays):
-    near, far, hit = intersections(star, rays)
-    start = np.clip(star + near[hit, None] * rays[hit], 0, 1)
-    ids, ds = trace_cartesian_rays((n,) * 3, 1 / n, start, -rays[hit])
-    np.testing.assert_allclose(ds.sum(axis=1), (far - near)[hit], rtol=0, atol=1e-13)
-    if np.unique(ids[ds > 0]).size != n**3:
-        raise ValueError("incomplete stellar coverage, increase --rays")
-
-    ds = jnp.asarray(ds * SIDE)
+def volume(n, star, count):
+    deposit = prepare_stellar_deposition((n,) * 3, SIDE / n, star * SIDE, rays=count)
 
     def heat(rho, kappa, power):
-        tau = (rho.ravel()[ids] * ds)[..., None] * kappa
-        upstream = jnp.pad(jnp.cumsum(tau[:, :-1], axis=1), ((0, 0), (1, 0), (0, 0)))
-        path = jnp.exp(-upstream) * _attenuation(tau)[1] * ds[..., None]
-        flux = (
-            jnp.zeros((n**3, 3)).at[ids].add(path)
-            * power
-            / (len(rays) * (SIDE / n) ** 3)
-        )
-        escape = (len(rays) - hit.sum() + jnp.exp(-tau.sum(axis=1)).sum(axis=0)) / len(
-            rays
-        )
-        return flux.reshape((n,) * 3 + (3,)), escape
+        result = deposit(rho, kappa, power)
+        return result.flux_w_m2_hz, result.escaped_w_hz / power
 
     return heat
 
@@ -295,7 +277,6 @@ def main():
     if args.rays < 64 or args.rays % 2:
         parser.error("use an even ray count >=64")
     star = np.array(STARS[args.star])
-    rays = directions(args.rays)
     result = dict(config=vars(args))
     if args.star == "centre" and n == 4:
         try:
@@ -317,10 +298,13 @@ def main():
         )
         np.testing.assert_allclose(rayleigh, values[-2], rtol=1e-10)
         result["rayleigh_direct_removal"] = float(rayleigh)
-    run = workflow(n, volume(n, star, rays))
+    start = perf_counter()
+    source = volume(n, star, args.rays)
+    result["geometry_s"] = perf_counter() - start
+    run = workflow(n, source)
     result["volume"], values = report(n, run)
     if args.check:
-        result["checks"] = gradients(n, star, rays, run, values)
+        result["checks"] = gradients(n, star, directions(args.rays), run, values)
     print(json.dumps(result, allow_nan=False))
 
 

@@ -209,7 +209,51 @@ The full-cell intensity is (1 − exp(−2τ)) Bν(T). Its right slope at H = 0 
 
 **Check the stellar power budget before interpreting temperatures.** The direct field samples voxel centres. An embedded star close to a centre can give an integrated heating rate larger than its luminosity even when the thermal solver converges. For each band compare `4π Σ_cells ρ κ J_direct V_cell` with the emitted spectral luminosity and independently estimated direct escape. The same spatial sampling affects the Rayleigh direct beam. Exact centre coincidence is rejected. See the [finite-volume experiment](../benchmarks/stellar_heating.md) for a reproduction and limitations.
 
-For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.
+For one fixed isotropic star in a scalar absorption-only cloud, opt in to
+**finite-volume deposition** in Python. Use cubic cells and one xyz position
+in metres from the lower corner. The star may be inside (including centres
+and edges) or outside. Prepare once outside JIT. Use the same density,
+absorption opacity and frequency ordering for heating and equilibrium.
+
+```python
+import jax.numpy as jnp
+from jaxpolrt import prepare_stellar_deposition, solve_dust_equilibrium
+
+deposit = prepare_stellar_deposition(
+    fields["density"].shape, cell_size_m, position_m, rays=4096,
+)
+
+def heated_volume(density, kappa, luminosity):
+    direct = deposit(density, kappa, luminosity)
+    heat = direct.flux_w_m2_hz @ (integration_weights_hz * kappa)
+    eq = solve_dust_equilibrium(
+        heating_frequency_hz, integration_weights_hz, kappa, density,
+        solid_angle_weights, paths, incident_spectrum, heating_w_kg=heat,
+    )
+    return eq, direct
+```
+
+Supply density in kg/m³ and two band vectors in m²/kg and W/Hz.
+The last axis of the cell average of 4πJν is frequency. Multiplying by
+absorption opacity and Hz weights gives W/kg. Check
+`direct.absorbed_w_hz + direct.escaped_w_hz` against luminosity per band,
+including misses in escape. Check `eq.converged` separately. Exclude direct
+starlight from the incident bath. Vacuum, transparent bands and dark stars
+need no divisions by density, opacity or luminosity. A wholly dark or
+transparent solve still has the equilibrium limitations above.
+
+Use an even ray count. Preparation rejects cells without positive path
+length. Increase the count to check spatial accuracy even when the budget
+closes. Geometry storage scales with hitting rays times padded segments,
+and evaluation also scales with band count. Keep geometry fixed for AD.
+Negative or nonfinite physical inputs give NaNs. This supplies direct heat
+only. It leaves diffuse centre sampling unchanged and cannot account for
+scattering or aligned-grain heating. For the installed `jaxpolrt forward`
+command, save the converged `dust_temperature_k=eq.temperature_k` with
+`density` and any `magnetic_field` in the input NPZ. TOML configures the
+camera as usual. The CLI consumes the solved field and omits direct stellar light.
+
+**Centre sampling.** For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.
 
 ```python
 import jax.numpy as jnp
