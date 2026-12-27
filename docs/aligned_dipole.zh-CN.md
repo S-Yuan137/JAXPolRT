@@ -106,6 +106,8 @@ $$
 
 对固定几何只需调用一次 `prepare_forward_illumination(config, fields)`，之后以 `illumination=` 传给 `render_forward`。可以通过原生数组改变光学系数、温度、密度、辐照通量和预设的颗粒坐标系参数。若要对颗粒坐标系求导，请使用连续变化的保向旋转，例如由连续角度参数生成的旋转。单次 JAX 跟踪期间，光线路径、相机、光源位置、角度求积和数组形状保持固定。
 
+复用预计算的照明几何时，网格尺寸和恒星位置必须保持不变。更改任一项后请重新构建几何。直接调用时如有不匹配会报错。若几何输入经 JIT 追踪，不匹配时照明有效标志为假，Stokes 和物质参数导数返回非有限值。此检查不提供射线几何导数。颗粒坐标系可连续旋转，但零矩阵或镜像反射会使输运失效。零旋转角对应单位矩阵。零磁场不能定义取向，模型也不会从磁场强度推导对齐程度。
+
 单频底层 API 接受由 `prepare_aligned_material(density, absorption, retardance, jones, grain_frame=None)` 构建的世界坐标 `AlignedMaterial`。然后调用 `solve_aligned_cartesian(material, thermal_intensity, directions, weights, cell_size, ...)`。返回值的 `.moments` 按 `(nx,ny,nz,3,3)` 存储复值全局平均相干矩阵，并包含已提供的直达光相干矩。可选的入射边界 Stokes 值使用求解器的标准横向基底。`aligned_cartesian_sources(material, thermal_intensity, moments, direction, sky_x=...)` 返回指定出射相机基底的传播矩阵与发射率。将这些数组及由近及远的路径传给 `render_aligned_rays`。[Python 微分示例](tutorials/aligned-dipole.zh-CN.md#对物理参数求导)
 
 <a id="reproduce-the-independent-comparison"></a>
@@ -113,3 +115,5 @@ $$
 ## 复现独立对照
 
 独立验证比较出射 Stokes、内部辐射场、物理导数与保守散射平衡。 [算例与复现命令](../benchmarks/milestones.zh-CN.md#m21b-validation-and-scaling)
+
+[单星照明回归](../tests/test_aligned_star.py)使用世界坐标系中的相干矩阵指数和九元线性方程，分别核对斜视角直达光与多次散射光的 IQUV，以及取向角、琼斯振幅和恒星光度的导数。[网格与角度细化结果](aligned_dipole.md#a-cold-cloud-lit-by-a-single-star)显示，在 8³ 网格上从 14 个方向增加到 26 个方向，散射光 I 的变化小于 0.1%，但 V 的变化达 10.8%。固定 14 个方向，从 8³ 细化至 16³ 后，散射光 I 对取向角的导数变化了 9.7%。这些变化均相对于前一组数值。离散能量守恒不能单独证明偏振及其导数已经收敛。

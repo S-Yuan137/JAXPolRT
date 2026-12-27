@@ -243,6 +243,20 @@ def aligned_grain_frame(frame, grid_shape, *, xp=np):
     return value
 
 
+def _valid_grain_frame(frame, *, xp):
+    # Reject grossly invalid host inputs before forming products that
+    # could overflow. Traced values use the same bound below.
+    bounded = xp.all(xp.abs(frame) <= 1 + _OPTICAL_TOLERANCE)
+    if xp is np and not bounded:
+        return False
+    gram = frame.swapaxes(-1, -2) @ frame
+    return (
+        bounded
+        & xp.all(xp.abs(gram - xp.eye(3, dtype=frame.dtype)) <= _OPTICAL_TOLERANCE)
+        & xp.all(xp.linalg.det(frame) > 0)
+    )
+
+
 def _symmetric_tensor(array, label):
     scale = np.max(np.abs(array), axis=(-2, -1), keepdims=True)
     scaled = array / np.where(scale > 0, scale, 1)
@@ -341,12 +355,9 @@ def prepare_aligned_optical_inputs(config, fields, grid_shape, *, optical_inputs
     frame = aligned_grain_frame(_real_array(
         fields.get("illumination_grain_frame", np.eye(3)), "illumination_grain_frame",
     ), grid_shape)
-    transpose = frame.swapaxes(-1, -2)
-    if np.any(np.abs(frame) > 1 + _OPTICAL_TOLERANCE) or np.any(
-        np.abs(transpose @ frame - np.eye(3)) > _OPTICAL_TOLERANCE
-    ) or np.any(np.linalg.det(frame) <= 0):
+    if not _valid_grain_frame(frame, xp=np):
         raise ValueError("illumination_grain_frame must have orthonormal columns and positive determinant")
-    return optics, frame
+    return optics, frame.copy()
 
 
 def load_illumination_inputs(config: IlluminationConfig) -> IlluminationInputs:

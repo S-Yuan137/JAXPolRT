@@ -36,6 +36,7 @@ from .illumination_input import (
     ALIGNED_OPTICAL_FIELDS,
     AlignedOpticalInputs,
     _is_real_dtype,
+    _valid_grain_frame,
     aligned_grain_frame,
     broadcast_aligned_optics,
     load_illumination_inputs,
@@ -166,7 +167,7 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         ) for camera in cameras
     )
     return _PreparedIllumination(
-        model, observation, inputs, shape, spacing, directions, weights, positions.copy(), positions_grid,
+        model, observation, inputs, shape, spacing.copy(), directions, weights, positions.copy(), positions_grid,
         volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix, optics, frame,
     )
 
@@ -287,6 +288,9 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
     optics = type(optics)(*(value.astype(dtype) for value in optics))
     frame = fields.get("illumination_grain_frame", prepared.grain_frame)
     grain_frame = aligned_grain_frame(frame, density.shape, xp=jnp).astype(dtype)
+    if "illumination_grain_frame" in fields:
+        # A degenerate rotation can otherwise make a grain appear transparent.
+        grain_frame *= jnp.where(_valid_grain_frame(grain_frame, xp=jnp), 1., jnp.nan)
     positions = jnp.asarray(prepared.positions_grid, dtype=dtype)
     spacing = jnp.asarray(prepared.spacing, dtype=dtype)
 

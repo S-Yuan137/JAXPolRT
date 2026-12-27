@@ -682,6 +682,17 @@ def render_forward(
         illumination_products, illuminated_views = _render_illumination(
             config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
         )
+        # Traced geometry cannot raise the host errors above. Invalidate
+        # both the volume and the direct image, including their tangents.
+        if isinstance(supplied_size, Tracer) or isinstance(positions, Tracer):
+            valid = jnp.array_equal(jnp.broadcast_to(supplied_size, (3,)), illumination.spacing)
+            if positions is not None:
+                valid &= jnp.array_equal(jnp.atleast_2d(positions), illumination.positions)
+            factor = jnp.where(valid, 1., jnp.nan)
+            for group in (illumination_products, *illuminated_views):
+                for key, value in group.items():
+                    if key != "illumination_frequency_hz":
+                        group[key] = value & valid if value.dtype == jnp.bool_ else value * factor
         if include_mean:
             pumping = static.illumination.frequencies_hz, illumination_products["illumination_mean_intensity"]
     elif illumination is not None:
