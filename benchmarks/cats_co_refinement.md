@@ -1,6 +1,6 @@
 # M23 · What changes when the CO grid is refined?
 
-English · [简体中文](cats_co_refinement.zh-CN.md) · [Measurements and SHA-256 digests](results/cats_co_refinement.json) · [Subcell camera](cats_co_subcell.md)
+English · [简体中文](cats_co_refinement.zh-CN.md) · [Measurements and SHA-256 digests](results/cats_co_refinement.json) · [Subcell camera](cats_co_subcell.md) · [Velocity arrangement](cats_co_arrangement.md)
 
 **Spatial sensitivity remains above tolerance.** At four directions and chord order two, moving from 8³ to 16³ changes the abundance response by 12.80%. At 8³ and 16 directions, raising the chord order from two to three changes it by 0.72%. Neither step bounds the continuum error. The evidence favors resolving the gas and testing more angles before paying for high chord orders throughout.
 
