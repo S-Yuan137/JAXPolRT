@@ -49,19 +49,86 @@ def directions(count, phase=0.0):
     return np.stack((r * np.cos(phi), r * np.sin(phi), z), axis=1)
 
 
-def prepare(n, star, rays):
-    """Outward paths in a unit cube, including vacuum misses from outside."""
+def exit_faces(star, count):
+    """Partition the directions intersecting the unit cube by last face."""
+    if np.any((star == 0) | (star == 1)):
+        raise ValueError("source on a face plane is unsupported")
+    faces = []
+    for axis in range(3):
+        for side in (0, 1):
+            delta = side - star[axis]
+            if (2 * side - 1) * delta <= 0:
+                continue
+            # Coordinates in units of perpendicular distance to the face.
+            uv = np.delete(star, axis)
+            bounds = (np.arange(2)[:, None] - uv) / abs(delta)
+            faces.append((axis, np.sign(delta), bounds))
+
+    def area(x0, x1, y0, y1):
+        def corner(x, y):
+            return np.arctan2(x * y, np.sqrt(1 + x * x + y * y))
+
+        return corner(x1, y1) - corner(x1, y0) - corner(x0, y1) + corner(x0, y0)
+
+    omega = np.array([area(*b.T.ravel()) for _, _, b in faces])
+    # Reserve half the samples for geometric coverage even on distant faces.
+    quota = count * (0.5 / len(faces) + 0.5 * omega / omega.sum())
+    counts = np.floor(quota).astype(int)
+    counts[np.argsort(counts - quota)[: count - counts.sum()]] += 1
+    rays, weights = [], []
+    for (axis, sign, bounds), size, angle in zip(faces, counts, omega, strict=True):
+        # Invert the marginal solid angle, then the conditional CDF
+        # in y. A golden-ratio lattice avoids aligned rows of rays.
+        (x0, y0), (x1, y1) = bounds
+        i = np.arange(size) + 0.5
+        target = angle * i / size
+        lo, hi = np.arctan(x0), np.arctan(x1)
+        for _ in range(52):
+            mid = 0.5 * (lo + hi)
+            below = area(x0, np.tan(mid), y0, y1) < target
+            lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        x = np.tan(0.5 * (lo + hi))
+        r = np.hypot(1, x)
+        low, high = y0 / np.hypot(r, y0), y1 / np.hypot(r, y1)
+        t = low + (high - low) * np.mod(i * (np.sqrt(5) - 1) / 2, 1)
+        y = r * t / np.sqrt(1 - t * t)
+        centre = np.stack([x, y], axis=1)
+        weights.append(np.full(size, angle / (4 * np.pi * size)))
+        xyz = np.insert(centre, axis, sign, axis=1)
+        rays.append(xyz / np.linalg.norm(xyz, axis=1, keepdims=True))
+    w = np.concatenate(weights)
+    if not np.all(w > 0):
+        raise ValueError("unresolved face solid angle")
+    np.testing.assert_allclose(w.sum(), omega.sum() / (4 * np.pi), atol=1e-13, rtol=0)
+    xyz = np.concatenate(rays)
+    np.testing.assert_allclose(np.linalg.norm(xyz, axis=1), 1.0, atol=1e-14, rtol=0)
+    return xyz, w
+
+
+def intersections(star, rays):
     with np.errstate(divide="ignore"):
         lo, hi = -star / rays, (1 - star) / rays
     near = np.maximum(0.0, np.minimum(lo, hi).max(axis=1))
     far = np.maximum(lo, hi).min(axis=1)
-    hit = far > near
+    return near, far, far > near
+
+
+def prepare(n, star, rays, weights=None):
+    """Outward paths in a unit cube, including vacuum misses from outside."""
+    near, far, hit = intersections(star, rays)
     origins = np.clip(star + near[hit, None] * rays[hit], 0, 1)
     paths = trace_cartesian_rays((n,) * 3, 1 / n, origins, -rays[hit])
     np.testing.assert_allclose(paths.length.sum(axis=1), (far - near)[hit], atol=1e-13)
     basis = aligned_sky_basis(rays[hit])
     ids, lengths = (jnp.asarray(x.T) for x in paths)
-    misses = len(rays) - len(origins)
+    if weights is None:
+        weights = np.full(len(rays), 1 / len(rays))
+    elif not hit.all():
+        raise ValueError("exit ray missed cube")
+    weights = weights[hit]
+    missed = 1 - weights.sum() if np.any((star < 0) | (star > 1)) else 0.0
+    if missed < 0:
+        raise ValueError("invalid angular weights")
 
     def deposit(cloud, luminosity):
         flat = AlignedMaterial(*(x.reshape(n**3, *x.shape[3:]) for x in cloud))
@@ -80,14 +147,15 @@ def prepare(n, star, rays):
             outgoing = (exp @ incoming[..., None])[..., 0]
             path = ds[:, None] * (phi @ incoming[..., None])[..., 0]
             defect = incoming[:, 0] - outgoing[:, 0] - jnp.sum(eta * path, axis=1)
-            integral = integral.at[cells].add(stokes_to_world(path, basis))
+            integral = integral.at[cells].add(
+                weights[:, None, None] * stokes_to_world(path, basis)
+            )
             return (outgoing, integral, jnp.maximum(error, jnp.max(abs(defect)))), None
 
         (out, total, error), _ = jax.lax.scan(
             jax.checkpoint(advance), initial, (ids, lengths)
         )
-        power = luminosity / len(rays)
-        integrated = total.reshape((n, n, n, 3, 3)) * power
+        integrated = total.reshape((n, n, n, 3, 3)) * luminosity
 
         # Contract absorption and scattering separately. No division by opacity.
         def removed(rate):
@@ -95,7 +163,7 @@ def prepare(n, star, rays):
 
         absorbed = removed(cloud.absorption)
         scattered = removed(cloud.scattering_loss)
-        escape = power * (out[:, 0].sum() + misses)
+        escape = luminosity * (weights @ out[:, 0] + missed)
         moment = integrated * (n**3 / (4 * np.pi))
         return moment, absorbed, scattered, escape, jax.lax.stop_gradient(error)
 
@@ -111,10 +179,10 @@ def cloud_at(point, n):
     return cloud, 4 * np.pi * power
 
 
-def numpy_deposit(point, n, star, rays, degree=6):
+def numpy_deposit(point, n, star, rays, degree=6, weights=None):
     """Independent world-Jones integral using plane intersections and Gauss panels."""
     g, _, power = shadow.optics(point)
-    nodes, weights = np.polynomial.legendre.leggauss(degree)
+    nodes, gauss = np.polynomial.legendre.leggauss(degree)
     # Intersect each launch ray with the three sets of coordinate planes.
     with np.errstate(divide="ignore"):
         times = (np.arange(n + 1)[:, None, None] / n - star) / rays
@@ -127,6 +195,8 @@ def numpy_deposit(point, n, star, rays, degree=6):
     beam = (
         np.eye(3, dtype=complex) - direction[:, :, None] * direction[:, None, :]
     ) / 2
+    if weights is not None:
+        beam *= len(rays) * weights[mask, None, None]
     result = np.zeros((n, n, n, 3, 3), complex)
     for lower, upper in zip(edges.T[:-1], edges.T[1:], strict=True):
         live = upper > lower
@@ -139,7 +209,7 @@ def numpy_deposit(point, n, star, rays, degree=6):
         length = (upper - lower)[live]
         a = transmit(g[parent, None], ray[:, None], length[:, None] * (nodes + 1) / 2)
         sample = a @ beam[live, None] @ adjoint(a)
-        path = np.einsum("s,rsij->rij", weights, sample) * length[:, None, None] / 2
+        path = np.einsum("s,rsij->rij", gauss, sample) * length[:, None, None] / 2
         np.add.at(result, tuple(cell.T), path)
         end = transmit(g[parent], ray, length)
         beam[live] = end @ beam[live] @ adjoint(end)
@@ -201,7 +271,7 @@ def coupled(n, stars, order, deposit):
     return observe
 
 
-def compare(n, stars, order, rays, deposit, check_reverse):
+def compare(n, stars, order, rays, deposit, check_reverse, weights=None):
     observe = coupled(n, stars, order, deposit)
     point = shadow.POINT
     start = perf_counter()
@@ -238,7 +308,7 @@ def compare(n, stars, order, rays, deposit, check_reverse):
         )
 
     def reference(p):
-        mean = numpy_deposit(p, n, stars[1], rays)
+        mean = numpy_deposit(p, n, stars[1], rays, weights=weights)
         images, _ = shadow.reference(
             p, n, stars, order, degree=8, splits=1, secondary_moment=mean
         )
@@ -272,7 +342,7 @@ def compare(n, stars, order, rays, deposit, check_reverse):
     )
 
 
-def radial_control():
+def radial_control(faces=False):
     """Unit extinction per metre, constant 0.4 albedo and unit luminosity."""
     rays = directions(256)
     eye = np.eye(3)
@@ -282,10 +352,15 @@ def radial_control():
     for star in np.array(
         [[0.375] * 3, [0.5 + 1e-9, 0.41, 0.61], [1 - 1e-9, 0.41, 0.61]]
     ):
+        if faces:
+            rays, weights = exit_faces(star, 256)
+            np.testing.assert_allclose(weights.sum(), 1.0, rtol=0, atol=1e-14)
+        else:
+            weights = None
         with np.errstate(divide="ignore"):
             distance = np.min(np.where(rays > 0, 1 - star, star) / abs(rays), axis=1)
-        transmitted = np.exp(-distance).mean()
-        moment, a, s, e, defect = jax.jit(prepare(4, star, rays))(cloud, 1.0)
+        transmitted = np.average(np.exp(-distance), weights=weights)
+        moment, a, s, e, defect = jax.jit(prepare(4, star, rays, weights))(cloud, 1.0)
         np.testing.assert_allclose(
             [
                 a.sum(),
@@ -306,10 +381,31 @@ def radial_control():
         )
 
 
+def external_control():
+    # The single entry face subtends a square. Three entry faces
+    # seen along the body diagonal each subtend the same angle.
+    for star, fraction in [
+        ([-0.5, 0.5, 0.5], 1 / 6),
+        ([-1e-9, 0.5, 0.5], np.arctan2(0.25, 1e-9 * np.sqrt(0.5)) / np.pi),
+        (
+            [-1.0] * 3,
+            3
+            * (np.arctan(4 / 3) - 2 * np.arctan(2 / np.sqrt(6)) + np.pi / 6)
+            / (4 * np.pi),
+        ),
+    ]:
+        position = np.array(star)
+        sample, w = exit_faces(position, 1024)
+        np.testing.assert_allclose(w.sum(), fraction, rtol=0, atol=1e-13)
+        prepare(4, position, sample, w)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--grid", type=int, default=4)
     parser.add_argument("--rays", type=int, default=1024)
+    parser.add_argument("--faces", action="store_true")
+    parser.add_argument("--save-moment")
     parser.add_argument("--external", action="store_true")
     parser.add_argument("--order", type=int, choices=[5, 7], default=7)
     parser.add_argument("--control", action="store_true")
@@ -322,14 +418,18 @@ def main():
     if not jax.config.x64_enabled:
         parser.error("set JAX_ENABLE_X64=1")
     if args.control:
-        radial_control()
+        radial_control(args.faces)
+        if args.faces:
+            external_control()
     n = args.grid
     if n < 2 or n % 2 or args.rays < 64 or args.rays % 2:
         parser.error("use an even grid >=2 and an even ray count >=64")
     stars = np.array([STAR, shadow.SECOND if args.external else shadow.INSIDE])
-    rays = directions(args.rays)
     start = perf_counter()
-    deposit = prepare(n, stars[1], rays)
+    rays, weights = (
+        exit_faces(stars[1], args.rays) if args.faces else (directions(args.rays), None)
+    )
+    deposit = prepare(n, stars[1], rays, weights)
     run = jax.jit(deposit)
     cloud, light = cloud_at(shadow.POINT, n)
     jax.block_until_ready(run(cloud, light[1]))
@@ -345,13 +445,20 @@ def main():
         and min(a.min(), s.min(), e) >= 0
     ):
         raise RuntimeError("segment conservation or positivity failed")
+    if args.save_moment:
+        np.save(args.save_moment, np.asarray(mean))
     if args.save_loss:
         np.save(args.save_loss, np.asarray(a + s))
     images, residual = shadow.reference(
         shadow.POINT, n, stars, args.order, secondary_moment=np.asarray(mean)
     )
+    _, _, hit = intersections(stars[1], rays)
     result = dict(
         config=vars(args),
+        traced=int(hit.sum()),
+        missed_fraction=float(1 - hit.mean() if weights is None else 1 - weights.sum())
+        if args.external
+        else 0.0,
         fractions=fractions.tolist(),
         max_defect=float(defect),
         empty=int((a + s == 0).sum()),
@@ -361,7 +468,9 @@ def main():
         residual=float(residual),
     )
     if args.coupled or args.adjoint:
-        result["coupled"] = compare(n, stars, args.order, rays, deposit, args.adjoint)
+        result["coupled"] = compare(
+            n, stars, args.order, rays, deposit, args.adjoint, weights
+        )
     result["maxrss"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     print(json.dumps(result, allow_nan=False))
 

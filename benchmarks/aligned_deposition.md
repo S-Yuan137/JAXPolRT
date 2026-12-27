@@ -100,3 +100,80 @@ after the 24³ study on Linux. This includes earlier allocations.
 Path storage grows with ray count times grid width. Missing cells,
 source-dependent coverage and unresolved camera singularities make
 this unsuitable as a general production option yet.
+
+## Do more hits per launch buy accuracy per second?
+
+At fixed 16³ the box covers 22.860057% of
+the sphere as seen from the source (the apparent box solid angle divided
+by 4π). The spiral discards misses before transport. Compare both the
+number generated and the number actually traced.
+
+The optional benchmark flag `--faces` partitions the angular domain by
+**exit** face. A convex box has one last crossing per intersecting ray
+up to ties of zero measure. An interior source sees all six exit faces.
+For an exterior source include faces whose outward normal has positive
+dot product with displacement from source to face. This also samples
+rays through the far side of the screen. The entry point still follows
+from the slab intersection. Face-plane sources are excluded.
+
+In transverse coordinates x,y divided by perpendicular distance the
+solid angle element is (1+x²+y²)^(−3/2) dx dy. Rectangle weights follow
+by corner differences of atan(xy/√(1+x²+y²)). Allocate half the budget
+equally among faces and half by solid angle, rounded by largest remainder.
+Within each face invert the marginal solid angle in x by bisection and
+sample y/√(1+x²+y²) uniformly conditional on x using a golden-ratio
+lattice. Each ray carries L Ω_face/(4π N_face). Unintercepted luminosity
+passes straight to escape. All geometry stays fixed under AD.
+
+| External 16³ | Traced | Empty | Loss % | Moment % | Cold / warm s | RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Spiral 4096 | 937 | 84 | 5.313 | 8.364 | 2.83 / .104 | 318 |
+| Faces 4096 | 4096 | 0 | 1.349 | 1.942 | 2.72 / .444 | 343 |
+| Spiral 17918 | 4100 | 0 | .855 | 1.351 | 4.73 / .464 | 326 |
+
+These are separate two-core Linux CPU processes, one synchronized warm
+sample each, with concurrent jobs on the host. Cold includes geometry,
+compilation and first deposition. RSS is the whole process peak including
+the lattice comparison. The differences use the **65536** spiral
+(14978 hits) at fixed 26 diffuse directions. Sum absolute cell loss
+differences or Frobenius norms of cell moment differences, then divide
+by the corresponding reference sum. The 32768 spiral itself differs
+by about .43% in loss relative to its own total. This limits fine
+comparisons. Faces at 1024 still miss 70 cells (6.474% loss difference).
+At 16384 they reach .333% loss and .490% moment differences.
+
+The 4096-face diffuse IQUV differ from the finer spiral by
+(−.068, +.085, −.087, −.204)% before camera replacement. Holding that
+face rule fixed and changing 8³ to 16³ changes V from .0058233 to
+.0058843. For the embedded star at 16³, 4096 faces versus 4096 spiral
+give .889% versus .734% loss differences and 1.892% versus 1.638%
+moment differences against the embedded 32768 spiral. Improved external
+coverage at fixed launch count provides no clear advantage at matched
+transport cost. Keep the method experimental.
+
+Reproduce with the environment above. Use fresh filenames for each
+case and omit `--faces` for the spiral.
+
+```sh
+python -m benchmarks.aligned_deposition --external --grid 16 --rays 4096 --faces --save-loss face.npy --save-moment moment.npy
+python -m benchmarks.aligned_deposition --external --grid 16 --rays 65536 --save-loss ref.npy --save-moment refmoment.npy
+python -c 'import numpy as n; a,b=map(n.load,["moment.npy","refmoment.npy"]); f=lambda m:n.linalg.norm(m,axis=(-2,-1)).sum(); print(f(a-b)/f(b))'
+python -m benchmarks.aligned_deposition --external --faces --control --adjoint
+python -m benchmarks.aligned_deposition --external --faces --rays 4096 --coupled
+python -m benchmarks.aligned_deposition --external --rays 17918 --coupled
+```
+
+The 1024-face adjoint check includes independent entry solid angles
+for a square, a source 1 nm outside and a diagonal view through three
+entry faces, plus the embedded radial controls. At 4³ the external
+1024-face diffuse JVP maximum absolute differences were 9.12e−11 and
+2.43e−11 at the two FD steps. These check differentiation of the
+discrete answer. They do not bound angular errors.
+
+At 4³, comparing 4096 faces with the 17918 spiral gave .0233%, .0166%,
+.0441% and .0152% in the rotation, amplitude, luminosity and screen
+derivatives respectively (maximum absolute diffuse IQUV difference
+divided by maximum absolute spiral component for each derivative).
+The small rotation derivative of I alone moved from 8.75e−5 to 9.11e−5.
+Warm coupled JVPs took .804–.895 s versus .769–.879 s. These checks
+do not establish derivative accuracy at 16³.
