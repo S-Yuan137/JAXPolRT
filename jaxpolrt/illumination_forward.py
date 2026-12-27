@@ -374,6 +374,11 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     luminosity = jnp.asarray(luminosity, dtype=dtype)
     if luminosity.shape != (frequency.size, count):
         raise ValueError(f"illumination_source_luminosity_w_hz must have shape ({frequency.size}, {count})")
+    if count:
+        # A brighter source can mask negative power in the summed radiation
+        # field. Reject the band before summing, including its power tangent.
+        valid = jnp.all(jnp.isfinite(luminosity) & (luminosity >= 0), axis=1, keepdims=True)
+        luminosity *= jnp.where(valid, 1., jnp.nan)
     batch = 64 if prepared.observation.oblique is None else prepared.observation.oblique.ray_batch_size
     if prepared.aligned_optics is not None:
         band, optics = _aligned_band_function(
