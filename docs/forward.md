@@ -207,6 +207,8 @@ The full-cell intensity is (1 − exp(−2τ)) Bν(T). Its right slope at H = 0 
 
 #### Direct stellar heating in an absorbing cloud
 
+**Check the stellar power budget before interpreting temperatures.** The direct field samples voxel centres. An embedded star close to a centre can give an integrated heating rate larger than its luminosity even when the thermal solver converges. For each band compare `4π Σ_cells ρ κ J_direct V_cell` with the emitted spectral luminosity and independently estimated direct escape. The same spatial sampling affects the Rayleigh direct beam. Exact centre coincidence is rejected. See the [finite-volume experiment](../benchmarks/stellar_heating.md) for a reproduction and limitations.
+
 For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.
 
 ```python
