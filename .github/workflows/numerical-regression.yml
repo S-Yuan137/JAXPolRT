@@ -47,15 +47,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -e '.[test,prototype]'
+      - name: Install the package and record the regression environment
+        run: |
+          python -m pip install '.[test,prototype]'
+          git rev-parse HEAD
+          python -VV
+          python -m pip freeze
+          (cd "$RUNNER_TEMP" && python -I -c 'import jaxpolrt; print(jaxpolrt.__file__)')
       - name: Check historical regressions first
-        run: python -m pytest -q --strict-markers -m smoke
+        run: python -m pytest -q --strict-markers -o xfail_strict=true -m smoke --junitxml=smoke.xml
         env:
           JAX_ENABLE_X64: '1'
       - name: Run the remaining CPU tests
-        run: python -m pytest -q --strict-markers -m 'not smoke'
+        run: python -m pytest -q --strict-markers -o xfail_strict=true -m 'not smoke' --junitxml=remaining.xml
         env:
           JAX_ENABLE_X64: '1'
+      - name: Reject skipped or expected-failure CPU regressions
+        shell: python
+        run: |
+          import xml.etree.ElementTree as ET
+          for report in ("smoke.xml", "remaining.xml"):
+              skipped = ET.parse(report).findall(".//testcase/skipped")
+              if skipped:
+                  raise SystemExit(f"{report}: {len(skipped)} skipped, including expected failures")
+      - name: Compare native CATS magnetic responses and installed CLI
+        run: python -m benchmarks.cats_polarimetry
+        env:
+          JAX_ENABLE_X64: '1'
+          JAX_PLATFORMS: cpu
       - run: python benchmarks/scattering_decimal_audit.py --strict --report benchmarks/results/local/scattering_decimal_report.json
       - run: python -m benchmarks.mueller_cartesian --report benchmarks/results/local/mueller_cartesian_report.json
       - run: python -m benchmarks.mueller_cartesian --restricted --oblique-sweep --report benchmarks/results/local/mueller-restricted.json
