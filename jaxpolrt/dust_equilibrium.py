@@ -2,7 +2,7 @@
 
 from typing import NamedTuple
 
-from jax import Array, checkpoint, jvp, lax
+from jax import Array, checkpoint, custom_jvp, jvp, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -20,6 +20,22 @@ class DustEquilibriumSolution(NamedTuple):
     relative_energy_error: Array
     iterations: Array
     converged: Array
+
+
+@custom_jvp
+def _dark_zero(value, activates_heating):
+    """Zero primal, with undefined sensitivity to inputs that can heat the cloud."""
+    return jnp.zeros((), dtype=value.dtype)
+
+
+@_dark_zero.defjvp
+def _dark_zero_jvp(primals, tangents):
+    value, activates_heating = primals
+    # At T=0 every positive-frequency Planck slope vanishes. A nonzero
+    # power perturbation has no finite implicit temperature response.
+    # Keep this linear in the tangent so transposition rejects it too.
+    slope = jnp.where(activates_heating, jnp.asarray(jnp.nan, value.dtype), 0)
+    return _dark_zero(value, activates_heating), jnp.sum(slope * tangents[0])
 
 
 def solve_dust_equilibrium(
@@ -71,11 +87,13 @@ def solve_dust_equilibrium(
     heat, whichever is larger. Convergence also requires the local
     correction to log temperature to satisfy tolerance. This criterion
     accounts for the reduced thermal response of an opaque cell. In a
-    dark scene the equilibrium is zero temperature, and differentiation
-    in that branch holds the vanishing absorbed illumination and deposited
-    heat fixed. A failed nonlinear solve returns NaN physical fields while
-    retaining diagnostics. Derivatives of an illuminated solution use the
-    implicit energy Jacobian with a matrix-free linear solve. Tangent and
+    dark scene the equilibrium is zero temperature. Differentiating
+    temperature or radiation with respect to inputs that can turn on
+    heating returns NaN at this singular boundary. Hold these inputs
+    fixed to differentiate within the dark branch. A failed nonlinear
+    solve returns NaN physical fields while retaining diagnostics.
+    Derivatives of an illuminated solution use the implicit energy
+    Jacobian with a matrix-free linear solve. Tangent and
     adjoint solves independently check the residual in the original
     linear equation and return NaN when it exceeds linear_tolerance.
 
@@ -88,15 +106,15 @@ def solve_dust_equilibrium(
     )))
     dtype = jnp.promote_types(jnp.result_type(*inputs, 0.0), jnp.float32)
     inputs = tuple(value.astype(dtype) for value in inputs)
-    frequency, bandwidth, opacity, density, weights, incident, initial, heat, lengths = inputs
+    frequency, bandwidth, opacity, density, raw_weights, incident, initial, heat, lengths = inputs
     if frequency.ndim != 1 or not frequency.size or bandwidth.shape != frequency.shape or opacity.shape != frequency.shape:
         raise ValueError("frequency, integration weights and opacity must be matching nonempty vectors")
     if density.ndim != 3 or min(density.shape) == 0:
         raise ValueError("density_kg_m3 must be a nonempty XYZ grid")
     indices = jnp.asarray(paths.cell_index)
     if (
-        weights.ndim != 1 or not weights.size or indices.ndim != 3
-        or indices.shape != lengths.shape or indices.shape[:2] != (weights.size, density.size)
+        raw_weights.ndim != 1 or not raw_weights.size or indices.ndim != 3
+        or indices.shape != lengths.shape or indices.shape[:2] != (raw_weights.size, density.size)
         or not indices.shape[-1]
     ):
         raise ValueError("expected nonempty cell-centre paths with shape (angle, cell, segment)")
@@ -106,8 +124,8 @@ def solve_dust_equilibrium(
     shape, n_cells = density.shape, density.size
     initial = jnp.broadcast_to(initial, shape).reshape(n_cells)
     heat = jnp.broadcast_to(heat, shape).reshape(n_cells)
-    total_weight = weights.sum()
-    weights = weights / jnp.where(total_weight > 0, total_weight, 1)
+    total_weight = raw_weights.sum()
+    weights = raw_weights / jnp.where(total_weight > 0, total_weight, 1)
     if incident.ndim < 2:
         incident_mean = jnp.broadcast_to(incident, frequency.shape)
         incident = incident_mean[:, None]
@@ -243,8 +261,19 @@ def solve_dust_equilibrium(
         # Only transparent bands can be illuminated on this branch. Their
         # open-boundary intensity propagates uniformly through the grid.
         mean = jnp.broadcast_to(incident_mean.reshape((-1, 1, 1, 1)), (frequency.size, *shape))
+        # Track each independent route out of darkness. In particular,
+        # varying opacity can absorb light in a previously transparent band.
+        active_angles = jnp.any(absorbing_bands[:, None] & (incident > 0), axis=0)
+        # Net cooling at equilibrium still equals the deposited power.
+        dark_limit = (
+            _dark_zero(heat, True)
+            + _dark_zero(incident, absorbing_bands[:, None] & (weights > 0))
+            + _dark_zero(raw_weights, active_angles)
+            + _dark_zero(opacity, incident_mean > 0)
+        )
         return DustEquilibriumSolution(
-            zero, mean, zero, zero, jnp.asarray(0, dtype=jnp.int32), jnp.asarray(True),
+            zero + dark_limit, mean + dark_limit, heat.reshape(shape), zero,
+            jnp.asarray(0, dtype=jnp.int32), jnp.asarray(True),
         )
 
     def invalid():

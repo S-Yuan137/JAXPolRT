@@ -193,6 +193,18 @@ images = render_forward(config, {**fields, "dust_temperature_k": equilibrium.tem
 
 Prepare geometry and any named-line catalogs before tracing a repeated solve. Check `equilibrium.converged` before interpreting an image. Invalid physical inputs and failed iterations return NaN temperatures. Thermal emission and direct contrast propagate this failure. A dark cloud with nonzero absorption can have zero equilibrium temperature. If every absorption opacity is zero, energy balance leaves the temperature undetermined. Zero density with nonzero absorption per mass gives the temperature of a test grain. The implicit derivative holds the geometry fixed. Check that the requested derivatives are finite too, since a linear solve can fail after a successful temperature solve.
 
+#### Differentiation at zero heating
+
+A completely dark absorbing grid returns a converged temperature of exactly zero. At every positive sampled frequency the Planck slope then vanishes, so the implicit energy Jacobian cannot determine a finite temperature response to new heating. Temperature and radiation derivatives return NaN for inputs that can activate heating. Examples include deposited power, incident light in an absorbing band and opacity in an illuminated transparent band. With a finite absorbed bath, zero deposited power alone causes no such singularity.
+
+To differentiate within the dark branch, close over the fixed heating inputs and trace only the quantities being varied. A zero tangent entry in an array containing singular derivatives can still propagate NaN through a contraction. Use positive-power solves to study one-sided limits of observables.
+
+For example, in a single cell with one band and a dark boundary, let τ be the centre-to-face optical depth along both rays. For deposited power H per unit mass the discrete equilibrium gives
+
+    Bν(T) = H / (4π Δν κ exp(−τ)).
+
+The full-cell intensity is (1 − exp(−2τ)) Bν(T). Its right slope at H = 0 is finite even though dT/dH diverges. Automatic differentiation through the singular temperature at exactly zero does not compute this composite limit.
+
 #### Direct stellar heating in an absorbing cloud
 
 For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.

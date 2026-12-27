@@ -207,7 +207,7 @@ def test_direct_heating_to_polarized_dust():
         "observation": {"los_axis": "-z", "dust_frequencies_hz": [nu[1]]},
     })
 
-    def observe(p):
+    def observe(p, *, linear_tolerance=2e-12):
         # The perturbed column lies outside the observed camera pixel.
         rho = density * (1 + p[0] * ((x == 0) & (y == 0)))
         kappa = opacity * (1 + p[1] * jnp.array([.2, .6, 1.]))
@@ -217,7 +217,7 @@ def test_direct_heating_to_polarized_dust():
         deposited = 4 * jnp.pi * jnp.einsum("f,fxyz->xyz", widths * kappa, direct_mean) + .01 * (1 + p[3])
         result = solve_dust_equilibrium(
             nu, widths, kappa, rho, weights, paths, incident, heating_w_kg=deposited,
-            tolerance=2e-12, linear_tolerance=2e-12, frequency_batch_size=2,
+            tolerance=2e-12, linear_tolerance=linear_tolerance, frequency_batch_size=2,
         )
         image = render_forward(config, {
             "density": rho, "dust_temperature_k": result.temperature_k, "magnetic_field": field,
@@ -249,3 +249,16 @@ def test_direct_heating_to_polarized_dust():
             assert a.converged and b.converged
             estimate = (right[:-1] - left[:-1]) / (2 * h)
             np.testing.assert_allclose(estimate, response, rtol=12 * h**2)
+
+    # The temperature solve still succeeds when the requested implicit
+    # residual is below roundoff. Test a camera-only pullback so a bad
+    # temperature cotangent cannot hide a detached image.
+    def unresolved(p):
+        products, state = observe(p, linear_tolerance=1e-24)
+        return products[-4:-1], state.converged
+
+    image, slope, ok = jax.jit(lambda p: jax.jvp(unresolved, (p,), (jnp.ones_like(p),), has_aux=True))(zero)
+    assert ok and np.isnan(slope).all()
+    np.testing.assert_allclose(image, values[-4:-1], rtol=2e-10)
+    gradient = jax.jit(jax.grad(lambda p: unresolved(p)[0][0]))(zero)
+    assert np.isnan(gradient).all()
