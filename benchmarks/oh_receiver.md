@@ -69,3 +69,5 @@ then 4.42 / 12.84 / 11.31 ms warm with XLA temporary estimates
 .058 / .188 / .277 MiB. Process peak RSS reached 819 MiB. These
 single-pixel timings include both windows and exclude the CLI.
 Some derivative timings shared CPU resources with another run.
+
+[Fixed Gauss nodes for the same receiver and a moving narrow line](oh_nodes.md)
