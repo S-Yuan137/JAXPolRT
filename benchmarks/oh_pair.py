@@ -114,7 +114,7 @@ def setup(path):
     return forward
 
 
-def reference(gas):
+def reference(gas, *, channels=ref.CHANNELS, length=ref.CELL_SIZE[2] / LOS[2]):
     retained = load_lamda_catalog(gas, levels=8)
     full = load_lamda_catalog(gas)
     nu = retained.frequency_hz
@@ -131,7 +131,7 @@ def reference(gas):
         assert np.all(depth >= 0)
         spectra = np.stack([
             ref.reference_stokes(populations, full, transition=number, temperatures=t, abundance=a,
-                                 magnetic=BASIS @ b, velocity=v @ LOS, length=ref.CELL_SIZE[2] / LOS[2])
+                                 magnetic=BASIS @ b, velocity=v @ LOS, length=length, channels=channels)
             for number in LINES.values()
         ])
         return spectra, populations, depth[:, 1:3]

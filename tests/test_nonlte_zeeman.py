@@ -966,3 +966,28 @@ def test_fixed_gauss_receiver(tmp_path):
                              "observation": {**obs, "receiver_velocity_edges_m_s": [1e7, 1e7+1]}})
     with pytest.raises(ValueError, match="overrides"):
         config_from_mapping({**mapping, "lines": {"oh": {**line, "line_channels": 12}}})
+
+
+def test_gauss_prescribed_windows_use_separate_fields(tmp_path):
+    from jaxpolrt import config_from_mapping
+
+    _write_catalogs(tmp_path, "OH", 17, (0., .0556), (5, 5), _OH)
+    line = dict(mode="zeeman_populations", catalog="gas.dat", zeeman_catalog="splitting.dat",
+                temperature_k=11., transitions=[3], micro_sigma_m_s=70.)
+    obs = dict(receiver_gauss_order=6, receiver_velocity_edges_m_s=[-240., -30., 180.],
+               beam_fwhm_arcsec=9., distance_m=4e18, beam_half_width=1)
+    cfg = config_from_mapping({"input": {"cell_size_m": 1e14}, "observation": obs,
+                               "lines": {"a": line, "b": line}}, base_dir=tmp_path)
+    pop = np.broadcast_to([2500., 2100.], (2, 2, 2, 2))
+    fields = {"density": np.ones((2, 2, 2))*1e-16, "velocity": np.zeros(3),
+              "magnetic_field": np.array([2., 3., 4.])*1e-9,
+              "a_populations_m3": pop, "b_populations_m3": pop*0}
+    out = render_forward(cfg, fields, line_catalogs=prepare_line_catalogs(cfg))
+    assert np.all(np.max(abs(out["line_a_receiver_iquv"]), axis=(0, 1, 2)) > 0)
+    np.testing.assert_array_equal(out["line_b_receiver_iquv"], 0.)
+    for name in ("a", "b"):
+        stem = "line_" + name
+        assert out[stem + "_velocity_receding_m_s"].shape == (12,)
+        beam = out[stem + "_beam_iquv"].reshape(2, 6, 2, 2, 4)
+        weights = np.polynomial.legendre.leggauss(6)[1]/2
+        np.testing.assert_allclose(out[stem + "_receiver_iquv"], np.einsum("q,bq...->b...", weights, beam))

@@ -52,16 +52,17 @@ def cloud(p, xp):
     }
 
 
-def reference(p, dispersion=True):
+def reference(p, dispersion=True, *, velocity=None, dust_opacity=0., cells=CELLS, ds=DS):
     """Independent Einstein coefficients, dipole projector, Voigt and affine exponential."""
     data = cloud(p, np)
-    pop = data["cn_populations_m3"][CELLS]
-    field = data["magnetic_field"][CELLS] @ BASIS.T
-    toward = data["velocity"][CELLS] @ BASIS[2]
-    width = np.sqrt(2200**2 + k * data["gas_temperature_k"][CELLS] / (26 * 1.66053906892e-27))
-    velocity = np.linspace(-63000, 9000, 73)
+    pop = data["cn_populations_m3"][cells]
+    field = data["magnetic_field"][cells] @ BASIS.T
+    toward = data["velocity"][cells] @ BASIS[2]
+    width = np.sqrt(2200**2 + k * data["gas_temperature_k"][cells] / (26 * 1.66053906892e-27))
+    if velocity is None:
+        velocity = np.linspace(-63000, 9000, 73)
     depths = []
-    moment = np.zeros((6, len(velocity), 4), complex)
+    moment = np.zeros((len(ds), len(velocity), 4), complex)
     emission = np.zeros_like(moment.real)
     # ID 14..17, one-based levels, GHz, A, upper/lower Landé factors.
     lines = [
@@ -86,10 +87,17 @@ def reference(p, dispersion=True):
             sky = _sky_dipole_stokes(field)[:, (0, 1, -1).index(q)]
             profile += (voigt / (sigma * np.sqrt(2 * np.pi)))[..., None] * sky[:, None]
         upper = pop[:, u - 1]
-        tau = DS * a * (c / rest) ** 2 / (8 * np.pi) * (g[u] / g[l] * pop[:, l - 1] - upper)
+        tau = ds * a * (c / rest) ** 2 / (8 * np.pi) * (g[u] / g[l] * pop[:, l - 1] - upper)
         depths.append((tau[:, None] * profile.real[..., 0]).sum(0))
         moment += tau[:, None, None] * profile
-        emission += (DS * h * rest * a * upper / (4 * np.pi * 1e-17))[:, None, None] * profile.real
+        emission += (ds * h * rest * a * upper / (4 * np.pi * 1e-17))[:, None, None] * profile.real
+
+    if dust_opacity:
+        nu = 113.488142e9 * (1 - velocity / c)
+        planck = 2 * h * nu**3 / c**2 / np.expm1(h * nu / (k * 22.))
+        dust = ds * data["density"][cells] * dust_opacity
+        moment[..., 0] += dust[:, None]
+        emission[..., 0] += dust[:, None] * planck / 1e-17
 
     generator = np.zeros((*moment.shape[:2], 5, 5))
     generator[..., :4, :4] = -moment.real[..., 0, None, None] * np.eye(4)

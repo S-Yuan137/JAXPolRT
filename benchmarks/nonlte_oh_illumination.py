@@ -204,18 +204,18 @@ def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPER
 
 def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GAS_TEMPERATURE,
                      abundance=ABUNDANCE, magnetic=MAGNETIC_FIELD * [-1, 1, -1],
-                     velocity=(0., 0.), length=CELL_SIZE[2]):
+                     velocity=(0., 0.), length=CELL_SIZE[2], channels=CHANNELS):
     # For each equal-Landé OH main line all components in a branch coincide.
     low, high, rest, einstein_a, lande = {
         2: (0, 2, 1.665402e9, 7.070e-11, 1.16828926744),
         3: (1, 3, 1.667359e9, 7.663e-11, 0.700973560462),
     }[transition]
     damping = full_catalog.einstein_a_s[np.isin(full_catalog.upper, [low, high])].sum() / (4 * np.pi)
-    detuning = -(rest / C) * CHANNELS
+    detuning = -(rest / C) * channels
     frequency = rest + detuning
     incident = (2 * H * frequency**3 / C**2) / np.expm1(H * frequency / (K * CAMERA_TEMPERATURE))
     scale = incident.max()
-    state = np.column_stack((incident / scale, np.zeros((CHANNELS.size, 3)), np.ones(CHANNELS.size)))
+    state = np.column_stack((incident / scale, np.zeros((channels.size, 3)), np.ones(channels.size)))
     norm = np.linalg.norm(magnetic)
     x, y, z = magnetic / norm
     splitting = (9.2740100657e-24 / H) * lande * norm
@@ -241,7 +241,7 @@ def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GA
                 [eta_i, q, u, v], [q, eta_i, rv, -ru], [u, -rv, eta_i, rq], [v, ru, -rq, eta_i],
             ])
             generator[:4, 4] = spontaneous * phi.real / scale
-            state[i] = expm(length * generator) @ state[i]
+            state[i] = expm(np.broadcast_to(length, (2,))[layer] * generator) @ state[i]
     return state[:, :4] * scale
 
 

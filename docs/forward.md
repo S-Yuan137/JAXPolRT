@@ -93,7 +93,7 @@ Keep the receiver edges fixed and halve the native step, adjusting both endpoint
 ### Fixed Gauss nodes for named Zeeman windows
 
 
-For `zeeman` (LTE) and `zeeman_escape_probability` (local scalar excitation)
+For `zeeman` (LTE), `zeeman_populations` (prescribed number densities) and `zeeman_escape_probability` (local scalar excitation)
 you can replace uniform velocity sampling with fixed Gauss–Legendre nodes.
 Use this observation table with named lines in TOML or the equivalent
 mapping in `config_from_mapping`. Render with the usual `render_forward`
@@ -129,6 +129,20 @@ derivative. For a 5 m/s Gaussian midway across a 200 m/s interval,
 16 nodes recover only about half its area. Two coarse orders may both
 miss a moving peak. Check against independently resolved samples across
 the expected velocity range. [Sampling controls](../benchmarks/oh_nodes.md) · [Multi-pixel LTE and local excitation check](../benchmarks/oh_gauss.py)
+
+For example, a unit Gaussian with σ = 10 m/s centred at 92 m/s in
+[−100, 100] m/s has mean 0.09877928. Its shift derivative is the left
+minus right edge intensity divided by 200 m/s, or −0.003630745 s/m.
+Order 8 misses the mean by only 0.075% but the derivative by 25.5%.
+This identity assumes a rigid translation of the entire profile.
+
+[Independent channel checks](../benchmarks/gauss_populations.py) use three
+oblique rays, order 16 against order 48, and per-component derivatives.
+Run `PYTHONPATH=. python benchmarks/gauss_populations.py CN_DIR OH_DIR`
+with the pinned POLARIS gas and Zeeman files and the installed CLI on PATH.
+CN 14–17 use prescribed populations and scalar dust continuum. The OH
+main lines use eight-level local excitation with independent SciPy balance
+solves at every finite-difference perturbation.
 
 ### Non-LTE polarized spectra
 

@@ -873,8 +873,8 @@ def _line_config(name, settings, observation, base, dust):
         raise ValueError(f"{section}.nonlocal_excitation applies to nonlocal and zeeman_nonlocal modes")
 
     if observation.receiver_gauss_order is not None:
-        if mode not in ("zeeman", "zeeman_escape_probability"):
-            raise ValueError("receiver_gauss_order supports zeeman and zeeman_escape_probability only")
+        if mode not in ("zeeman", "zeeman_populations", "zeeman_escape_probability"):
+            raise ValueError("receiver_gauss_order supports zeeman, zeeman_populations and zeeman_escape_probability only")
         if any(values.get(key) is not None for key in _SAMPLING_KEYS):
             raise ValueError("receiver_gauss_order excludes line sampling overrides")
     lower, upper, channels = _velocity_sampling(
