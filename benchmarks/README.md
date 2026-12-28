@@ -6,6 +6,8 @@ Use these drivers to compare JAXPolRT's forward observables and derivatives with
 
 Before changing transport, solvers or I/O, find the relevant cases in the [regression playbook](regressions.md). Start with `python -m pytest -q -m smoke`, then run the full suite.
 
+[Four overlapping CN lines](cn_camera.md) checks prescribed populations, native oblique IQUV and component-wise gradients against independent ordered transfer.
+
 ## Run from a checkout
 
 Use Python 3.12 or later and the package-pinned JAX 0.12.1. The drivers below enable FP64. The `prototype` extra provides SciPy and Matplotlib. Add `benchmark` for external comparisons that read FITS, including POLARIS.
