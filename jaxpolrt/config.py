@@ -207,6 +207,7 @@ class ObliqueConfig:
     subpixels: int = 2
     ray_batch_size: int = 64
     column_density: bool = False
+    group_by_depth: bool = False
 
 
 @dataclass(frozen=True)
@@ -719,6 +720,7 @@ def _oblique_config(settings):
         subpixels=_integer(values.get("subpixels", 2), f"{section}.subpixels", minimum=1),
         ray_batch_size=_integer(values.get("ray_batch_size", 64), f"{section}.ray_batch_size", minimum=1),
         column_density=_boolean(values.get("column_density", False), f"{section}.column_density"),
+        group_by_depth=_boolean(values.get("group_by_depth", False), f"{section}.group_by_depth"),
     )
 
 
@@ -1028,6 +1030,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
     observation.pop("view")
     if observation["oblique"] is None:
         observation.pop("oblique")
+    elif not observation["oblique"]["group_by_depth"]:
+        observation["oblique"].pop("group_by_depth")
     if observation["los_axes"] is None:
         observation.pop("los_axes")
         if config.observation.oblique is None:

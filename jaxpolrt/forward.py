@@ -44,6 +44,37 @@ class _ForwardCamera:
     camera: ObliqueCamera
     projection: ConservativeProjection | None
     settings: ObliqueConfig
+    depth_groups: tuple[RayPaths, RayPaths, np.ndarray] | None = None
+
+
+def _depth_groups(paths, batch):
+    """Split at a complete pixel tile, minimizing total padded segment slots."""
+    nx, ny, nsub, depth = paths.length.shape
+    count = nx * ny
+    if count <= batch:
+        return None
+    # Each subray is a near-first prefix followed by zeros. Keep subpixels
+    # together, including misses, and leave one zero slot on shortened rays.
+    sizes = np.count_nonzero(paths.length, axis=-1).max(axis=-1).ravel()
+    order = np.argsort(sizes, kind="stable")
+    cuts = np.arange(batch, count, batch)
+    widths = sizes[order[cuts - 1]] + 1
+    saved = cuts * (depth - widths)
+    best = np.argmax(saved)
+    if saved[best] <= 0:
+        return None
+    cut = cuts[best]
+
+    def group(ids, width):
+        arrays = RayPaths(*(a.reshape(count, nsub, depth)[ids, :, :width] for a in paths))
+        for a in arrays:
+            a.setflags(write=False)
+        return arrays
+
+    inverse = np.empty_like(order)
+    inverse[order] = np.arange(count)
+    inverse.setflags(write=False)
+    return group(order[:cut], widths[best]), group(order[cut:], depth), inverse
 
 
 @dataclass(frozen=True, eq=False)
@@ -107,7 +138,8 @@ def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike
         subpixels=oblique.subpixels,
     )
     projection = prepare_conservative_projection(camera) if oblique.column_density else None
-    return _ForwardCamera(camera, projection, oblique)
+    groups = _depth_groups(camera.paths, oblique.ray_batch_size) if oblique.group_by_depth else None
+    return _ForwardCamera(camera, projection, oblique, groups)
 
 
 def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, ArrayLike], *, camera=None):
@@ -550,15 +582,8 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         variance, basis[2], full=variance.ndim == 5,
     )
     fields_camera_basis = world_field @ basis.T
-    nx, ny, nsub, nseg = camera.paths.length.shape
-    count = nx * ny
-    batch = min(geometry.settings.ray_batch_size, count)
-    padding = (-count) % batch
-
-    def ray_tiles(value):
-        flat = jnp.asarray(value).reshape(count, nsub, nseg)
-        # The geometry is stored near first. Transfer runs far to near.
-        return jnp.pad(flat, ((0, padding), (0, 0), (0, 0))).reshape(-1, batch, nsub, nseg)[..., ::-1]
+    nx, ny, nsub, _ = camera.paths.length.shape
+    batch = min(geometry.settings.ray_batch_size, nx * ny)
 
     def render_tile(tile):
         indices, lengths = tile
@@ -576,14 +601,33 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
     # Bound material gathers and transport intermediates separately from the
     # output cube. Reverse-mode AD recomputes each pixel tile as needed.
-    tiles = lax.map(checkpoint(render_tile), (
-        ray_tiles(camera.paths.cell_index), ray_tiles(camera.paths.length).astype(density.dtype),
-    ))
-    outputs = {}
-    for name, value in tiles.items():
-        pixels = jnp.moveaxis(value, 0, -3)
-        pixels = pixels.reshape(*pixels.shape[:-3], count + padding, 4)[..., :count, :]
-        outputs[name] = pixels.reshape(*pixels.shape[:-2], nx, ny, 4)
+    def render_group(paths):
+        depth = paths.length.shape[-1]
+        size = paths.length.size // (nsub * depth)
+        padding = (-size) % batch
+
+        def ray_tiles(value):
+            flat = jnp.asarray(value).reshape(size, nsub, depth)
+            # Stored near first. Transfer runs far to near.
+            padded = jnp.pad(flat, ((0, padding), (0, 0), (0, 0)))
+            return padded.reshape(-1, batch, nsub, depth)[..., ::-1]
+
+        tiles = lax.map(checkpoint(render_tile), (
+            ray_tiles(paths.cell_index), ray_tiles(paths.length).astype(density.dtype),
+        ))
+        pixels = {}
+        for name, value in tiles.items():
+            image = jnp.moveaxis(value, 0, -3)
+            pixels[name] = image.reshape(*image.shape[:-3], size + padding, 4)[..., :size, :]
+        return pixels
+
+    if geometry.depth_groups is None:
+        pixels = render_group(camera.paths)
+    else:
+        short, long, inverse = geometry.depth_groups
+        left, right = render_group(short), render_group(long)
+        pixels = {k: jnp.concatenate((left[k], right[k]), axis=-2)[..., inverse, :] for k in left}
+    outputs = {k: a.reshape(*a.shape[:-2], nx, ny, 4) for k, a in pixels.items()}
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:

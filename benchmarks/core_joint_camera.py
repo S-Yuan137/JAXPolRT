@@ -242,6 +242,7 @@ image_shape=[{n},{n}]
 subpixels=1
 pixel_size_m={pixel}
 ray_batch_size=32
+group_by_depth={str(args.group_by_depth).lower()}
 [run]
 channel_batch_size=8
 precision="{"float64" if jax.config.x64_enabled else "float32"}"
@@ -274,6 +275,10 @@ background_temperature_k=2.725
         camera.camera.basis,
         flush=True,
     )
+    if camera.depth_groups is not None:
+        short, long, inverse = camera.depth_groups
+        extra = sum(a.nbytes for a in (*short, *long, inverse))
+        print("depth groups", short.length.shape, long.length.shape, "extra host bytes", extra)
     catalogs = prepare_line_catalogs(cfg)
     if args.expanded:
         # Replay the complete input table without changing the transition IDs.
@@ -354,5 +359,6 @@ if __name__ == "__main__":
     parser.add_argument("--pixels", type=int, default=16)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--second", action="store_true")
+    parser.add_argument("--group-by-depth", action="store_true")
     parser.add_argument("--expanded", action="store_true")
     run(parser.parse_args())

@@ -145,3 +145,67 @@ the 73-node FP32 U error reached 0.155% of peak at line optical depth
 0.1% exploratory target on **both** revisions. U and its mixed tangent
 were identical between revisions at all three columns. Use FP64 for
 high-accuracy weak linear polarization in that case.
+
+## Grouping pixels by depth
+
+Use the current checkout for both runs, without `--expanded`. For example,
+with the same environment, snapshot and catalogs as above, run
+
+```sh
+export JAX_ENABLE_X64=1
+python benchmarks/core_joint_camera.py OH_DIR core_snap042id001.pickle regular24 --pixels 24
+python benchmarks/core_joint_camera.py OH_DIR core_snap042id001.pickle grouped24 --pixels 24 --group-by-depth
+```
+
+The native and observed cubes, their mixed JVPs and the random VJP are
+in each `audit.npz`. The generated TOML sets `observation.oblique.group_by_depth`.
+For FP32 use `JAX_ENABLE_X64=0` and `--second` on both runs.
+
+A padding control on the first 16² view appended 65 zero index/length
+slots to every near-first path, leaving all 7,492 active segments
+unchanged. All 11 JVP arrays were identical. Two warmed calls took
+4.50 and 4.47 s, versus a 2.29 s median at the original depth 65.
+The extra scan iterations and coefficient work were measurable even
+with no extra physical path length.
+
+The optional preparation orders pixels stably by maximum subray depth.
+For each possible cut at a complete tile boundary, the short group
+retains the longest prefix in that group plus one zero slot. This
+keeps even all-miss pixels in transport and retains the original
+padding cell for validity checks. The long group keeps its full depth.
+Choose the cut saving the most slots, falling back to ordinary tiling
+when none saves work. Only geometry determines this choice. The two
+read-only path copies and inverse permutation cost extra host memory.
+The inverse restores the sky grid before convolution. Subrays within
+a pixel never move relative to one another.
+
+Linux CPU, JAX 0.12.1, batch 32, three synchronized warm calls per
+operation, fresh process per configuration. Entries are ordinary →
+grouped, times in seconds and RSS through VJP in MiB.
+
+| Image | Active / original → grouped slots | Forward | JVP | VJP | RSS |
+|---|---:|---:|---:|---:|---:|
+| 16² FP64 | 7492 / 16640 → 12032 | .767 → .596 | 2.295 → 1.795 | 2.488 → 2.077 | 971 → 1383 |
+| 16² FP32 | 7626 / 16640 → 11904 | .765 → .578 | 2.264 → 1.621 | 2.378 → 1.483 | 1006 → 1317 |
+| 24² FP64 | 16934 / 37440 → 26784 | 1.963 → 1.356 | 5.022 → 3.399 | 5.265 → 3.737 | 1041 → 1416 |
+| 32² FP32 | 30408 / 66560 → 47616 | 2.733 → 2.235 | 8.811 → 6.162 | 8.367 → 6.082 | 1044 → 1365 |
+
+For 24², preparation took 11.0 → 11.3 ms and grouping added 326,016
+bytes to the 449,280 bytes of host paths. Forward/JVP/VJP compilation
+took 7.40/11.68/14.72 → 11.85/21.01/26.33 s and first calls took
+2.32/5.01/5.66 → 1.23/3.63/4.23 s. XLA temp estimates rose from
+13.18/15.43/26.34 to 15.74/16.91/30.04 MiB. At these rates the extra
+compilation pays back around call 7/6/8 respectively. For 32², geometry
+took 15.3 → 23.7 ms and grouping added 579,584 bytes. Compile times
+were 7.09/12.04/14.99 → 10.23/21.96/28.56 s, first calls
+3.03/8.60/8.25 → 2.13/6.93/6.36 s and XLA temp estimates
+6.89/7.89/15.07 → 8.53/9.90/18.84 MiB. Changing image, grid or view
+can trigger fresh compilation. Keep the default for single renders or
+tight memory budgets.
+
+The same SciPy ray, direct beam, FD, complex-step and adjoint checks
+ran for every pair. Maximum component peak-relative changes in all
+images and JVPs were below 8e−15 in FP64 and 4e−7 in FP32. Projected
+VJP changes were below 7e−15 and 7e−6 respectively. Reverse accumulation
+order can change. The slot count alone cannot predict runtime on other
+geometries or accelerators.

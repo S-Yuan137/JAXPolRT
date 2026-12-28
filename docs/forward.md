@@ -606,6 +606,21 @@ column_density = true
 
 Each pixel uses `subpixels` squared equal-area midpoint rays. Static Cartesian traversal gives the exact cell lengths for each ray. The radiative solver uses those lengths in far-to-near order, then averages the emergent IQUV across the pixel. Missed rays contribute the incident boundary. Increase `subpixels` to check pixel-area convergence, especially at sharp cloud edges, and adjust `ray_batch_size` to control working memory. A comparison to an endpoint-ray projection should match the sample positions, pixel spacing and field of view before comparing pixels.
 
+For repeated line or dust renders with very different ray lengths, set
+`group_by_depth = true` under `[observation.oblique]` before preparing the
+camera. The default is false. This groups whole pixels by the largest
+segment count among their subrays, runs at most two depth shapes and
+restores sky order before any beam or spectral response. A missed ray
+still carries the incident boundary. If no split saves slots, the
+original tiling runs. Geometry is fixed outside differentiation. Rebuild
+the camera when changing these settings.
+
+The extra depth shape increases compilation time and usually peak
+memory. Prefer the default for a one-off CLI render. Compare both on
+your hardware for repeated JIT calls. This option does not shorten
+excitation or illumination paths or change column integration.
+[Matched CoreFinder measurements](../benchmarks/core_joint_camera.md#grouping-pixels-by-depth)
+
 With `column_density = true`, the column map is the exact finite-pixel integral of the piecewise-constant grid,
 
 $$
