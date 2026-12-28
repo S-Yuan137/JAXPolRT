@@ -100,3 +100,5 @@ This remains a benchmark. A production option needs evidence of diffuse
 volume balance and angular convergence at its intended resolution.
 No aligned grains, thermal balance, CLI mode or source-position derivative
 is implied.
+
+[Follow-up with volume chords and a reciprocity check](rayleigh_chords.md)

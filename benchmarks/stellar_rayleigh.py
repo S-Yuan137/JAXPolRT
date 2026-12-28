@@ -102,11 +102,17 @@ def reference_direct(n, star, count, extinction, phase=0.0):
 
 def reference(n, angular, extinction, albedo, direct):
     centres = (np.indices((n,) * 3).reshape(3, -1).T + 0.5) / n
-    d, w = angular
+    d = angular[0]
     ids, loss, _ = segments(n, np.tile(centres, (len(d), 1)), np.repeat(-d, n**3, axis=0), extinction)
     rows = np.broadcast_to(np.arange(len(ids))[:, None], ids.shape)
     live = loss > 0
     transport = csr_matrix((loss[live], (rows[live], ids[live])), shape=(len(ids), n**3))
+    return iterate(n, angular, extinction, albedo, direct, transport)
+
+
+def iterate(n, angular, extinction, albedo, direct, transport):
+    """Apply a directional source-function response and render the converged field."""
+    d, w = angular
     proj = projector(d)[:, None]
     m = direct
     for _ in range(120):
