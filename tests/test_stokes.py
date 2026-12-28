@@ -221,3 +221,54 @@ def test_empty_ray_returns_its_incident_stokes_vector():
     result = formal_solve(jnp.empty((0, 4, 4)), jnp.empty((0, 4)), jnp.empty(0), stokes_in)
 
     np.testing.assert_array_equal(result, stokes_in)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_dispersive_series_and_mixed_lanes_match_ordered_exponentials(dtype):
+    from scipy.linalg import expm, expm_frechet
+
+    from jaxpolrt.dispersive import _formal_solve_lte_dispersive
+
+    # A vanishing Jones invariant with a nonzero generator, zero splitting,
+    # pure rotation and a thin wing. The final ray forces mixed evaluation.
+    coefficients = np.array([
+        [2., 1.2, 0., 0., 0., 1.2, 0.],
+        [0.3, 0., 0., 0., 0., 0., 0.],
+        [0., 0., 0., 0., 0., 0., .9],
+        [1e-8, 2e-9, -3e-9, 0., 0., .3, 0.],
+        [40., 0., 39.8, 0., .4, 0., .2],
+    ])
+    cells = np.stack((coefficients, np.broadcast_to([.7, .1, .2, .1, -.3, .1, .06], coefficients.shape)), 1)
+    delta = np.random.default_rng(8).normal(size=cells.shape)*.03
+    incident = np.array([1., .15, -.23, .31])
+    source = np.array([.8, 2.])
+
+    def matrix(row):
+        i, q, u, v, a, b, c = row
+        return np.array([[i, q, u, v], [q, i, c, -b], [u, -c, i, a], [v, b, -a, i]])
+
+    expected, slopes = [], []
+    for path, perturbation in zip(cells, delta, strict=True):
+        state, tangent = incident, np.zeros(4)
+        for row, drow, intensity in zip(path, perturbation, source, strict=True):
+            eq = np.array([intensity, 0., 0., 0.])
+            transfer = expm(-matrix(row))
+            derivative = expm_frechet(-matrix(row), -matrix(drow), compute_expm=False)
+            tangent = transfer @ tangent + derivative @ (state-eq)
+            state = eq + transfer @ (state-eq)
+        expected.append(state)
+        slopes.append(tangent)
+
+    def solve(x):
+        return _formal_solve_lte_dispersive(
+            x[..., :4], x[..., 4:], jnp.asarray(source, dtype), 1., jnp.asarray(incident, dtype),
+        )
+
+    tol = 5e-6 if dtype == jnp.float32 else 2e-12
+    for count in (4, 5):
+        x, dx = jnp.asarray(cells[:count], dtype), jnp.asarray(delta[:count], dtype)
+        actual, dy = jax.jvp(solve, (x,), (dx,))
+        np.testing.assert_allclose(actual, expected[:count], atol=tol, rtol=tol)
+        np.testing.assert_allclose(dy, slopes[:count], atol=tol, rtol=tol)
+        grad = jax.grad(lambda a: solve(a).sum())(x)
+        np.testing.assert_allclose(jnp.sum(grad*dx), np.sum(slopes[:count]), atol=tol, rtol=tol)

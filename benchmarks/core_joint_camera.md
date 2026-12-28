@@ -61,7 +61,7 @@ process high-water RSS includes compilation. Standalone opacity, beam and
 channel calls measure the corresponding work in isolation. Their timings
 cannot be subtracted from a fused run to infer a kernel time.
 
-JAX 0.12.1, Linux CPU, four CPU quota. Times in seconds, expanded → compact.
+At revision `0f8a439`, JAX 0.12.1, Linux CPU, four CPU quota. Times in seconds, expanded → compact.
 FP32 used the second view with x64 disabled. Repeated executions of one
 compiled function per operation, in separate processes for each table.
 
@@ -87,3 +87,61 @@ selected ray crosses both signs of receding B. Its compact FP32 line
 contrasts agreed with independent integration within 2e−5 of each
 component's peak. Refinement is a selected-ray check only. Order 8 is
 specific to this experiment and may miss narrower features.
+
+## Dispersive LTE tangent cost
+
+Use the same commands on revision `0f8a439` and the current checkout,
+**without** `--expanded` in either case. Keep the matching precision and
+view for each pair. Both use compact OH tables. Each run differentiates
+the same tuple of 11 images in direction (0.5, −0.4, 0.3, 0.6). The
+JVP returns tangents only. No cached linearization enters any timing.
+
+A 16² FP64 JAX CPU trace placed 3.60 and 3.52 seconds in the two
+spectral loops of a 7.13 second synchronized JVP. There are eight
+32-ray tiles and six blocks of eight nodes per line, without channel
+or pixel padding. The depth axis has 7,492 active segments in 16,640
+slots. The separate dust image has no continuum coupling to these lines.
+
+Explicit channel blocks alone still took 6.53–6.94 seconds. To locate the
+cost within each block, a diagnostic run passed both values and tangents
+through timestamped identity callbacks at detuning, propagation matrix
+and outgoing contrast. All 96 blocks completed in that order. Detuning
+to matrix (including Voigt derivatives) took 2.20–2.30 s summed over the
+blocks, matrix to contrast 4.36–4.51 s. With the Jones shortcut those
+intervals were 2.44–2.51 and 0.45–0.46 s. Callbacks materialize arrays
+and inhibit fusion. These ranges diagnose the stage, not its exact
+contribution to ordinary execution. The table below uses uninstrumented
+processes on the same JAX CPU version.
+
+| Image | Forward s | JVP s | VJP s | JVP compile s | JVP first s | JVP XLA temp MiB | Process peak through VJP MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 16² FP64 | 1.096 → 0.826 | 6.147 → 2.288 | 3.620 → 2.291 | 13.23 → 11.25 | 6.44 → 2.16 | 16.21 → 16.21 | 1079 → 1035 |
+| 16² FP32 | 0.985 → 0.737 | 5.187 → 1.984 | 3.138 → 1.836 | 13.78 → 9.82 | 5.13 → 2.04 | 8.14 → 8.14 | 1049 → 989 |
+| 24² FP64 | 2.813 → 2.529 | 13.836 → 5.316 | 8.543 → 5.163 | 12.99 → 11.69 | 13.89 → 5.21 | 15.43 → 15.43 | 1077 → 1060 |
+
+The existing series applies when the magnitude of the complex Jones
+invariant is below 0.25. This tests polarized propagation, not total
+optical depth. When every lane at one depth satisfies it, the solver can
+skip the unselected scaled eigenmode expression and its derivatives.
+One outlier retains the mixed calculation for the whole block. The source
+order, small-invariant threshold and Voigt wing formulas are unchanged.
+Do not extrapolate the speedup to mostly mixed blocks. VJP temporary
+space rose slightly (26.30 to 26.34 MiB at 24²).
+
+Across all images the largest per-component peak-relative changes in
+values and tangents were 1.2e−15 and 1.2e−15 in FP64, 2.9e−7 and
+7.2e−7 in FP32. The FP32 random projected adjoint changed by up to
+6.5e−6 relative. The independent ordered-transfer and derivative checks
+above were repeated. A separate matrix exponential and Fréchet derivative
+test covers all-series and mixed rays including a nonzero generator
+with zero invariant and a thick nearly transparent eigenmode.
+
+**Precision boundary.** An additional overlapping CN check used the
+[CN scene](cn_camera.py) with LTE instead of prescribed populations,
+CN/H₂ = 1e−6, a 2.725 K Planck boundary, and density factors exp(−4),
+1 and exp(2). Against independent Voigt and ordered ODE integration,
+the 73-node FP32 U error reached 0.155% of peak at line optical depth
+0.00774 (absolute error 1.20e−26 W m⁻² Hz⁻¹ sr⁻¹). This exceeded a
+0.1% exploratory target on **both** revisions. U and its mixed tangent
+were identical between revisions at all three columns. Use FP64 for
+high-accuracy weak linear polarization in that case.

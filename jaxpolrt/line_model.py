@@ -729,10 +729,10 @@ def _render_overlapping(
     weights = jnp.asarray(catalog.weights, dtype=dtype)
     damping = jnp.asarray(catalog.damping_hz, dtype=dtype)
 
-    # Keep the channel dimension explicit for paired matrix transfer. With
-    # vmap over the segment response, a per-channel doubling predicate
-    # becomes a select and even empty doubling steps run matrix products.
-    blocked = continuum is not None or (emission is not None and direct)
+    # Keep channels explicit for both doubling and the dispersive Jones
+    # series test. A vmap over their predicates would execute both branches.
+    jones = background is not None and line.dispersion is not False
+    blocked = continuum is not None or (direct and (emission is not None or jones))
 
     def image(inputs):
         nu, channel_v, incident = inputs
