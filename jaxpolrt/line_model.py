@@ -17,7 +17,7 @@ from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
-from .coupled import _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
+from .coupled import _continuum_column, _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
 from .dust import planck_nu, planck_nu_difference
 from .excitation import (
     _blackbody_occupation, _collision_rates, _convergence_multiplier, downward_collision_rates, solve_escape_probability,
@@ -485,6 +485,14 @@ def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, in
 def _scalar_pair(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum):
     if continuum is not None:
         gaussian = jnp.exp(-0.5 * (detuning / sigma)**2) / (jnp.sqrt(2 * jnp.pi) * sigma)
+        if emission is not None and emission.dtype == jnp.float32:
+            # Form the column before either the profile or the incident
+            # intensity can reduce the per-metre source below FP32 range.
+            lengths = jnp.asarray(ds, dtype=emission.dtype)
+            opacity = opacity * lengths
+            emission = emission * lengths
+            continuum = _continuum_column(continuum, lengths)
+            ds = 1.
         extinction = gaussian * opacity
         matrix = extinction[..., None, None] * jnp.eye(4, dtype=extinction.dtype)
         if emission is None:
@@ -630,8 +638,7 @@ def _render_overlapping(
         lengths = jnp.asarray(ds, dtype=dtype)
         opacity = opacity * lengths[..., None]
         emission = emission * lengths[..., None]
-        if continuum is not None:
-            continuum = (continuum[0] * lengths, *continuum[1:])
+        continuum = _continuum_column(continuum, lengths)
         ds = 1.
     shifts = jnp.asarray(catalog.shifts_hz_t, dtype=dtype)
     weights = jnp.asarray(catalog.weights, dtype=dtype)

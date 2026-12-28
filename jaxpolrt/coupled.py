@@ -38,6 +38,13 @@ def lte_contrast_source(matrix, frequency, temperature, incident, *, background_
     return matrix[..., :, 0] * thermal[..., None] - polarized_background
 
 
+def _continuum_column(continuum, lengths):
+    """Convert dust density to column when solving with unit segment lengths."""
+    if continuum is None:
+        return None
+    return (continuum[0] * lengths, *continuum[1:])
+
+
 def render_line_pair(
     matrix, emissivity, contrast_source, frequency, ds, incident, *, continuum=None, background_temperature_k=None,
 ):
@@ -105,6 +112,14 @@ def render_lte_pair(
         absolute, contrast = vmap(render)(jnp.stack((thermal, difference)), jnp.stack((incident, jnp.zeros_like(incident))))
         return absolute, contrast
 
+    if matrix.dtype == jnp.float32:
+        # In radio bands K * B_nu can underflow even when K ds * B_nu
+        # is readily representable. Use the same length units for dust.
+        lengths = jnp.asarray(ds, dtype=matrix.dtype)
+        matrix = matrix * lengths[..., None, None]
+        eta = matrix[..., :, 0]
+        continuum = _continuum_column(continuum, lengths)
+        ds = 1.
     source = lte_contrast_source(
         matrix, frequency, temperature, incident, background_temperature_k=background_temperature_k,
     )

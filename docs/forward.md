@@ -608,3 +608,21 @@ The CoreFinder snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc
 The line renderer computes the detuning directly from the receding-positive velocities, $\Delta\nu=(\nu_0/c)(v_\mathrm{los}-v_\mathrm{channel})$. It applies the Zeeman shifts and divides by the Doppler width in this relative coordinate. The absolute frequency is still used for Planck evaluation and recorded in the output. If supplying an external frequency grid, construct accurate offsets from its native velocity or convert its full-precision coordinates before casting.
 
 The CLI defaults to FP64. Use the archived CoreFinder experiment to see the effect of relative detunings at fixed spectral sampling. [Frequency precision benchmark](../benchmarks/results/corefinder-validation.md#frequency-precision)
+
+### Weak radio sources over long paths
+
+In FP32 a per-metre source can fall below the normal range even when
+its integral is easily represented. For example, a 1667.359 MHz line
+with A = 7.663 × 10⁻¹¹ s⁻¹, velocity sigma 100 m/s, equal upper and
+lower weights and populations of 1 m⁻³ gives zero line extinction and a
+line-centre emissivity of 4.83 × 10⁻³⁹ W m⁻³ Hz⁻¹ sr⁻¹. Through 10¹⁶ m
+the intensity is 4.83 × 10⁻²³ W m⁻² Hz⁻¹ sr⁻¹. The coupled camera forms
+segment quantities before combining weak emission and background terms.
+Setting line-window dust opacity to zero should recover the line alone.
+
+The [column tests](../tests/test_radio_columns.py) vary length at fixed
+prescribed population and mass columns and check each Stokes component
+against independent mode solutions. Changing density also changes
+collisional excitation in a rate solve, so this invariance applies only
+to fixed source physics. Use FP64 if the input coefficients, output or
+derivatives themselves exceed the working precision's range.
