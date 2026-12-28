@@ -648,10 +648,10 @@ def _render_overlapping(
     weights = jnp.asarray(catalog.weights, dtype=dtype)
     damping = jnp.asarray(catalog.damping_hz, dtype=dtype)
 
-    # Keep the channel dimension explicit for mixed LTE transfer. With
+    # Keep the channel dimension explicit for paired matrix transfer. With
     # vmap over the segment response, a per-channel doubling predicate
     # becomes a select and even empty doubling steps run matrix products.
-    blocked = emission is None and continuum is not None
+    blocked = continuum is not None or (emission is not None and direct)
 
     def image(inputs):
         nu, channel_v, incident = inputs
@@ -671,7 +671,8 @@ def _render_overlapping(
                 damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
             )
             if direct:
-                source = spontaneous - matrix @ incident
+                # The boundary varies by channel and is constant along depth.
+                source = spontaneous - jnp.matvec(matrix, incident[..., None, :])
                 return render_line_pair(
                     matrix, spontaneous, source, nu, ds, incident,
                     continuum=continuum, background_temperature_k=background,

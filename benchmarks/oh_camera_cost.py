@@ -27,29 +27,32 @@ def run(args, root):
     for axis in range(3):
         arrays = tuple(a.repeat(n, axis) for a in arrays)
     rho, b, v = (a.astype(dtype) for a in arrays)
+    mode = "zeeman_populations" if args.populations else "zeeman"
+    abundance = "" if args.populations else f"abundance_per_h2={args.abundance}"
+    dust_config = "" if args.line_only else """[dust]
+temperature_k=18.0
+kappa_i_m2_kg=0.01
+alignment=0.8
+"""
+    dust = "" if args.line_only else "dust_kappa_i_m2_kg=0.01\ndust_kappa_p_m2_kg=0.0015"
     scene = root / "scene.toml"
     scene.write_text(f"""
 [input]
 format="npz"
 path="cloud.npz"
 cell_size_m={CELL_LENGTH / n}
-[dust]
-temperature_k=18.0
-kappa_i_m2_kg=0.01
-alignment=0.8
-[lines.oh]
-mode="zeeman"
+{dust_config}[lines.oh]
+mode="{mode}"
 catalog={json.dumps(str(gas))}
 zeeman_catalog={json.dumps(str(split))}
 transitions=[3]
 temperature_k=10.0
-abundance_per_h2={args.abundance}
+{abundance}
 micro_sigma_m_s=70.0
 dispersion=true
 damping="natural"
 background_temperature_k=2.725
-dust_kappa_i_m2_kg=0.01
-dust_kappa_p_m2_kg=0.0015
+{dust}
 [observation]
 line_channels=17
 line_velocity_min_m_s=-1200.0
@@ -58,7 +61,7 @@ output_contrast=true
 [observation.oblique]
 los_direction=[1,2,3]
 sky_up=[0,0,1]
-image_shape=[13,13]
+image_shape=[{args.pixels},{args.pixels}]
 pixel_size_m={1.5 * CELL_LENGTH}
 subpixels=1
 ray_batch_size={args.rays}
@@ -76,9 +79,19 @@ output="out.npz"
           "active", np.count_nonzero(paths.length), "bytes", sum(x.nbytes for x in paths), flush=True)
     keys = ("line_oh_iquv", "line_oh_contrast_iquv")
 
+    # Prescribed fractional populations for levels 1 through 4 in file order.
+    fractions = np.zeros(24, dtype)
+    fractions[:4] = [3, 5, 2.97, 4.95]
+    fractions /= fractions.sum()
+
+    def fields(r, field, velocity):
+        data = dict(density=r, magnetic_field=field, velocity=velocity)
+        if args.populations:
+            data["oh_populations_m3"] = (r * (args.abundance / (2.8 * 1.6735575e-27)))[..., None] * fractions
+        return data
+
     def render(r, field, velocity):
-        out = render_forward(cfg, dict(density=r, magnetic_field=field, velocity=velocity),
-                             camera=cam, line_catalogs=cats)
+        out = render_forward(cfg, fields(r, field, velocity), camera=cam, line_catalogs=cats)
         return jnp.stack([out[k] for k in keys])
 
     x = jax.device_put((rho, b, v))
@@ -98,17 +111,27 @@ output="out.npz"
     lhs = np.sum(np.asarray(dy, float) * np.asarray(w))
     rhs = sum(np.sum(np.asarray(a, float) * np.asarray(t)) for a, t in zip(g, d, strict=True))
     print("FD", err, "adjoint", lhs, rhs, flush=True)
-    np.testing.assert_allclose(lhs, rhs, rtol=1e-4 if dtype == np.float32 else 1e-9, atol=0)
-    np.testing.assert_array_less(err, .02 if dtype == np.float32 else 1e-5)
     if args.save:
         np.savez(args.save, native=y, tangent=dy, density=g[0], field=g[1], velocity=g[2])
+    np.testing.assert_allclose(lhs, rhs, rtol=1e-4 if dtype == np.float32 else 1e-9, atol=0)
+    np.testing.assert_array_less(err, .02 if dtype == np.float32 else 1e-5)
     if args.cli:
-        np.savez(root / "cloud.npz", density=rho, magnetic_field=b, velocity=v)
+        inputs = fields(rho, b, v)
+        np.savez(root / "cloud.npz", **inputs)
         subprocess.run(["jaxpolrt", "forward", "--config", scene.name], cwd=root, check=True)
         with np.load(root / "out.npz") as data:
-            error = relative(np.stack([data[k] for k in keys]), y)
-            print("CLI", error)
-            np.testing.assert_array_less(error, 2e-4 if dtype == np.float32 else 1e-9)
+            archive = np.stack([data[k] for k in keys])
+        error = relative(archive, y)
+        print("CLI vs JIT", error)
+        if args.populations:
+            # Compare identical supplied populations outside the outer JIT,
+            # which also forms the populations from density in the AD run.
+            eager = render_forward(cfg, inputs, camera=cam, line_catalogs=cats)
+            np.testing.assert_array_equal(archive, np.stack([eager[k] for k in keys]))
+            if args.save:
+                np.savez(args.save.with_suffix(".cli.npz"), native=archive)
+        limit = 5e-4 if args.populations else 2e-4
+        np.testing.assert_array_less(error, limit if dtype == np.float32 else 1e-9)
 
 
 def relative(a, b):
@@ -119,6 +142,9 @@ def relative(a, b):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("catalog", type=Path)
+    parser.add_argument("--populations", action="store_true")
+    parser.add_argument("--line-only", action="store_true")
+    parser.add_argument("--pixels", type=int, default=13)
     parser.add_argument("--grid", type=int, choices=(16, 32), default=16)
     parser.add_argument("--rays", type=int, default=16)
     parser.add_argument("--channels", type=int, default=4)

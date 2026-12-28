@@ -826,8 +826,8 @@ output = "result.npz"
             np.testing.assert_allclose(fd / peak, response / peak, rtol=0, atol=.2 * h**2)
 
 
-@pytest.mark.parametrize("continuum", [False, True])
-def test_fp32_weak_oh_segment_emission(tmp_path, continuum):
+@pytest.mark.parametrize("continuum, contrast", [(False, False), (False, True), (True, True)])
+def test_fp32_weak_oh_segment_emission(tmp_path, continuum, contrast):
     """A representable Stokes column can have subnormal Q,U per metre."""
     from jaxpolrt import config_from_mapping
 
@@ -842,9 +842,9 @@ def test_fp32_weak_oh_segment_emission(tmp_path, continuum):
     line = dict(mode="zeeman_populations", transitions=[3], micro_sigma_m_s=170.,
                 catalog=str(tmp_path / "gas.dat"), zeeman_catalog=str(tmp_path / "splitting.dat"))
     settings = {
-        "input": {"cell_size_m": ds}, "lines": {"mol": line}, "run": {"precision": "float32"},
+        "input": {"cell_size_m": ds}, "lines": {"mol": line}, "run": {"precision": "float32", "channel_batch_size": 5},
         "observation": {"los_axis": "-z", "line_velocity_min_m_s": -480., "line_velocity_max_m_s": 480.,
-                        "line_channels": 9, "output_contrast": continuum},
+                        "line_channels": 9, "output_contrast": contrast},
     }
     dust = None
     if continuum:
@@ -862,14 +862,14 @@ def test_fp32_weak_oh_segment_emission(tmp_path, continuum):
                   "velocity": np.zeros((1, 1, 1, 3)), "magnetic_field": field[0],
                   "mol_populations_m3": population[None, None] * scale, "mol_boundary_iquv": incident}
         out = render_forward(config, fields, line_catalogs=catalogs)
-        key = "line_mol_contrast_iquv" if continuum else "line_mol_iquv"
+        key = "line_mol_contrast_iquv" if contrast else "line_mol_iquv"
         return out[key][:, 0, 0]
 
     def reference(scale):
-        contrast, _ = _reference_spectrum(
+        delta, _ = _reference_spectrum(
             _OH, (5, 5), 17 * _AMU, [24.], [0.], field, population * scale, 170., ds, channels, incident, dust=dust,
         )
-        return contrast if continuum else contrast + incident
+        return delta if contrast else delta + incident
 
     one = jnp.float32(1.)
     actual, tangent = jax.jvp(render, (one,), (one,))
