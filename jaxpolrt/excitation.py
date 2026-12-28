@@ -81,6 +81,39 @@ def _rate_factors(blocks):
     )
 
 
+def _scaled_population_solve(linear, rhs, tolerance):
+    """Use rate coordinates for a constrained single-precision tangent."""
+    jacobian = vmap(linear)(jnp.eye(rhs.size, dtype=rhs.dtype)).T
+    # Row zero is sum(dp), not a rate equation. Scale populations by
+    # their rate-column magnitudes, then equilibrate the constraint.
+    rates = jnp.max(jnp.abs(jacobian[1:]), axis=0)
+    rates = jnp.where(rates > 0, rates, 1)
+    rows = jnp.ones_like(rhs).at[0].set(jnp.min(rates))
+    matrix = (jacobian * rows[:, None]) / rates
+
+    def solve(matvec, vector, *, transpose=False):
+        # B = R J D. Solve B y = R b and return D y. The adjoint
+        # solves B.T z = D g and returns R z. Check the actual linear
+        # operator in these same units, including the conservation row.
+        left, right = (1 / rates, rows) if transpose else (rows, 1 / rates)
+        scaled_rhs = left * vector
+        scale = jnp.max(jnp.abs(scaled_rhs))
+        scale = jnp.where(scale == 0, 1, scale)
+        unit = scaled_rhs / scale
+        factors = lu_factor(matrix)
+        solution = lu_solve(factors, unit, trans=1 if transpose else 0)
+        checked = _checked_linear_solution(lambda x: left * matvec(right * x), solution, unit, tolerance)
+        physical = right * (scale * checked)
+        # Equilibrated columns have unit maximum. Reject unresolved
+        # pivots even if the current RHS misses a singular direction.
+        resolved = jnp.min(jnp.abs(jnp.diag(factors[0]))) > rhs.size * jnp.finfo(rhs.dtype).eps
+        return jnp.where(resolved & jnp.all(jnp.isfinite(physical)), physical, jnp.nan)
+
+    return lax.custom_linear_solve(
+        linear, rhs, solve=solve, transpose_solve=lambda op, b: solve(op, b, transpose=True),
+    )
+
+
 def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None,
                            rate_blocks=None, row_basis=False):
     """Use diagonal or local rate-block right preconditioning in both orientations."""
@@ -270,7 +303,9 @@ def solve_escape_probability(
     returned relative_balance_error compares the rate imbalance to the
     total inflow and outflow at each level. The derivative is implicit at
     the converged statistical equilibrium. The tangent and adjoint solves
-    each check their unpreconditioned relative residual. A failed solve
+    each check their relative residual. In float32 the check uses
+    equilibrated rate coordinates and the corresponding dual coordinates
+    for the adjoint. The nonlinear balance check is unchanged. A failed solve
     returns NaN. The default linear tolerance is the larger of tolerance
     and 50 machine epsilons.
     """
@@ -380,6 +415,9 @@ def solve_escape_probability(
             return fractions, (iteration.astype(dtype), error)
 
         def tangent_solve(linear, rhs):
+            if dtype == jnp.float32:
+                return _scaled_population_solve(linear, rhs, linear_tolerance)
+
             def direct(matvec, vector):
                 jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
                 return jnp.linalg.solve(jacobian, vector)

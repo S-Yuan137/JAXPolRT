@@ -338,3 +338,73 @@ def test_implicit_rate_blocks_check_both_orientations_and_physical_scale(row_bas
     large = rhs * (jnp.finfo(rhs.dtype).max / 4)
     assert jnp.all(jnp.isnan(jax.jvp(solve, (rhs,), (large,))[1]))
     assert jnp.all(jnp.isnan(pullback(large)[0]))
+
+
+def test_fp32_rate_coordinates_and_dual_residual():
+    from jaxpolrt.excitation import _scaled_population_solve
+
+    # Two slow levels and two fast decays. The normalization row
+    # replaces the redundant ground-state equation.
+    matrix = np.array([[1, 1, 1, 1], [2e-7, -5e-7, .1, .6],
+                       [1e-7, 2e-7, -.8, .1], [3e-8, 2e-8, .2, -.9]], np.float32)
+    rhs = np.array([0., 1e-7, -2e-8, 4e-8], np.float32)
+    probe = np.array([.4, -.6, .9, .1], np.float32)
+
+    def evaluate(a, tol):
+        def solve(b):
+            return _scaled_population_solve(lambda x: a @ x, b, tol)
+
+        answer, pull = jax.vjp(solve, jnp.asarray(rhs))
+        return np.asarray(answer), np.asarray(pull(jnp.asarray(probe))[0])
+
+    forward, reverse = evaluate(matrix, 6e-6)
+    a = matrix.astype(float)
+    rate = np.max(abs(a[1:]), axis=0)
+    row = np.array([rate.min(), 1., 1., 1.])
+    assert np.linalg.cond(a) > 1e6
+    assert np.linalg.cond(a * row[:, None] / rate) < 10
+    np.testing.assert_allclose(forward, np.linalg.solve(a, rhs), rtol=3e-6)
+    np.testing.assert_allclose(reverse, np.linalg.solve(a.T, probe), rtol=3e-6)
+    assert abs(forward.sum()) < 1e-7
+    assert np.linalg.norm(row * (a @ forward - rhs)) < 6e-6 * np.linalg.norm(row * rhs)
+    assert np.linalg.norm((a.T @ reverse - probe) / rate) < 6e-6 * np.linalg.norm(probe / rate)
+
+    # Scaling cannot restore a missing independent balance equation.
+    singular = matrix.copy()
+    singular[3] = singular[2]
+    for pair in (evaluate(matrix, 1e-14), evaluate(singular, 6e-6)):
+        assert all(np.isnan(value).all() for value in pair)
+
+
+def test_fp32_radio_and_fast_decay_population_derivatives():
+    # Optically thin three-level ladder. Each link has zero net flow,
+    # so adjacent population ratios follow directly from the two rates.
+    frequency = np.array([1.667359e9, 2.5e12])
+    gap = _H * frequency / _K
+    spontaneous = np.array([7.663e-11, .08])
+    collision = np.array([3e-8, 8e-8])
+    photon = 1 / np.expm1(gap / 2.725)
+    down = np.diag(collision, -1)
+
+    def exact(t):
+        upward = collision * np.exp(-gap / t) + spontaneous * photon
+        ratios = upward / (collision + spontaneous * (1 + photon))
+        fractions = np.cumprod(np.r_[1., ratios])
+        return fractions / fractions.sum()
+
+    def fractions(t, iterations=100):
+        return solve_escape_probability(
+            np.r_[0., gap.cumsum()].astype(np.float32), np.ones(3, np.float32), _UPPER, _LOWER,
+            frequency.astype(np.float32), spontaneous.astype(np.float32), down.astype(np.float32),
+            100., 0., 150., t, tolerance=2e-6, max_iterations=iterations,
+        ).fractions
+
+    t = jnp.float32(18.)
+    p, dp = jax.jvp(fractions, (t,), (jnp.float32(1.),))
+    assert p.dtype == jnp.float32
+    slope = (exact(18.001) - exact(17.999)) / .002
+    np.testing.assert_allclose(p, exact(18.), rtol=1e-5)
+    np.testing.assert_allclose(dp, slope, rtol=1e-4)
+    adjoint = jax.grad(lambda temp: fractions(temp)[1])(t)
+    np.testing.assert_allclose(adjoint, slope[1], rtol=1e-4)
+    assert np.isnan(fractions(t, iterations=1)).all()

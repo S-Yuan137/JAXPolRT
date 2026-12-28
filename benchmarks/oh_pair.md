@@ -144,14 +144,44 @@ Prescribed pumping and illumination remain separate. Nonlocal excitation
 also depends on the velocity grid, angular quadrature, paths and solver
 settings and remains independent. No populations persist between calls.
 
-FP32 keeps independent solves. On this fixture all primal cells converge,
-but the implicit derivative residual check rejects the joint tangent and
-the temperature, abundance and collider adjoints. With JAX_ENABLE_X64=0
-the cost driver saves the diagnostic arrays when requested and raises
-FloatingPointError. The original two-cell case also showed normalized
-tangent-system residuals of 0.015 and 0.0024 against limits near 1e-5,
-dominated by the population normalization row. Use FP64 for these
-derivatives. No linear tolerance was relaxed.
+### FP32 local derivatives
+
+Run both commands above with JAX_ENABLE_X64=0 for single precision.
+The two-cell driver then checks Python AD against fresh SciPy solutions.
+The x64-enabled run also tests both installed CLI precisions. Use separate
+save files for the cost driver to compare the five directional arrays
+(`jac`) and contract the FP64 Jacobian with the FP32 `probe` for VJP checks.
+
+At ae69152, both cells converged but the normalized tangent residuals
+were 0.015 and 0.0024 against limits near 1e-5. The normalization row
+sums population changes, whereas other rows represent net flows in
+common rate units. One balance equation is redundant by conservation.
+After replacing it by normalization, slow radio levels and fast far-IR
+decays still have very different column scales. In the independent
+complex-step Jacobian (normalization plus flows in s⁻¹, undoing the
+reference row scaling), the two condition numbers were 1.78e7 and 6.45e6.
+
+Let D contain reciprocals of maximum absolute rate entries per column
+(excluding normalization, using one for a zero column). R scales only
+the normalization row by 1/max(D). The equivalent matrix B = R J D
+has condition numbers 5.51 and 5.56 here. Solve B y = R b for dp = D y.
+For a cotangent g solve Bᵀ z = D g and return R z. Both checks apply
+the original linear operator in these coordinates with the existing
+RHS-relative tolerance. Unresolved LU pivots and failed residuals
+reject the derivative. Scaling cannot resolve a missing rate constraint.
+FP32 windows keep independent adjoint checks. The primal and nonlocal
+solvers and FP64 path are unchanged.
+
+On CPU, two-cell FP32 population tangents summed to zero within 1.4e-10.
+Stokes slopes agreed with SciPy within 2.4e-5 of each component peak.
+On 8³ the worst FP32 versus FP64 component slope error was 4.18e-5,
+and the worst projected gradient discrepancy with identical weights was
+1.37e-4. Fresh FP32 differences at step 0.02 were less precise, up to
+1.53% for B. Use FP64 to resolve small differences or check other regimes.
+One FP32 run took 44/100/145 ms warm for forward/JVP/VJP, with 0.77 MiB
+estimated VJP temporary storage and 789 MiB process peak through VJP.
+
+### FP64 window sharing
 
 CPU example with JAX 0.12.1, baseline → shared. Compilation includes
 lowering. Each invocation synchronizes. Warm time is the median of

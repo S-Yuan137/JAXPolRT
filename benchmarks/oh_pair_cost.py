@@ -49,7 +49,7 @@ def run(directory, root, save):
     assert flags.all() and jnp.isfinite(s).all()
     for array in (fractions, flags, steps, balance):
         np.testing.assert_array_equal(array[0], array[1])
-    _, (_, tangent) = measure("jvp", lambda a, b: jax.jvp(spectra, (a,), (b,)), (p, d), 7)
+    jvp, (_, tangent) = measure("jvp", lambda a, b: jax.jvp(spectra, (a,), (b,)), (p, d), 7)
     peak = np.max(abs(np.asarray(tangent)), axis=(2, 3, 4), keepdims=True)
     weights = np.max(abs(np.asarray(s)), axis=(2, 3, 4), keepdims=True)
     w = jnp.asarray(np.random.default_rng(4).normal(size=s.shape) / weights, dtype)
@@ -58,9 +58,6 @@ def run(directory, root, save):
     plus, minus = f(p + h * d), f(p - h * d)
     assert plus[2].all() and minus[2].all()
     fd = (plus[0] - minus[0]) / (2 * h)
-    if save:
-        np.savez(save, native=s, fractions=fractions, flags=flags, steps=steps, balance=balance,
-                 tangent=tangent, grad=grad, fd=fd)
     if not (np.isfinite(tangent).all() and np.isfinite(grad).all()):
         raise FloatingPointError(f"Nonfinite AD despite primal convergence. VJP {grad}")
     error = np.max(abs(np.asarray(fd - tangent)) / peak)
@@ -68,6 +65,27 @@ def run(directory, root, save):
     assert error < (2e-6 if dtype == np.float64 else .02)
     np.testing.assert_allclose(jnp.vdot(tangent, w), jnp.vdot(d, grad),
                                rtol=2e-8 if dtype == np.float64 else 2e-4, atol=0)
+
+    # Independent directions catch cancellations in the combined probe.
+    # Reuse the compiled executables, including a fresh solve on each side.
+    jac = []
+    for direction in jnp.eye(p.size, dtype=dtype):
+        response = jvp(p, direction)[1]
+        plus, minus = f(p + h * direction), f(p - h * direction)
+        assert plus[2].all() and minus[2].all()
+        fresh = (plus[0] - minus[0]) / (2 * h)
+        scale = np.max(abs(np.asarray(response)), axis=(2, 3, 4))
+        error = np.max(abs(np.asarray(fresh - response)), axis=(2, 3, 4)) / scale
+        print("component FD", len(jac), error.max())
+        assert error.max() < (2e-6 if dtype == np.float64 else .02)
+        jac.append(np.asarray(response))
+    jac = np.stack(jac)
+    projected = np.sum(jac.astype(float) * np.asarray(w), axis=tuple(range(1, jac.ndim)))
+    print("projected", projected, "VJP", grad)
+    np.testing.assert_allclose(projected, grad, rtol=2e-8 if dtype == np.float64 else 5e-4, atol=0)
+    if save:
+        np.savez(save, native=s, fractions=fractions, flags=flags, steps=steps, balance=balance,
+                 tangent=tangent, grad=grad, fd=fd, jac=jac, probe=w)
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def installed(path, exact):
 
 
 def setup(path):
-    config = load_config(path)
+    config = load_config(path, () if jax.config.x64_enabled else ('run.precision="float32"',))
     density = ref.DENSITY.reshape(ref.GRID_SHAPE)
     camera = prepare_forward_camera(config, {"density": density})
     np.testing.assert_allclose(camera.camera.basis, BASIS, atol=1e-15)
@@ -162,22 +162,24 @@ def check_tables(gas, splitting):
 
 def check(gas, splitting):
     check_tables(gas, splitting)
+    single = not jax.config.x64_enabled
     solve = reference(gas)
     zero = np.zeros(5)
     exact, populations, depth = solve(zero)
     with TemporaryDirectory() as tmp:
         path = scene(Path(tmp), gas, splitting)
-        installed(path, exact)
+        if not single:
+            installed(path, exact)
         forward = setup(path)
     y, fractions, converged, rest = forward(zero)
-    assert converged.all()
-    np.testing.assert_allclose(rest.ravel(), [1.665402e9, 1.667359e9], rtol=1e-14)
+    assert converged.all() and y.dtype == (np.float32 if single else np.float64)
+    np.testing.assert_allclose(rest.ravel(), [1.665402e9, 1.667359e9], rtol=1e-7 if single else 1e-14)
     np.testing.assert_allclose(fractions[0], fractions[1], rtol=1e-13)
-    np.testing.assert_allclose(fractions[0], populations, rtol=2e-8)
+    np.testing.assert_allclose(fractions[0], populations, rtol=1e-5 if single else 2e-8)
     peak = np.max(abs(exact), axis=1)
     error = np.max(abs(np.asarray(y) - exact), axis=1) / peak
     print("fractions", populations, "escape depths", depth, "IQUV errors", error)
-    assert np.max(error) < 2e-8
+    assert np.max(error) < (3e-4 if single else 2e-8)
     ratios = populations[:, :2] / populations[:, 2:4]
     print("main-line excitation temperatures K", ref.H * np.asarray(rest).ravel() / (ref.K * np.log(ratios)))
 
@@ -194,31 +196,37 @@ def check(gas, splitting):
     # Only the second window now sees the inverted collider mixture.
     split, _, flags, _ = forward(zero, material(inverted, np)[2])
     np.testing.assert_array_equal(np.asarray(flags).reshape(2, 2), [[True, True], [True, False]])
-    np.testing.assert_allclose(split[0], y[0], atol=0, rtol=2e-8)
+    np.testing.assert_allclose(split[0], y[0], atol=0, rtol=1e-5 if single else 2e-8)
     assert np.isnan(split[1]).all()
 
     def spectra(p):
         return forward(p)[0]
 
-    tangent = jax.jit(lambda d: jax.jvp(spectra, (zero,), (d,))[1])
-    jac = np.stack([tangent(d) for d in np.eye(5)])
+    tangent = jax.jit(lambda d: jax.jvp(lambda p: forward(p)[:2], (zero,), (d,))[1])
+    jac, dp = (np.stack(values) for values in zip(*(tangent(d) for d in np.eye(5)), strict=True))
+    print("maximum |sum dp|", np.max(abs(dp.sum(axis=-1))))
+    np.testing.assert_allclose(dp.sum(axis=-1), 0, atol=2e-8 if single else 1e-14)
     for h in (4e-4, 2e-4):
-        fd = np.stack([(solve(d)[0] - solve(-d)[0]) / (2 * h) for d in h * np.eye(5)])
+        pairs = [(solve(d), solve(-d)) for d in h * np.eye(5)]
+        fd, df = (np.stack([(a[k] - b[k]) / (2 * h) for a, b in pairs]) for k in (0, 1))
+        for window in range(2):
+            np.testing.assert_allclose(dp[:, window], df, atol=1e-7 if single else 1e-9, rtol=0)
         errors = np.max(abs(jac - fd), axis=2) / np.max(abs(fd), axis=2)
         print("FD", h, dict(zip(NAMES, errors.max(axis=(1, 2)).tolist(), strict=True)))
-        assert np.max(errors) < 2e-6
+        assert np.max(errors) < (2e-4 if single else 2e-6)
     # Probe each window independently and give Q,U,V their own scales.
     pull = jax.jit(lambda w: jax.vjp(spectra, zero)[1](w)[0])
     for i in range(2):
         probe = np.zeros_like(exact)
         probe[i] = np.sin(np.arange(52).reshape(13, 4) + .3) / peak[i]
-        np.testing.assert_allclose(pull(probe), (jac * probe).sum(axis=(1, 2, 3)), rtol=2e-6, atol=1e-8)
+        np.testing.assert_allclose(pull(probe), (jac * probe).sum(axis=(1, 2, 3)),
+                                   rtol=5e-4 if single else 2e-6, atol=1e-8)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    if not __debug__ or not jax.config.x64_enabled:
-        parser.error("enable assertions and JAX_ENABLE_X64=1")
+    if not __debug__:
+        parser.error("enable assertions")
     check(args.directory / "oh@hfs.dat", args.directory / "oh@hfs_zeeman.dat")
