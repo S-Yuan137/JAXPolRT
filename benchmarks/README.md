@@ -28,6 +28,7 @@ Recent results cover [scattering workspace](extreme.md#scattering-workspace), [c
 See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for earlier comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
 
 [Two catalog OH windows](oh_pair.md) checks 1665 and 1667 MHz non-LTE polarization, collision mixtures, hidden inversion and FP32 radio emissivity.
+[Mixed OH camera cost](oh_camera_cost.md) measures native dispersed LTE plus dust transfer and both AD directions.
 
 [M22 non-local OH](milestones.md#m22-oh) checks the coupled populations and IQUV against a separate SciPy solution. A density perturbation off the camera ray tests whether radiative exchange affects its Zeeman V spectrum.
 

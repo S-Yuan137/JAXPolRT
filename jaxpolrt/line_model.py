@@ -648,10 +648,20 @@ def _render_overlapping(
     weights = jnp.asarray(catalog.weights, dtype=dtype)
     damping = jnp.asarray(catalog.damping_hz, dtype=dtype)
 
+    # Keep the channel dimension explicit for mixed LTE transfer. With
+    # vmap over the segment response, a per-channel doubling predicate
+    # becomes a select and even empty doubling steps run matrix products.
+    blocked = emission is None and continuum is not None
+
     def image(inputs):
         nu, channel_v, incident = inputs
+        if blocked:
+            volume = (nu.size,) + (1,) * (opacity.ndim - 1)
+            nu = nu.reshape(volume)
+            channel_v = channel_v.reshape(volume)
+            incident = incident.reshape(volume[:-1] + (4,))
         detuning = (
-            separation + radio_frequency_offset(separation, -channel_v)
+            separation + radio_frequency_offset(separation, -channel_v[..., None])
             + radio_frequency_offset(rest, (velocity - channel_v)[..., None])
         )
         dispersion = line.dispersion is not False
@@ -682,7 +692,7 @@ def _render_overlapping(
         return absolute, None
 
     inputs = spectrum["frequency_hz"], spectrum["velocity_receding_m_s"], spectrum["boundary_iquv"]
-    return _map_channels(image, inputs, batch)
+    return _map_channels(image, inputs, batch, batched=blocked)
 
 
 def render_cloud_line(

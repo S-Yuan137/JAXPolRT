@@ -91,7 +91,7 @@ def _component_shifts(line, degeneracy):
 
 
 def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, population, micro, ds, channels, incident,
-                        *, dust=None):
+                        *, dust=None, lte=False):
     wofz = pytest.importorskip("scipy.special").wofz
     layers = []
     lengths = np.broadcast_to(ds, (len(temperature),))
@@ -120,6 +120,10 @@ def _reference_spectrum(lines, degeneracy, mass, temperature, velocity, field, p
             )
             spontaneous = _H * frequency / (4 * np.pi) * line.einstein_a_s * levels[upper]
             opacity += extinction * projected
+            if lte:
+                nu = lines[0].frequency_hz * (1 - channels / _C)
+                thermal = 2 * _H * nu**3 / (_C**2 * np.expm1(_H * nu / (_K * t)))
+                spontaneous = extinction * thermal[:, None]
             emissivity += spontaneous * projected.real
         if dust is not None:
             opacity += dust[i][0]
@@ -775,6 +779,24 @@ output = "result.npz"
     config = load_config(path)
     camera = prepare_forward_camera(config, fields)
     catalogs = prepare_line_catalogs(config)
+
+    # Exercise mixed LTE blocks with a partial last block and a different
+    # polarized boundary per channel. Use channel Planck sources in LTE.
+    ratio = np.exp(-_H * rest / (_K * temperature))
+    for abundance in (1e-10, 4e-7):
+        lower = abundance * density / (_MASS_PER_H2 * (1 + ratio))
+        populations = np.column_stack((lower, ratio * lower))
+        target, _ = _reference_spectrum(
+            _OH, (5, 5), 17 * _AMU, temperature, velocity, field, populations,
+            53., lengths, channels, incident, dust=dust, lte=True,
+        )
+        lte = load_config(path, (
+            'lines.mol.mode="zeeman"', f"lines.mol.abundance_per_h2={abundance}", "run.channel_batch_size=5",
+        ))
+        result = render_forward(lte, fields, camera=camera, line_catalogs=prepare_line_catalogs(lte))
+        for suffix, value in (("_iquv", target + incident), ("_contrast_iquv", target)):
+            actual = result["line_mol" + suffix][:, 0, 0]
+            np.testing.assert_allclose(actual / scale, value / scale, atol=2e-9, rtol=0)
 
     def native(p):
         scene = dict(fields, dust_temperature_k=fields["dust_temperature_k"] + p[0] * (1 + z),
