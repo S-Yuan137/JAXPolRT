@@ -64,16 +64,21 @@ def rule(n, angular, order):
     )
 
 
-def solve(n, angular, camera, rho, rays, geom, p):
-    power, ka, ks = p
-    a, s = rho * ka, rho * ks
-    k = (a + s).ravel()
+def stellar(n, rays, k, power):
     ids, ds, packed = rays
     tau = k[ids] * ds
     upstream = jnp.pad(jnp.cumsum(tau[:, :-1], 1), ((0, 0), (1, 0)))
     length = ds * jnp.exp(-upstream) * _exponential_integrals(tau)[0]
     direct = jnp.zeros((n**3, 6)).at[ids].add(length[..., None] * packed[:, None]) * power * n**3
     through = power * jnp.mean(jnp.exp(-tau.sum(1)))
+    return direct, through
+
+
+def solve(n, angular, camera, rho, rays, geom, p):
+    power, ka, ks = p
+    a, s = rho * ka, rho * ks
+    k = (a + s).ravel()
+    direct, through = stellar(n, rays, k, power)
     ids, ds, prob, index, group, row, col = geom
     tau = k[ids] * ds
     mean, local = _exponential_integrals(tau[..., 0])
@@ -183,19 +188,19 @@ def slab():
     np.testing.assert_allclose(tangent[:2], [-0.3013397294, 0.3013397294], atol=tol, rtol=0)
 
 
-def run(n):
+def run(n, *, prepare=rule, solver=solve, audit=reciprocity):
     angular = base.angular_rule(4, 8)
     rho = base.material(n, np.zeros(3))[0] * 1e16 / 3
     camera = base.camera_paths((n,) * 3, 1 / n)
     start = perf_counter()
-    geom = rule(n, angular, 2)
+    geom = prepare(n, angular, 2)
     print(n, "geometry s MiB", perf_counter() - start, sum(x.nbytes for x in geom) / 2**20)
     count = 8192 if n == 4 else 32768
     star = np.array([0.385, 0.375, 0.375])
     rays = base.geometry(n, star, count)
 
     def fn(g, r, p):
-        return solve(n, angular, camera, rho, r, g, p)
+        return solver(n, angular, camera, rho, r, g, p)
 
     p = jnp.array([1.0, 2.0, 6.0])
     exe, result = base.measure("forward", fn, (geom, rays, p), 3)
@@ -234,7 +239,7 @@ def run(n):
             "independent escape defect",
             absorbed + escaped + through - 1,
             "reciprocity",
-            reciprocity(angular[0], geom, k),
+            audit(angular[0], geom, k),
         )
         if not ka:
             continue
@@ -247,7 +252,8 @@ def run(n):
 
         print("vs volume centre/chord", compare(centre, exact), compare(image, exact))
         if ka == 2 and n == 4:
-            print("order 3 reciprocity", reciprocity(angular[0], rule(n, angular, 3), k))
+            if solver is solve:
+                print("order 3 reciprocity", reciprocity(angular[0], rule(n, angular, 3), k))
             print("Gauss 4 vs 6", compare(exact, independent(n, angular, k, albedo, direct, 6)))
             rotation = Rotation.from_rotvec([0.31, -0.13, 0.25]).as_matrix()
             rotated = (angular[0] @ rotation, angular[1])

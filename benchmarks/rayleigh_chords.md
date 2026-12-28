@@ -88,3 +88,5 @@ FP32 run. XLA temporary estimates were 212 / 460 / 713 MiB and
 first execution and process high-water RSS separately. The explicit
 geometry and derivative storage already cost substantially more than
 the centre calculation. No larger-grid speedup is inferred.
+
+[Shared reciprocal through-rays and the limits of area fitting](reciprocal.md)
