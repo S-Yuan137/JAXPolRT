@@ -209,3 +209,65 @@ images and JVPs were below 8e−15 in FP64 and 4e−7 in FP32. Projected
 VJP changes were below 7e−15 and 7e−6 respectively. Reverse accumulation
 order can change. The slot count alone cannot predict runtime on other
 geometries or accelerators.
+
+### Single-depth conditional experiment (benchmark only)
+
+[Guard driver](core_depth_guard.py) takes the regular compact arguments above,
+in a fresh process. For example, repeat the regular24 run with
+`python benchmarks/core_depth_guard.py OH_DIR core_snap042id001.pickle guard24 --pixels 24`.
+Use `--second` with x64 off for the FP32 rows. For the no-padding control
+pass `--axis-crop` to both drivers at 16² (central 16 cells across,
+32 layers throughout, FD/adjoint and dust checks only, no oblique ray oracle).
+The group splitter falls back to uniform there.
+
+Production prepares profiles across depth before the Jones scan. The experiment
+sorts whole pixels by maximum subray depth, keeps the full array shape and
+restores order before observation. For these two LTE windows only, it puts
+profiles and ordered propagation together inside a scalar conditional over
+32 pixels and eight channels. Depth blocks are five layers (four for the
+axis control). In incident-first order, retain the last empty block before
+the active suffix to exercise padding cell zero, even on a completely missed
+tile. Dust still runs at full depth. No change to the production renderer.
+
+Synchronized warm medians in seconds (forward/JVP/VJP). Uniform and two-shape
+measurements reused from the preceding runs on this host, separate processes.
+Small differences are within plausible run variation.
+
+| view | uniform | two shapes | guarded |
+|---|---|---|---|
+| 16² A FP64 | .77/2.29/2.49 | .60/1.79/2.08 | .84/1.81/2.69 |
+| 16² B FP32 | .77/2.26/2.38 | .58/1.62/1.48 | .68/1.48/2.48 |
+| 24² A FP64 | 1.96/5.02/5.27 | 1.36/3.40/3.74 | 1.42/3.78/6.23 |
+| 32² B FP32 | 2.73/8.81/8.37 | 2.24/6.16/6.08 | 2.42/5.77/8.65 |
+| 16² axis FP64 | .42/1.24/1.49 | same path | .45/1.17/2.35 |
+
+At 24², tile maxima sum to 561 layers (17,952 slots before rounding).
+Five-layer blocks plus the validity block take 21,440 slots versus 37,440
+uniform and 26,784 grouped. A separate instrumented forward counted
+`jax.debug.callback` executions on the first profile matrix element and
+on `all(_abs_squared(sum(vector**2, -1)) < .25**2)` in Jones amplitudes.
+Uniform/grouped/guard produced 216/216/1,608 profile calls and
+14,040/10,044/8,040 Jones steps, all series, zero mixed. The guard thus
+executed 1,608 of 2,808 possible five-layer blocks across both windows,
+with many more small profile calls than either baseline.
+
+Guard preparation at 24² took 14.8 ms including sorting. Compilation
+6.21/10.90/22.32 s, first 1.47/3.55/6.05 s, XLA temps
+13.20/15.45/27.88 MiB, process peak through VJP 1,132 MiB.
+At 32² these were 15.8 ms, 6.01/10.93/23.24 s, 2.20/6.01/9.26 s,
+6.90/8.03/17.72 MiB and 1,101 MiB. Relative to two shapes this saves
+compile time and RSS but loses substantial reverse throughput. Even
+without padding the nested checkpointed scan costs more in reverse.
+Keep the existing choices.
+
+Across oblique runs, component peak-relative errors against uniform over
+all eleven products and their JVPs stayed below 2e−14 FP64 and 8e−7 FP32.
+Maximum relative change in the four projected gradient entries was below
+3e−14 and 1e−5 respectively. Axis images and JVPs matched exactly.
+
+Additional FP64 forward control on view A: 7×5 pixels of width 2e15 m,
+2×2 subpixels, four pixels per tile, 24 complete misses, partial final
+tile. Missed native contrasts were zero. Setting gas temperature at
+[0,0,0] to NaN gave matching nonfinite masks and matching remaining
+values in the image cubes. This checks the fixture's repeated padding
+index only, without establishing a generic validation shortcut.

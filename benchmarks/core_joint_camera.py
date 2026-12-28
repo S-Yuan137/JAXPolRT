@@ -213,6 +213,8 @@ def run(args):
     path = root / "scene.toml"
     pixel = 42 * cell / n
     los = [-2, 3, 1] if args.second else [1, 2, 3]
+    if args.axis_crop:
+        pixel, los = cell, [0, 0, 1]
     beam = [28.0, 19.0] if args.second else [45.0, 32.0]
     np.savez(root / "cloud.npz", density=rho, magnetic_field=field, velocity=vel, gas_temperature_k=temp)
     text = f"""
@@ -237,7 +239,7 @@ output_contrast=true
 receiver_velocity_edges_m_s={oh.EDGES.tolist()}
 [observation.oblique]
 los_direction={los}
-sky_up=[0,0,1]
+sky_up={[0,1,0] if args.axis_crop else [0,0,1]}
 image_shape=[{n},{n}]
 subpixels=1
 pixel_size_m={pixel}
@@ -347,11 +349,14 @@ background_temperature_k=2.725
             print("parameter", index, "FD", slope)
             np.testing.assert_allclose(slope, grad[index], rtol=1e-5, atol=2e-6)
     dust_check(camera, root, y, dy)
-    verify(root, catalogs, camera, keys, y, pixel, beam, los)
+    if args.axis_crop:
+        assert np.all(paths.length > 0) and paths.length.shape[-1] == 32
+    else:
+        verify(root, catalogs, camera, keys, y, pixel, beam, los)
     np.savez(root / "audit.npz", **dict(zip(keys, y)), **dict(zip(["d_" + k for k in keys], dy)), grad=grad)
 
 
-if __name__ == "__main__":
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
     parser.add_argument("snapshot", type=Path)
@@ -361,4 +366,9 @@ if __name__ == "__main__":
     parser.add_argument("--second", action="store_true")
     parser.add_argument("--group-by-depth", action="store_true")
     parser.add_argument("--expanded", action="store_true")
-    run(parser.parse_args())
+    parser.add_argument("--axis-crop", action="store_true")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    run(arguments())
