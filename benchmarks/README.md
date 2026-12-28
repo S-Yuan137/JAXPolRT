@@ -33,6 +33,8 @@ See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO trans
 
 [Ordered Zeeman transfer](zeeman_layers.md) separates circular-mode signs, foreground absorption and weak-field fit bias on a fixed sightline.
 
+[Oblique camera costs](cats_camera_cost.md) measures native dust images and both derivative directions at fixed sampling.
+
 [CATS dust and OH polarimetry](cats_polarimetry.md) checks a local magnetic perturbation in three oblique views, sky rotation, circular polarity and the installed CLI.
 
 [M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution. · [Grid size, accuracy and hardware costs](cats_co_scale.md)
