@@ -99,3 +99,27 @@ def test_zero_radio_segments():
         absolute, contrast = render_lte_pair(matrix, REST, 10., lengths, incident, continuum=dust)
         np.testing.assert_array_equal(absolute, incident)
         np.testing.assert_array_equal(contrast, 0.)
+
+
+def test_fp32_scalar_lte_absolute_column(tmp_path):
+    gas = tmp_path / "gas.dat"
+    gas.write_text(f"OH\n17\n2\n1 0 5\n2 {REST/(100*C)} 5\n1\n3 2 1 {A} {REST/1e9}\n")
+    length = 1e19
+    x = H * REST / (K * 10)
+    lower_column = .01 * 1e-10 / (2.8 * 1.6735575e-27) / (1 + np.exp(-x))
+    tau = A * (C / REST)**2 * lower_column * -np.expm1(-x) / (8 * np.pi * np.sqrt(2 * np.pi) * SIGMA)
+    expected = 2 * H * REST**3 / C**2 / np.expm1(x) * -np.expm1(-tau)
+    with jax.enable_x64(False):
+        fields = dict(density=np.full((1, 1, 1), .01 / length), velocity=np.zeros((1, 1, 1, 3)))
+        for direct in (False, True):
+            cfg = config_from_mapping({
+                "input": {"cell_size_m": length},
+                "lines": {"mol": dict(mode="lte", catalog=str(gas), transitions=[3], abundance_per_h2=1e-10,
+                                      temperature_k=10., background_temperature_k=0.,
+                                      micro_sigma_m_s=np.sqrt(100**2 - K * 10 / (17 * 1.66053906892e-27)))},
+                "observation": dict(los_axis="-z", line_channels=3, line_velocity_min_m_s=-100.,
+                                    line_velocity_max_m_s=100., output_contrast=direct),
+                "run": {"precision": "float32"},
+            })
+            out = render_forward(cfg, fields, line_catalogs=prepare_line_catalogs(cfg))
+            np.testing.assert_allclose(out["line_mol_iquv"].reshape(3, 4)[1, 0], expected, rtol=2e-6)

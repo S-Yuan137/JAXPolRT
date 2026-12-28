@@ -471,6 +471,10 @@ def prepare_cloud_line(
 
 
 def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background):
+    if emission is None and opacity.dtype == jnp.float32:
+        # Avoid forming a subnormal integrated LTE emissivity per metre.
+        opacity = opacity * ds
+        ds = 1.
     source = opacity * planck_nu(nu, temperature) if emission is None else emission
     intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
     if background is not None:
