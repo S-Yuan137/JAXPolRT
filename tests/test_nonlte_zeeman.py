@@ -927,3 +927,42 @@ def test_local_window_sharing_respects_independent_parameters(tmp_path, monkeypa
     assert calls == ["a", "b"]
     assert abs(jac[0, 0]) > 1e-8
     np.testing.assert_allclose(jac, jnp.eye(2) * jac[0, 0], atol=1e-14)
+
+
+def test_fixed_gauss_receiver(tmp_path):
+    from jaxpolrt import config_from_mapping, config_to_mapping, forward_parameters
+
+    _write_catalogs(tmp_path, "OH", 17, (0., .0556), (5, 5), _OH)
+    edges = np.array([-310., -62., 0., 244.])
+    obs = dict(receiver_gauss_order=4, receiver_velocity_edges_m_s=edges.tolist(),
+               beam_fwhm_arcsec=9., distance_m=4e18, beam_half_width=1, output_contrast=True)
+    line = dict(mode="zeeman", catalog="gas.dat", zeeman_catalog="splitting.dat",
+                temperature_k=11., abundance_per_h2=1e-6, transitions=[3])
+    mapping = {"input": {"cell_size_m": 1e14}, "observation": obs, "lines": {"oh": line}}
+    cfg = config_from_mapping(mapping, base_dir=tmp_path)
+    assert config_from_mapping(config_to_mapping(cfg)) == cfg
+    params = forward_parameters(cfg)
+    assert "line_velocity_min_m_s" not in params["lines"]["oh"]
+    assert "receiver_velocity_edges_m_s" not in params["observation"]
+    fields = {"density": np.arange(1, 9).reshape(2, 2, 2)*1e-16, "velocity": np.zeros(3),
+              "magnetic_field": np.array([2., 3., 4.])*1e-9}
+    out = render_forward(cfg, fields, parameters=params, line_catalogs=prepare_line_catalogs(cfg))
+    x, w = np.polynomial.legendre.leggauss(4)
+    nodes = edges[:-1, None] + np.diff(edges)[:, None]*(1+x)/2
+    np.testing.assert_allclose(out["line_oh_velocity_receding_m_s"], nodes.ravel())
+    assert out["receiver_gauss_order"] == 4
+    np.testing.assert_allclose(out["receiver_gauss_weights"], w/2)
+    assert out["line_oh_iquv"].shape == (12, 2, 2, 4)
+    beam = out["line_oh_beam_iquv"].reshape(3, 4, 2, 2, 4)
+    np.testing.assert_allclose(out["line_oh_receiver_iquv"], np.einsum("q,bq...->b...", w/2, beam))
+    for key, value in (("receiver_gauss_order", True), ("receiver_gauss_order", 129),
+                       ("receiver_gauss_order", 1), ("line_channels", 8),
+                       ("receiver_velocity_edges_m_s", None), ("receiver_velocity_edges_m_s", [1, 1]),
+                       ("receiver_velocity_edges_m_s", [1, np.inf])):
+        with pytest.raises(ValueError):
+            config_from_mapping({**mapping, "observation": {**obs, key: value}})
+    with pytest.raises(ValueError, match="unresolved"):
+        config_from_mapping({**mapping, "run": {"precision": "float32"},
+                             "observation": {**obs, "receiver_velocity_edges_m_s": [1e7, 1e7+1]}})
+    with pytest.raises(ValueError, match="overrides"):
+        config_from_mapping({**mapping, "lines": {"oh": {**line, "line_channels": 12}}})

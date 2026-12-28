@@ -18,7 +18,10 @@ from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
-from .config import _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES, _opposite_axis
+from .config import (
+    _NONLOCAL_LINE_MODES, _OBSERVER_AXES, _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
+    _opposite_axis, _receiver_rule,
+)
 from .coupled import _planck_boundary, _render_triplet_channel
 from .dust import _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
@@ -294,7 +297,15 @@ def _prepare_spectra(config, prepared, dtype):
             "boundary_iquv": _planck_boundary(frequency, line.background_temperature_k),
         }
     for line, state in zip(config.lines, prepared, strict=True):
-        velocity = jnp.linspace(line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype)
+        if observation.receiver_gauss_order is None:
+            velocity = jnp.linspace(
+                line.line_velocity_min_m_s, line.line_velocity_max_m_s, line.line_channels, dtype=dtype,
+            )
+        else:
+            nodes, _ = _receiver_rule(
+                observation.receiver_velocity_edges_m_s, observation.receiver_gauss_order, config.run.precision,
+            )
+            velocity = jnp.asarray(nodes, dtype=dtype)
         spectra["line_" + line.name] = _line_spectrum(line, state, velocity)
     return spectra
 
@@ -392,7 +403,7 @@ def _beam(observation, pixel_size):
     )
 
 
-def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges):
+def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges, gauss_weights=None):
     if beam is None and receiver_edges is None:
         return
     contrast = outputs.get(stem + "_contrast_iquv")
@@ -401,7 +412,11 @@ def _observe_line(outputs, stem, cube, boundary, velocity, beam, receiver_edges)
     if beam is not None:
         contrast = convolve_stokes_beam(contrast, beam)
         outputs[stem + "_beam_iquv"] = contrast
-    if receiver_edges is not None:
+    if gauss_weights is not None:
+        # Node order is (receiver channel, Gauss node), before the two image axes.
+        blocks = contrast.reshape(receiver_edges.size - 1, gauss_weights.size, *contrast.shape[1:])
+        outputs[stem + "_receiver_iquv"] = jnp.einsum("q,bq...->b...", gauss_weights, blocks)
+    elif receiver_edges is not None:
         # The radio velocity coordinate is linear in frequency detuning.
         # Overlap weights in velocity therefore equal those in Hz.
         left = velocity[0] - 0.5 * (velocity[1] - velocity[0])
@@ -462,7 +477,8 @@ def _render_transport(config, fields, density, prepared, spectra, orient, ds, ve
         products = _render_line_images(
             line, state, spectra[prefix], velocity, field, ds, orient=orient,
             channel_batch_size=config.run.channel_batch_size, velocity_variance=los_variance,
-            output_contrast=observation.output_contrast, continuum=line_continuum(line),
+            output_contrast=observation.output_contrast or observation.receiver_gauss_order is not None,
+            continuum=line_continuum(line),
         )
         outputs.update({prefix + "_" + key: value for key, value in products.items()})
     return outputs
@@ -478,6 +494,12 @@ def _apply_observation(config, outputs, pixel_size, spectra):
     observation = config.observation
     beam = _beam(observation, pixel_size)
     receiver = observation.receiver_velocity_edges_m_s
+    gauss_weights = None
+    if observation.receiver_gauss_order is not None:
+        _, weights = _receiver_rule(receiver, observation.receiver_gauss_order, config.run.precision)
+        gauss_weights = jnp.asarray(weights, dtype=pixel_size.dtype)
+        outputs["receiver_gauss_weights"] = gauss_weights
+        outputs["receiver_gauss_order"] = jnp.asarray(observation.receiver_gauss_order, dtype=jnp.int32)
     if receiver is not None:
         receiver = jnp.asarray(receiver, dtype=pixel_size.dtype)
         outputs["receiver_velocity_edges_receding_m_s"] = receiver
@@ -495,7 +517,7 @@ def _apply_observation(config, outputs, pixel_size, spectra):
         stem = f"line_{line.name}"
         _observe_line(
             outputs, stem, outputs[stem + "_iquv"], outputs[stem + "_boundary_iquv"],
-            outputs[stem + "_velocity_receding_m_s"], beam, receiver,
+            outputs[stem + "_velocity_receding_m_s"], beam, receiver, gauss_weights,
         )
     return outputs
 

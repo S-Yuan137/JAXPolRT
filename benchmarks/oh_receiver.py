@@ -37,25 +37,33 @@ def cloud():
     return rho, b, v, 7 + 5 * rho / rho.max()
 
 
-def scene(root, gas, split, step, data):
+def scene(root, gas, split, step, data, *, order=None, pixels=1, local=False):
     rho, b, v, t = data
     np.savez(root / "cloud.npz", density=rho, magnetic_field=b, velocity=v, gas_temperature_k=t)
     path = root / "scene.toml"
+    sampling = f"receiver_gauss_order={order}" if order else f"""
+line_velocity_min_m_s={-600 + step / 2}
+line_velocity_max_m_s={600 - step / 2}
+line_channels={int(1200 / step)}"""
+    model = 'mode="zeeman"' if not local else """
+mode="zeeman_escape_probability"
+levels=8
+escape_length_m=8e14
+collider_fractions={"2"=0.95,"3"=0.05}"""
+    abundance = 3e-7 if local else ABUNDANCE
     text = f"""
 [input]
 format="npz"
 path="cloud.npz"
 cell_size_m={CELL_LENGTH}
 [observation]
-line_velocity_min_m_s={-600 + step / 2}
-line_velocity_max_m_s={600 - step / 2}
-line_channels={int(1200 / step)}
+{sampling}
 output_contrast=true
 receiver_velocity_edges_m_s={EDGES.tolist()}
 [observation.oblique]
 los_direction=[1,2,3]
 sky_up=[0,0,1]
-image_shape=[1,1]
+image_shape=[{pixels},{pixels}]
 subpixels=1
 [run]
 channel_batch_size=8
@@ -65,11 +73,11 @@ output="result.npz"
     for name, line in LINES.items():
         text += f"""
 [lines.{name}]
-mode="zeeman"
+{model}
 catalog={json.dumps(str(gas))}
 zeeman_catalog={json.dumps(str(split))}
 transitions=[{line}]
-abundance_per_h2={ABUNDANCE}
+abundance_per_h2={abundance}
 micro_sigma_m_s=15.0
 dispersion=true
 damping="natural"
@@ -88,9 +96,10 @@ background_temperature_k=2.725
             "velocity": v + LOS * 70 * p[1],
             "gas_temperature_k": t * jnp.exp(p[2]),
         }
-        params = {name: {"abundance_per_h2": ABUNDANCE * jnp.exp(p[3])} for name in LINES}
+        params = {name: {"abundance_per_h2": abundance * jnp.exp(p[3])} for name in LINES}
         out = render_forward(cfg, fields, camera=cam, line_catalogs=cats, parameters={"lines": params})
-        return jnp.stack([out[f"line_{name}_receiver_iquv"][:, 0, 0] for name in LINES]) / 1e-21
+        cubes = jnp.stack([out[f"line_{name}_receiver_iquv"] for name in LINES]) / 1e-21
+        return cubes[:, :, 0, 0] if pixels == 1 else cubes
 
     return render
 

@@ -90,6 +90,46 @@ output_contrast = true
 
 Keep the receiver edges fixed and halve the native step, adjusting both endpoints to maintain coverage. Compare each Stokes component and any derivatives you need. A single sample per receiver channel can miss narrow peaks or cancel opposite V lobes incorrectly. Always integrate the emergent spectra after solving the ordered transfer. [OH sampling and gradient experiment](../benchmarks/oh_receiver.md)
 
+### Fixed Gauss nodes for named Zeeman windows
+
+
+For `zeeman` (LTE) and `zeeman_escape_probability` (local scalar excitation)
+you can replace uniform velocity sampling with fixed Gauss–Legendre nodes.
+Use this observation table with named lines in TOML or the equivalent
+mapping in `config_from_mapping`. Render with the usual `render_forward`
+and prepared catalogs. Omit all three uniform sampling keys in both
+the observation and individual line windows.
+
+```toml
+[observation]
+receiver_velocity_edges_m_s = [-600, -360, -200, 0, 200, 335, 600]
+receiver_gauss_order = 16
+```
+
+All windows use these increasing receding-positive radio velocity edges
+in m/s and the same integer order (2–128). The order and edges are static
+geometry. Rebuild the configuration and retrace when changing them.
+The order is explicit and never depends on the material. The standalone
+triplet and other named modes cannot share this option.
+
+For a window named `oh`, `line_oh_iquv` and `line_oh_contrast_iquv`
+always retain the 96 native samples in this example, even with
+`output_contrast=false`. Read `line_oh_velocity_receding_m_s` and
+`line_oh_frequency_offset_hz` for their coordinates. Supply spectral
+boundaries at these nodes. Reshape the leading axis into (6, 16) in C
+order. `receiver_gauss_weights` contains 16 positive dimensionless
+weights summing to one, reused in every interval. The scalar
+`receiver_gauss_order` and `receiver_velocity_edges_receding_m_s` record
+the geometry. `line_oh_receiver_iquv` contains six channel means of
+contrast in the same units, after optional beam convolution at each
+node. Do not apply the uniform bin overlap weights to these samples.
+
+Compare orders at fixed edges for every required Stokes component and
+derivative. For a 5 m/s Gaussian midway across a 200 m/s interval,
+16 nodes recover only about half its area. Two coarse orders may both
+miss a moving peak. Check against independently resolved samples across
+the expected velocity range. [Sampling controls](../benchmarks/oh_nodes.md) · [Multi-pixel LTE and local excitation check](../benchmarks/oh_gauss.py)
+
 ### Non-LTE polarized spectra
 
 Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.

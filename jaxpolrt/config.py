@@ -2,11 +2,14 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from math import hypot, isclose, isfinite, pi
 from numbers import Integral, Real
 from pathlib import Path
 import re
 import tomllib
+
+import numpy as np
 
 from ._constants import _LIGHT_SPEED
 from ._krylov import CARTESIAN_SOLVERS
@@ -223,6 +226,7 @@ class ObservationConfig:
     beam_half_width: int = 8
     oblique: ObliqueConfig | None = None
     output_contrast: bool = False
+    receiver_gauss_order: int | None = None
 
     @property
     def los_axis(self) -> str | None:
@@ -615,6 +619,22 @@ def _zeeman_config(values, dust):
     )
 
 
+@lru_cache(maxsize=16)
+def _receiver_rule(edges, order, precision):
+    """Host-only nodes in receding m/s and normalized weights shared by all bins."""
+    x, w = np.polynomial.legendre.leggauss(order)
+    e = np.asarray(edges)
+    nodes = (e[:-1, None] + np.diff(e)[:, None] * ((1 + x) / 2)).astype(precision)
+    bounds = e.astype(precision)
+    if not (np.all(nodes[:, 0] > bounds[:-1]) and np.all(nodes[:, -1] < bounds[1:])
+            and np.all(np.diff(nodes.ravel()) > 0) and np.all(np.diff(bounds) > 0)):
+        raise ValueError("receiver Gauss nodes or edges unresolved at run.precision")
+    weights = (w / 2).astype(precision)
+    if not (np.all(weights > 0) and np.isclose(weights.sum(), 1, rtol=4 * np.finfo(precision).eps)):
+        raise ValueError("invalid receiver Gauss weights")
+    return tuple(nodes.ravel()), tuple(weights)
+
+
 def _velocity_sampling(values, section, *, defaults=(None, None, None), required=False, keys=_SAMPLING_KEYS):
     sampling = {
         key: default if values.get(key) is None else values[key]
@@ -754,10 +774,19 @@ def _observation_config(values, dust, zeeman, named_lines):
             raise ValueError("observation.receiver_velocity_edges_m_s must contain at least two increasing edges")
         if max(abs(receiver[0]), abs(receiver[-1])) >= _LIGHT_SPEED:
             raise ValueError("observation.receiver_velocity_edges_m_s must be between -c and +c")
+    order = values.get("receiver_gauss_order")
+    if order is not None:
+        order = _integer(order, "observation.receiver_gauss_order", minimum=2)
+        if order > 128 or receiver is None or zeeman or not named_lines:
+            raise ValueError("receiver_gauss_order requires named lines, receiver edges and order 2..128")
+        if any(value is not None for value in (lower, upper, channels)):
+            raise ValueError("receiver_gauss_order replaces uniform line sampling")
+        lower, upper, channels = receiver[0], receiver[-1], order * (len(receiver) - 1)
     return ObservationConfig(
         view, dust_frequencies, lower, upper, channels, los_axes, beam,
         _number(values.get("beam_position_angle_deg", 0), "observation.beam_position_angle_deg"),
         distance, receiver, _integer(values.get("beam_half_width", 8), "observation.beam_half_width"), oblique,
+        receiver_gauss_order=order,
         output_contrast=_boolean(values.get("output_contrast", False), "observation.output_contrast"),
     )
 
@@ -843,6 +872,11 @@ def _line_config(name, settings, observation, base, dust):
     elif nonlocal_settings is not None:
         raise ValueError(f"{section}.nonlocal_excitation applies to nonlocal and zeeman_nonlocal modes")
 
+    if observation.receiver_gauss_order is not None:
+        if mode not in ("zeeman", "zeeman_escape_probability"):
+            raise ValueError("receiver_gauss_order supports zeeman and zeeman_escape_probability only")
+        if any(values.get(key) is not None for key in _SAMPLING_KEYS):
+            raise ValueError("receiver_gauss_order excludes line sampling overrides")
     lower, upper, channels = _velocity_sampling(
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
                                    observation.line_channels), required=True,
@@ -894,7 +928,7 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
         observation_values.pop("dust_frequencies_hz", None)
     all_named_disabled = line_setting is False or (bool(named_settings) and not line_tables)
     if not has_zeeman and not line_tables and (zeeman_setting is False or all_named_disabled):
-        for key in (*_SAMPLING_KEYS, "receiver_velocity_edges_m_s"):
+        for key in (*_SAMPLING_KEYS, "receiver_velocity_edges_m_s", "receiver_gauss_order"):
             observation_values.pop(key, None)
     observation = _observation_config(observation_values, has_dust, has_zeeman, bool(line_tables))
     dust = _dust_config(_section(mapping, "dust", DustConfig), observation.dust_frequencies_hz) if has_dust else None
@@ -918,13 +952,16 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
             any(line.excitation_radiation == "illumination" for line in lines),
         )
     run = _section(mapping, "run", RunConfig)
+    precision = _choice(run.get("precision", "float64"), "run.precision", ("float32", "float64"))
+    if observation.receiver_gauss_order is not None:
+        _receiver_rule(observation.receiver_velocity_edges_m_s, observation.receiver_gauss_order, precision)
     return ForwardConfig(
         input=_input_config(_section(mapping, "input", InputConfig), base),
         dust=dust,
         zeeman=zeeman,
         observation=observation,
         run=RunConfig(
-            precision=_choice(run.get("precision", "float64"), "run.precision", ("float32", "float64")),
+            precision=precision,
             channel_batch_size=_integer(run.get("channel_batch_size", 8), "run.channel_batch_size", minimum=1),
             output=_path(run.get("output"), "run.output", base),
             overwrite=_boolean(run.get("overwrite", False), "run.overwrite"),
@@ -982,6 +1019,12 @@ def config_to_mapping(config: ForwardConfig) -> dict:
 
     result = json_value(asdict(config))
     observation = result["observation"]
+    if observation.get("receiver_gauss_order") is None:
+        observation.pop("receiver_gauss_order", None)
+    else:
+        for table in (observation, *result["lines"]):
+            for key in _SAMPLING_KEYS:
+                table.pop(key, None)
     observation.pop("view")
     if observation["oblique"] is None:
         observation.pop("oblique")

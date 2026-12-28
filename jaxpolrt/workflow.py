@@ -166,8 +166,11 @@ def _product_metadata(config, axes):
         return image
 
     def add_line(prefix, model, transition=(), *, grid_prefix=None):
-        spectral = (*transition, "channel")
-        add_images(prefix, spectral, coupled=model is not None and model.dust_kappa_i_m2_kg is not None)
+        channel = "native_node" if observation.receiver_gauss_order is not None else "channel"
+        spectral = (*transition, channel)
+        image = add_images(prefix, spectral, coupled=model is not None and model.dust_kappa_i_m2_kg is not None)
+        if observation.receiver_gauss_order is not None:
+            observed[prefix + "contrast_iquv"] = image
         camera_products[prefix + "boundary_iquv"] = ((*spectral, "stokes"), _INTENSITY_UNIT)
         if observation.receiver_velocity_edges_m_s is not None:
             observed[prefix + "receiver_iquv"] = (
@@ -176,7 +179,7 @@ def _product_metadata(config, axes):
         grid = grid_prefix or prefix
         camera_products[grid + "frequency_hz"] = (spectral, "Hz")
         camera_products[grid + "frequency_offset_hz"] = (spectral, "Hz")
-        camera_products[grid + "velocity_receding_m_s"] = (("channel",), "m s^-1")
+        camera_products[grid + "velocity_receding_m_s"] = ((channel,), "m s^-1")
 
     oblique = observation.oblique
     if oblique is not None:
@@ -204,6 +207,9 @@ def _product_metadata(config, axes):
             scene_products["illumination_angular_conservation_error"] = (band, "1")
     if observation.receiver_velocity_edges_m_s is not None:
         camera_products[_RECEIVER_VELOCITY_EDGES] = (("receiver_edge",), "m s^-1")
+    if observation.receiver_gauss_order is not None:
+        camera_products["receiver_gauss_order"] = ((), "1")
+        camera_products["receiver_gauss_weights"] = (("within_channel_node",), "1")
     add_line("zeeman_", config.zeeman, grid_prefix="line_")
     for line in config.lines:
         prefix = f"line_{line.name}_"
