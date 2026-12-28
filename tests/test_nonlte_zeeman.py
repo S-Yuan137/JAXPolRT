@@ -878,3 +878,52 @@ def test_fp32_weak_oh_segment_emission(tmp_path, continuum, contrast):
     for value, expected in ((actual, reference(1.)), (tangent, fd)):
         relative = np.max(abs(np.asarray(value) - expected), axis=0) / np.max(abs(expected), axis=0)
         assert np.all(relative < .002), relative
+
+
+def test_local_window_sharing_respects_independent_parameters(tmp_path, monkeypatch):
+    from jaxpolrt import config_from_mapping, line_model
+
+    rest = _OH[0].frequency_hz
+    _write_catalogs(tmp_path, "OH", 17, (0., rest / (100 * _C)), (5, 5), _OH)
+    with (tmp_path / "gas.dat").open("a") as stream:
+        stream.write("1\n1 H2\n1\n1\n10\n1 2 1 3e-12\n")
+    line = dict(mode="zeeman_escape_probability", catalog="gas.dat", zeeman_catalog="splitting.dat",
+                transitions=[3], levels=2, abundance_per_h2=1.5e-5, temperature_k=12.,
+                micro_sigma_m_s=42., escape_length_m=2.5e14, collider_fractions={"1": 1.})
+    cfg = config_from_mapping({
+        "input": {"cell_size_m": 2e14}, "lines": {"a": line, "b": dict(line, line_channels=5)},
+        "observation": {"line_velocity_min_m_s": -300., "line_velocity_max_m_s": 300.,
+                        "line_channels": 3, "output_contrast": True},
+        "run": {"precision": "float64"},
+    }, base_dir=tmp_path)
+    catalogs = prepare_line_catalogs(cfg)
+    fields = dict(density=np.full((1, 1, 1), 2e-18), velocity=np.zeros(3), magnetic_field=np.full(3, 1e-8))
+    calls = []
+    solve = line_model._local_populations
+
+    def count(line, *args):
+        calls.append(line.name)
+        return solve(line, *args)
+
+    monkeypatch.setattr(line_model, "_local_populations", count)
+
+    def render(params, **extra):
+        calls.clear()
+        out = render_forward(cfg, {**fields, **extra}, line_catalogs=catalogs, parameters={"lines": params})
+        return jnp.stack([out[f"line_{key}_population_fraction"][0, 0, 0, 1] for key in ("a", "b")])
+
+    shared = render({})
+    assert calls == ["a"]
+    np.testing.assert_array_equal(shared[0], shared[1])
+    for params, extra in (({"b": {"background_temperature_k": 6.}}, {}), ({}, {"b_escape_length_m": 0.})):
+        split = render(params, **extra)
+        assert calls == ["a", "b"]
+        assert np.isfinite(split).all() and split[0] != split[1]
+
+    def independent(p):
+        return render({key: {"abundance_per_h2": 1.5e-5 * jnp.exp(p[i])} for i, key in enumerate(("a", "b"))})
+
+    jac = jax.jit(jax.jacfwd(independent))(jnp.zeros(2))
+    assert calls == ["a", "b"]
+    assert abs(jac[0, 0]) > 1e-8
+    np.testing.assert_allclose(jac, jnp.eye(2) * jac[0, 0], atol=1e-14)

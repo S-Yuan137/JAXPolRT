@@ -741,6 +741,8 @@ def render_forward(
                 raise ValueError(f"lines.{line.name}: rebuild non-local geometry after changing the grid or settings")
 
     prepared = []
+    # Keep separate FP32 adjoint residual checks for each window.
+    local_solutions = [] if dtype == jnp.float64 and len(config.lines) > 1 else None
     outputs = illumination_products
     for line, catalog in zip(config.lines, line_catalogs, strict=True):
         name = line.name
@@ -754,6 +756,7 @@ def render_forward(
         state = prepare_cloud_line(
             line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
             nonlocal_geometry=geometry.get(name), velocity=velocity, variance=variance,
+            local_solutions=local_solutions,
         )
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})

@@ -25,8 +25,8 @@ collider mix and field are illustrative. No catalog is redistributed.
 
 Use separate named windows for IDs 2 and 3. A single overlapping group
 would use one carrier for two lines separated by 1.957 MHz. Both groups
-independently solve the same eight-level, 14-transition local escape
-problem. Compare the fractions and verify convergence. Natural damping
+use the same eight-level, 14-transition local escape problem. Eligible
+FP64 windows now share its solution within a single render. Compare the fractions and verify convergence. Natural damping
 uses the full radiative table. Both OH main lines have equal upper and
 lower Landé factors within each transition. The anomalous-pattern reader
 must recover the normalized dipole weights for F = 1 and 2, but all
@@ -113,3 +113,57 @@ input. No catalog entries are corrected by the package. The four scalar
 rates include the satellites, but the pinned magnetic file supplies
 only IDs 2 and 3. No satellite polarization or far-infrared pumping
 can be inferred from this four-level control.
+
+## End-to-end cost of two windows
+
+Run the [cost driver](oh_pair_cost.py) with the files above. Copy the
+driver alone to 34f5213 for the baseline. Use a fresh process per run.
+
+```sh
+JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1 python -m benchmarks.oh_pair_cost build/oh-pair --save pair.npz
+```
+
+The 8³ test repeats the two layers along z with a transverse density
+gradient and a 3×3 oblique camera. Both 13-channel spectra include
+absolute and contrast IQUV. Each call solves for populations inside
+the trace. Geometry and catalog preparation are outside the timer.
+Forward also returns fractions, convergence, iteration counts and
+relative balance errors. AD targets the two spectra together with
+temperature, abundance, ortho fraction, velocity and B as inputs.
+The centered difference reruns both solves at perturbed parameters.
+
+Only local blackbody Zeeman escape windows share. They must use the
+same prepared rate table (gas path, retained levels and collider IDs),
+temperature, width, escape length, abundance, background and collider
+fractions. Density and velocity variance are common scene fields.
+Named material overrides disable sharing. Array and traced parameters
+must be the same object, so independently varied parameters remain
+independent even at equal values. Camera transitions, polarized boundary,
+dispersion and continuum opacity affect transfer after excitation.
+Prescribed pumping and illumination remain separate. Nonlocal excitation
+also depends on the velocity grid, angular quadrature, paths and solver
+settings and remains independent. No populations persist between calls.
+
+FP32 keeps independent solves. On this fixture all primal cells converge,
+but the implicit derivative residual check rejects the joint tangent and
+the temperature, abundance and collider adjoints. With JAX_ENABLE_X64=0
+the cost driver saves the diagnostic arrays when requested and raises
+FloatingPointError. The original two-cell case also showed normalized
+tangent-system residuals of 0.015 and 0.0024 against limits near 1e-5,
+dominated by the population normalization row. Use FP64 for these
+derivatives. No linear tolerance was relaxed.
+
+CPU example with JAX 0.12.1, baseline → shared. Compilation includes
+lowering. Each invocation synchronizes. Warm time is the median of
+seven calls after the first. Temporary memory is an XLA estimate.
+
+| Operation | Compile s | First ms | Warm ms | Temporary MiB |
+|---|---:|---:|---:|---:|
+| Forward | 4.41 → 4.01 | 50.6 → 34.5 | 45.6 → 27.3 | 0.376 → 0.375 |
+| JVP | 7.65 → 5.89 | 79.0 → 53.2 | 69.1 → 50.6 | 1.494 → 1.430 |
+| VJP | 13.07 → 10.63 | 135.3 → 89.5 | 108.6 → 73.5 | 1.589 → 1.539 |
+
+Process high-water RSS through VJP fell from 761 to 713 MiB. Spectra,
+diagnostics and JVP matched elementwise. The maximum absolute difference
+in the five projected gradients was 3.8e-14 or less. The largest FD
+discrepancy relative to each tangent component's peak was 2.92e-8.

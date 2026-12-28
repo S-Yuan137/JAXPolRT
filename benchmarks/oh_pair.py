@@ -95,11 +95,13 @@ def setup(path):
     catalogs = prepare_line_catalogs(config)
 
     @jax.jit
-    def forward(p):
+    def forward(p, second_mix=None):
         t, a, mix, v, b = material(p, jnp)
         fields = {"density": density, "gas_temperature_k": t[None, None],
                   "velocity": v[None, None], "magnetic_field": b}
         params = {name: {"abundance_per_h2": a, "collider_fractions": mix} for name in LINES}
+        if second_mix is not None:
+            params["oh1667"]["collider_fractions"] = second_mix
         out = render_forward(config, fields, camera=camera, line_catalogs=catalogs,
                              parameters={"lines": params})
 
@@ -188,6 +190,12 @@ def check(gas, splitting):
     np.testing.assert_array_equal(np.asarray(flags).reshape(2, 2), [[True, False]] * 2)
     assert np.isnan(bad).all()
     print("rejected rear transition 13 depth", depths[1, 12])
+
+    # Only the second window now sees the inverted collider mixture.
+    split, _, flags, _ = forward(zero, material(inverted, np)[2])
+    np.testing.assert_array_equal(np.asarray(flags).reshape(2, 2), [[True, True], [True, False]])
+    np.testing.assert_allclose(split[0], y[0], atol=0, rtol=2e-8)
+    assert np.isnan(split[1]).all()
 
     def spectra(p):
         return forward(p)[0]

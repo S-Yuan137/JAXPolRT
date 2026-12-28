@@ -66,7 +66,8 @@ class _PreparedLine:
 
 def prepare_line_catalogs(config: ForwardConfig) -> tuple[_PreparedCatalog, ...]:
     """Read host catalogs in configured order. Call before tracing the camera."""
-    return tuple(_prepare_catalog(line) for line in config.lines)
+    local_catalogs = {} if config.run.precision == "float64" else None
+    return tuple(_prepare_catalog(line, local_catalogs) for line in config.lines)
 
 
 def _catalog_selection(line):
@@ -76,7 +77,7 @@ def _catalog_selection(line):
     )
 
 
-def _prepare_catalog(line):
+def _prepare_catalog(line, local_catalogs):
     selection = _catalog_selection(line)
     if line.mode in _POLARIZED_LINE_MODES:
         catalog = load_anomalous_catalog(line.catalog, line.zeeman_catalog, transition_ids=line.transitions)
@@ -96,7 +97,14 @@ def _prepare_catalog(line):
             )
         excitation = None
         if line.mode in _EXCITATION_LINE_MODES:
-            excitation = _load_excitation_catalog(line)
+            if local_catalogs is not None and line.mode in _LOCAL_LINE_MODES:
+                # The retained rate table is independent of the camera transitions.
+                key = line.catalog, line.levels, tuple(i for i, _ in line.collider_fractions)
+                if key not in local_catalogs:
+                    local_catalogs[key] = _load_excitation_catalog(line)
+                excitation = local_catalogs[key]
+            else:
+                excitation = _load_excitation_catalog(line)
             if not set(line.transitions).issubset(excitation.transition_ids):
                 raise ValueError(f"lines.{line.name}: selected Zeeman transition is absent from retained levels")
         return _PreparedCatalog(
@@ -410,9 +418,32 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
     return molecule[..., None] * solution.fractions, diagnostics
 
 
+def _shared_local_inputs(line, fields):
+    """Conservative eligibility for local Zeeman windows in one render."""
+    if line.mode != "zeeman_escape_probability" or line.excitation_radiation != "blackbody":
+        return None
+    # Named fields take precedence over model parameters. Leave those
+    # windows independent, even when the current arrays happen to agree.
+    if any(f"{line.name}_{key}" in fields for key in (
+        "temperature_k", "micro_sigma_m_s", "escape_length_m", "abundance_per_h2",
+    )):
+        return None
+    return (line.temperature_k, line.micro_sigma_m_s, line.escape_length_m, line.abundance_per_h2,
+            line.background_temperature_k, *(value for _, value in line.collider_fractions))
+
+
+def _same_inputs(left, right):
+    # Equal primal arrays may have independent tangents. Only compare
+    # ordinary config scalars by value, never arrays or tracers.
+    return len(left) == len(right) and all(
+        a is b or (type(a) is type(b) and type(a) in (int, float) and a == b)
+        for a, b in zip(left, right, strict=True)
+    )
+
+
 def prepare_cloud_line(
     line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
-    nonlocal_geometry=None, velocity=None, variance=None,
+    nonlocal_geometry=None, velocity=None, variance=None, local_solutions=None,
 ):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
@@ -432,11 +463,23 @@ def prepare_cloud_line(
             raise ValueError(f"{field} must have a final axis of {weights.size} retained levels")
         populations = _broadcast_field(values, (*density.shape, weights.size), dtype, field)
     elif line.mode in _LOCAL_LINE_MODES:
-        hydrogen = density / _MASS_PER_H2_KG
+        inputs = _shared_local_inputs(line, fields) if local_solutions is not None else None
+        result = None
+        if inputs is not None:
+            for table, previous, solution in local_solutions:
+                if table is properties and _same_inputs(previous, inputs):
+                    result = solution
+                    break
         occupation = _excitation_occupation(line, properties, fields, density.shape, dtype, illumination)
-        populations, diagnostics = _local_populations(
-            line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation, variance,
-        )
+        if result is None:
+            hydrogen = density / _MASS_PER_H2_KG
+            result = _local_populations(
+                line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation, variance,
+            )
+            if inputs is not None:
+                local_solutions.append((properties, inputs, result))
+        populations, diagnostics = result
+        diagnostics = diagnostics.copy()
         if catalog.excitation is not None or occupation is not None:
             diagnostics.update({
                 "excitation_transition_ids": jnp.asarray(properties.transition_ids),
