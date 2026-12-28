@@ -8,6 +8,8 @@ Before changing transport, solvers or I/O, find the relevant cases in the [regre
 
 [Four overlapping CN lines](cn_camera.md) checks prescribed populations, native oblique IQUV and component-wise gradients against independent ordered transfer.
 
+[Embedded Rayleigh source](stellar_rayleigh.md) separates first-interaction conservation from diffuse power and polarization errors.
+
 ## Run from a checkout
 
 Use Python 3.12 or later and the package-pinned JAX 0.12.1. The drivers below enable FP64. The `prototype` extra provides SciPy and Matplotlib. Add `benchmark` for external comparisons that read FITS, including POLARIS.
