@@ -23,7 +23,7 @@ from .coupled import _planck_boundary, _render_triplet_channel
 from .dust import _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
-from .line_model import _line_spectrum, _render_line_images, prepare_cloud_line
+from .line_model import _line_spectrum, _local_groups, _render_line_images, prepare_cloud_line
 from .molecular import _map_channels, gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .oblique import ObliqueCamera, prepare_oblique_camera
 from .parameters import _bind_parameters
@@ -741,8 +741,8 @@ def render_forward(
                 raise ValueError(f"lines.{line.name}: rebuild non-local geometry after changing the grid or settings")
 
     prepared = []
-    # Keep separate FP32 adjoint residual checks for each window.
-    local_solutions = [] if dtype == jnp.float64 and len(config.lines) > 1 else None
+    local_groups = _local_groups(config.lines, line_catalogs, fields)
+    local_solutions = {}
     outputs = illumination_products
     for line, catalog in zip(config.lines, line_catalogs, strict=True):
         name = line.name
@@ -756,7 +756,7 @@ def render_forward(
         state = prepare_cloud_line(
             line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
             nonlocal_geometry=geometry.get(name), velocity=velocity, variance=variance,
-            local_solutions=local_solutions,
+            local_solutions=local_solutions, local_group=local_groups.get(name),
         )
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})

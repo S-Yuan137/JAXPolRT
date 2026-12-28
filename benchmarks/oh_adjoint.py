@@ -10,29 +10,39 @@ import numpy as np
 
 from benchmarks.oh_pair import check_tables, ref, scene, setup
 from jaxpolrt.catalogs import load_lamda_catalog
-from jaxpolrt.excitation import _scaled_population_solve, solve_escape_probability
-from jaxpolrt.line_model import _cloud_collision_rates
+from jaxpolrt.excitation import _scaled_population_solve, _solve_implicit_linear, solve_escape_probability
+from jaxpolrt.line_model import _cloud_collision_rates, _independent_pullbacks
 
 
 def weak_link():
     # Symmetric rates in two doublets linked by a slow exchange.
-    def pull(e, g):
+    def pull(e, g, h):
         q = jnp.array([[0., 1, 0, 0], [1, 0, e, 0], [0, e, 0, 1], [0, 0, 1, 0]])
         matrix = (q - jnp.diag(q.sum(1))).at[0].set(1)
 
         def solve(b):
-            return _scaled_population_solve(lambda x: matrix @ x, b, 50 * jnp.finfo(jnp.float32).eps)
+            def op(x):
+                return matrix @ x
 
-        return jax.vjp(solve, jnp.zeros(4))[1](g)[0]
+            if b.dtype == jnp.float32:
+                return _scaled_population_solve(op, b, 50 * jnp.finfo(b.dtype).eps)
+
+            def direct(linear, v):
+                return jnp.linalg.solve(jax.vmap(linear)(jnp.eye(4)).T, v)
+
+            return _solve_implicit_linear(op, b, direct, 2e-11)
+
+        _, one = jax.vjp(solve, jnp.zeros(4))
+        _, pair = jax.vjp(_independent_pullbacks(solve, 2), jnp.zeros(4))
+        return jnp.stack([one(g)[0], one(h)[0], one(g + h)[0], pair((g, h))[0]])
 
     a = jnp.array([1., 1, 0, 0]) * 2**-12
-    probes = jnp.stack([a, 1 - a, jnp.ones(4), -a, jnp.zeros(4)])
-    evaluate = jax.jit(jax.vmap(pull, (None, 0)))
-    for link in (.01, .001):
-        values = evaluate(link, probes)
-        print("link", link, "accepted a, 1-a, sum, -a, cancellation", np.isfinite(values).all(1))
-        np.testing.assert_allclose(values[2], [1., 0., 0., 0.], atol=1e-5)
-        np.testing.assert_array_equal(values[4], np.zeros(4))
+    evaluate = jax.jit(pull)
+    for link in (.01, .001, 1e-6):
+        for other in (1 - a, -a, a):
+            values = np.asarray(evaluate(link, a, other))
+            print("link", link, "accepted a, b, merged, separate", np.isfinite(values).all(1))
+            np.testing.assert_allclose(values[3], values[0] + values[1], equal_nan=True, atol=1e-6)
 
 
 def audit(directory):
@@ -110,7 +120,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
-    if not __debug__ or jax.config.x64_enabled:
-        parser.error("enable assertions and set JAX_ENABLE_X64=0")
+    if not __debug__:
+        parser.error("enable assertions")
     weak_link()
-    audit(args.directory)
+    if not jax.config.x64_enabled:
+        audit(args.directory)

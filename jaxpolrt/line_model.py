@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, lax
+from jax import Array, checkpoint, custom_jvp, lax, linearize
 import jax.numpy as jnp
 import numpy as np
 
@@ -66,7 +66,7 @@ class _PreparedLine:
 
 def prepare_line_catalogs(config: ForwardConfig) -> tuple[_PreparedCatalog, ...]:
     """Read host catalogs in configured order. Call before tracing the camera."""
-    local_catalogs = {} if config.run.precision == "float64" else None
+    local_catalogs = {}
     return tuple(_prepare_catalog(line, local_catalogs) for line in config.lines)
 
 
@@ -97,7 +97,7 @@ def _prepare_catalog(line, local_catalogs):
             )
         excitation = None
         if line.mode in _EXCITATION_LINE_MODES:
-            if local_catalogs is not None and line.mode in _LOCAL_LINE_MODES:
+            if line.mode in _LOCAL_LINE_MODES:
                 # The retained rate table is independent of the camera transitions.
                 key = line.catalog, line.levels, tuple(i for i, _ in line.collider_fractions)
                 if key not in local_catalogs:
@@ -287,7 +287,23 @@ def _vacuum_fractions(radiative, collision, tolerance):
     return fractions * _convergence_multiplier(valid, fractions.dtype)[..., None]
 
 
-def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation, variance):
+def _independent_pullbacks(function, copies):
+    """Share the primal and linearization, but transpose each use separately."""
+    @custom_jvp
+    def repeated(*args):
+        return (function(*args),) * copies
+
+    @repeated.defjvp
+    def jvp(primals, tangents):
+        value, push = linearize(function, *primals)
+        # Repeating a single tangent would sum cotangents *before* the
+        # checked implicit solve. Each call must have its own transpose.
+        return (value,) * copies, tuple(push(*tangents) for _ in range(copies))
+
+    return repeated
+
+
+def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation, variance, copies):
     shape = molecule.shape
     variance = 0.0 if variance is None else diagonal_variance(variance).mean(axis=-1)
     length_key = f"{line.name}_escape_length_m"
@@ -308,14 +324,14 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     # A ladder with a unique ground state needs no class reduction.
     multiple_sinks = n_levels - np.unique(catalog.upper).size > 1
 
-    def vacuum_limit(collision_per_h2, kinetic, photon):
+    def vacuum_limit(collision_per_h2, kinetic, photon, bath):
         energy = jnp.asarray(catalog.energies_k, dtype=dtype)
         statistical = jnp.asarray(catalog.weights, dtype=dtype)
         collision = _collision_rates(collision_per_h2, energy, statistical, kinetic)
         a = jnp.asarray(catalog.einstein_a_s, dtype=dtype)
         if photon is None:
             rest = jnp.asarray(catalog.frequency_hz, dtype=dtype)
-            bath = jnp.asarray(line.background_temperature_k, dtype=dtype)
+            bath = jnp.asarray(bath, dtype=dtype)
             photon = _blackbody_occupation((_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * rest, bath)
         radiative = jnp.zeros((*photon.shape[:-1], n_levels, n_levels), dtype=dtype)
         radiative = radiative.at[..., catalog.upper, catalog.lower].add(a * (1 + photon))
@@ -326,11 +342,11 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         # the limiting fractions multiply d(n_mol), never their derivative.
         return lax.stop_gradient(_vacuum_fractions(radiative, collision, tolerance))
 
-    def solve_plane(inputs):
+    def solve_plane(inputs, uniform, bath):
         h2, number, kinetic, escape_length, width, photon, fractions = inputs
         vacuum = h2 == 0
         collisions, collision_per_h2 = _cloud_collision_rates(
-            catalog, {**uniform_fractions, **fractions}, h2, kinetic, dtype, vacuum_limit=multiple_sinks,
+            catalog, {**uniform, **fractions}, h2, kinetic, dtype, vacuum_limit=multiple_sinks,
         )
         # Keep the masked ordinary solve nonsingular in vacuum. Its
         # populations are replaced by the exact radiative/collisional
@@ -341,7 +357,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
             catalog.upper, catalog.lower,
             jnp.asarray(catalog.frequency_hz, dtype=dtype), jnp.asarray(catalog.einstein_a_s, dtype=dtype),
-            collisions, number, escape_length, width, kinetic, line.background_temperature_k,
+            collisions, number, escape_length, width, kinetic, bath,
             tolerance=tolerance, background_occupation=photon,
         )
         physical_fractions = solution.fractions
@@ -349,13 +365,12 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             physical_fractions = lax.cond(
                 jnp.any(vacuum),
                 lambda: jnp.where(
-                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon), solution.fractions,
+                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon, bath), solution.fractions,
                 ),
                 lambda: solution.fractions,
             )
         finite_limit = jnp.all(jnp.isfinite(physical_fractions) & (physical_fractions >= 0), axis=-1)
         if photon is None:
-            bath = line.background_temperature_k
             finite_limit &= jnp.isfinite(bath) & (bath >= 0)
         else:
             finite_limit &= jnp.all(jnp.isfinite(photon) & (photon >= 0), axis=-1)
@@ -369,16 +384,21 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             jnp.where(vacuum, jnp.where(finite_limit, 0, jnp.inf), solution.relative_balance_error),
         )
 
-    level_fractions, converged, iterations, balance = lax.map(
-        checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions),
-    )
-    diagnostics = {
-        "population_fraction": jnp.where(((hydrogen == 0) & converged)[..., None], 0, level_fractions),
-        "excitation_converged": converged,
-        "excitation_iterations": iterations,
-        "excitation_relative_balance_error": balance,
-    }
-    return molecule[..., None] * level_fractions, diagnostics
+    step = solve_plane if copies == 1 else _independent_pullbacks(solve_plane, copies)
+
+    def render_plane(plane):
+        return step(plane, uniform_fractions, line.background_temperature_k)
+
+    planes = hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions
+    results = lax.map(checkpoint(render_plane), planes)
+    for level_fractions, converged, iterations, balance in ((results,) if copies == 1 else results):
+        diagnostics = {
+            "population_fraction": jnp.where(((hydrogen == 0) & converged)[..., None], 0, level_fractions),
+            "excitation_converged": converged,
+            "excitation_iterations": iterations,
+            "excitation_relative_balance_error": balance,
+        }
+        yield molecule[..., None] * level_fractions, diagnostics
 
 
 def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry):
@@ -441,9 +461,24 @@ def _same_inputs(left, right):
     )
 
 
+def _local_groups(lines, catalogs, fields):
+    groups = []
+    for line, catalog in zip(lines, catalogs, strict=True):
+        inputs = _shared_local_inputs(line, fields)
+        if inputs is None:
+            continue
+        for table, previous, names in groups:
+            if table is catalog.excitation and _same_inputs(previous, inputs):
+                names.append(line.name)
+                break
+        else:
+            groups.append((catalog.excitation, inputs, [line.name]))
+    return {names[0]: names for _, _, names in groups}
+
+
 def prepare_cloud_line(
     line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
-    nonlocal_geometry=None, velocity=None, variance=None, local_solutions=None,
+    nonlocal_geometry=None, velocity=None, variance=None, local_solutions=None, local_group=None,
 ):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
@@ -463,23 +498,18 @@ def prepare_cloud_line(
             raise ValueError(f"{field} must have a final axis of {weights.size} retained levels")
         populations = _broadcast_field(values, (*density.shape, weights.size), dtype, field)
     elif line.mode in _LOCAL_LINE_MODES:
-        inputs = _shared_local_inputs(line, fields) if local_solutions is not None else None
-        result = None
-        if inputs is not None:
-            for table, previous, solution in local_solutions:
-                if table is properties and _same_inputs(previous, inputs):
-                    result = solution
-                    break
         occupation = _excitation_occupation(line, properties, fields, density.shape, dtype, illumination)
-        if result is None:
+        if local_solutions is None:
+            local_solutions = {}
+        if line.name not in local_solutions:
             hydrogen = density / _MASS_PER_H2_KG
-            result = _local_populations(
+            names = local_group or (line.name,)
+            results = _local_populations(
                 line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation, variance,
+                len(names),
             )
-            if inputs is not None:
-                local_solutions.append((properties, inputs, result))
-        populations, diagnostics = result
-        diagnostics = diagnostics.copy()
+            local_solutions.update(zip(names, results, strict=True))
+        populations, diagnostics = local_solutions.pop(line.name)
         if catalog.excitation is not None or occupation is not None:
             diagnostics.update({
                 "excitation_transition_ids": jnp.asarray(properties.transition_ids),

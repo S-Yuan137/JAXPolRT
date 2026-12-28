@@ -26,7 +26,7 @@ collider mix and field are illustrative. No catalog is redistributed.
 Use separate named windows for IDs 2 and 3. A single overlapping group
 would use one carrier for two lines separated by 1.957 MHz. Both groups
 use the same eight-level, 14-transition local escape problem. Eligible
-FP64 windows now share its solution within a single render. Compare the fractions and verify convergence. Natural damping
+windows in either precision share its solution within a single render. Compare the fractions and verify convergence. Natural damping
 uses the full radiative table. Both OH main lines have equal upper and
 lower Landé factors within each transition. The anomalous-pattern reader
 must recover the normalized dipole weights for F = 1 and 2, but all
@@ -181,7 +181,7 @@ and the worst projected gradient discrepancy with identical weights was
 One FP32 run took 44/100/145 ms warm for forward/JVP/VJP, with 0.77 MiB
 estimated VJP temporary storage and 789 MiB process peak through VJP.
 
-### FP64 window sharing
+### Historical FP64 window sharing at ae69152
 
 CPU example with JAX 0.12.1, baseline → shared. Compilation includes
 lowering. Each invocation synchronizes. Warm time is the median of
@@ -198,7 +198,7 @@ diagnostics and JVP matched elementwise. The maximum absolute difference
 in the five projected gradients was 3.8e-14 or less. The largest FD
 discrepancy relative to each tangent component's peak was 2.92e-8.
 
-### Why FP32 keeps separate pullbacks
+### Why both precisions need separate pullbacks
 
 Run the [adjoint audit](oh_adjoint.py) with the same catalog files and
 CPU environment. The cost driver accepts `--grid 8` or `--grid 12`.
@@ -210,6 +210,7 @@ eliminate camera work.
 ```sh
 export JAX_ENABLE_X64=0 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
 python -m benchmarks.oh_adjoint build/oh-pair
+JAX_ENABLE_X64=1 python -m benchmarks.oh_adjoint build/oh-pair
 python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --populations-only
 python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --save single.npz
 JAX_ENABLE_X64=1 python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --save double.npz
@@ -233,7 +234,7 @@ fixed-population forcing, was below 1.77e-6. The maximum absolute sum of
 fraction derivatives was 1.86e-10. At 36 K and 2e10 m⁻³, moving from 8%
 to 10% ortho produced an inversion and rejected fractions, JVP and VJP.
 
-CPU samples on JAX 0.12.1, in forward/JVP/VJP order. Each row used a
+CPU samples at ed0d321 on JAX 0.12.1, in forward/JVP/VJP order. Each row used a
 fresh process. The population probe differs from the camera probe, so
 these costs are indicative and cannot be subtracted as exact stage times.
 
@@ -250,3 +251,41 @@ The worst VJP discrepancy against the FP64 Jacobian with the FP32 probe
 was 7.39e-5 relative. The largest FP32 centered difference discrepancy
 was 1.57% for B. The population solve alone accounts for substantial
 temporary storage even when only nine rays are rendered.
+
+### Shared plane solve with independent residual checks
+
+The same weak link at 1e-6 reproduced the rejection mismatch in FP64
+with the local 2e-11 tolerance. Even an exact sum of zero can mask
+two failed checks. Within each checkpointed plane, linearize the common
+population solve once and apply its tangent map separately for each
+window. Transposition then checks each right-hand side before accumulating
+material gradients. The audit compares the paired result with explicitly
+separate solves for cancellation, reinforcement and uneven magnitudes.
+
+A JAX CPU trace (host tracer level 3, 12³ FP32 fractions VJP) counted
+255 batches of 144 LU factorizations in the primal fixed point and 255
+more in checkpoint replay. The two implicit solves each had 12 batches.
+Together the fixed-point LU calls took about 36 ms and their triangular
+solves 24 ms. Implicit LU and triangular solves totaled about 2.5 ms.
+These instrumented times include profiler overhead. Saving named root
+outputs did not remove replay. Sharing across the whole volume outside
+the plane loop took 157 ms warm for this VJP, versus 93 ms inside.
+
+CPU examples below use the same protocol as above. Timing varies with
+host load. The gain is concentrated in FP32 reverse mode. Independent
+checks cost memory, particularly compared with the old merged FP64
+pullback. Temporary estimates refer to the VJP executable only.
+
+| Path | Compile s | First ms | Warm median ms | VJP temp / peak RSS MiB |
+|---|---|---|---|---|
+| 12³ FP32 fractions | 2.5/4.5/5.7 | 64/86/124 | 51/78/93 | 2.25 / 506 |
+| 12³ FP32 full | 4.5/9.1/15.1 | 111/171/252 | 77/164/233 | 2.28 / 772 |
+| 12³ FP64 full | 5.2/10.4/14.8 | 81/151/249 | 90/139/235 | 4.92 / 840 |
+
+The 8³ and 12³ native products and primal diagnostics matched ed0d321
+elementwise in both precisions. The 12³ FP64 **population-only** joint
+tangent remains a known rejection in both revisions on this CPU (768
+nonfinite entries across both windows and all levels). The nine-ray
+native derivative checks pass. They do not establish full-volume
+derivative coverage. The population driver continues to fail on nonfinite
+derivatives. No tolerance was changed.

@@ -408,3 +408,25 @@ def test_fp32_radio_and_fast_decay_population_derivatives():
     adjoint = jax.grad(lambda temp: fractions(temp)[1])(t)
     np.testing.assert_allclose(adjoint, slope[1], rtol=1e-4)
     assert np.isnan(fractions(t, iterations=1)).all()
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_window_pullbacks_check_before_summing(dtype):
+    from jaxpolrt.excitation import _solve_implicit_linear
+    from jaxpolrt.line_model import _independent_pullbacks
+
+    # A controlled inexact solver is exact on the first axis only.
+    # Two failures can cancel, or one failure can hide under a larger RHS.
+    def solve(b):
+        return _solve_implicit_linear(lambda x: x, b, lambda op, x: x.at[1].set(0.), 1e-5)
+
+    @jax.jit
+    def evaluate(g, h):
+        _, pull = jax.vjp(_independent_pullbacks(solve, 2), jnp.zeros(2, dtype))
+        return pull((g, h))[0]
+
+    g = jnp.array([0., 1e-6], dtype)
+    h = jnp.array([1., 0.], dtype)
+    assert np.isnan(evaluate(g, -g)).all()
+    assert np.isnan(evaluate(g, h)).all()
+    np.testing.assert_array_equal(evaluate(h, h), 2 * h)
