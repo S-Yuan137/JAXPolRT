@@ -216,6 +216,16 @@ output = "result.npz"
     config = load_config(source)
     catalogs = prepare_line_catalogs(config)
 
+    prepared, = catalogs
+    original = prepared.catalog.transitions[0].component_weights
+    if species == "OH":
+        assert original.shape == (3, 5)
+        assert prepared.shifts_hz_t.shape == (1, 3, 1)
+        np.testing.assert_array_equal(prepared.weights, 1.)
+    else:
+        np.testing.assert_array_equal(prepared.weights[0], original)
+        np.testing.assert_array_equal(prepared.shifts_hz_t[0], prepared.catalog.transitions[0].component_shifts_hz_t)
+
     def reference(value):
         return _reference_spectrum(
             lines, degeneracy, mass * _AMU, temperature, velocity, field,

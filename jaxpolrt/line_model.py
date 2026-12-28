@@ -107,10 +107,18 @@ def _prepare_catalog(line, local_catalogs):
                 excitation = _load_excitation_catalog(line)
             if not set(line.transitions).issubset(excitation.transition_ids):
                 raise ValueError(f"lines.{line.name}: selected Zeeman transition is absent from retained levels")
+        shifts = np.stack([t.component_shifts_hz_t for t in transitions])
+        weights = np.stack([t.component_weights for t in transitions])
+        # Equal-Landé lines can have many identical Voigt arguments per
+        # helicity. Collapse only exact duplicates and zero padding. Keep
+        # the maximum displacement (weak-field switch) and original catalog.
+        if (all(t.lande_upper == t.lande_lower for t in transitions)
+                and np.all((shifts == shifts[..., :1]) | ((weights == 0) & (shifts == 0)))):
+            shifts = shifts[..., :1]
+            weights = weights.sum(axis=-1, keepdims=True)
         return _PreparedCatalog(
             selection, catalog, upper, lower, rest, einstein_a,
-            shifts_hz_t=np.stack([t.component_shifts_hz_t for t in transitions]),
-            weights=np.stack([t.component_weights for t in transitions]),
+            shifts_hz_t=shifts, weights=weights,
             damping_hz=np.asarray([0.0 if line.damping == "none" else t.radiative_hwhm_hz for t in transitions]),
             excitation=excitation,
         )
