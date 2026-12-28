@@ -73,6 +73,23 @@ jaxpolrt forward --config examples/multiline_forward.toml \
 
 Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
 
+### Resolving a finite receiver channel
+
+Each native velocity is a **point sample** of the emergent spectrum. The receiver treats that sample as constant up to the midpoints between adjacent velocities and extends the two end bins by half a step. It weights each bin by the overlap divided by the full receiver width. A partially covered channel therefore attenuates even a constant input. In radio velocity this average is equivalent to averaging in frequency within each window.
+
+To cover [−600, 600] m/s with a 6.25 m/s step, place the first and last sample half a step inside the interval. This example includes nonuniform receiver widths and a channel boundary at line centre.
+
+```toml
+[observation]
+line_velocity_min_m_s = -596.875
+line_velocity_max_m_s = 596.875
+line_channels = 192
+receiver_velocity_edges_m_s = [-600, -360, -200, 0, 200, 335, 600]
+output_contrast = true
+```
+
+Keep the receiver edges fixed and halve the native step, adjusting both endpoints to maintain coverage. Compare each Stokes component and any derivatives you need. A single sample per receiver channel can miss narrow peaks or cancel opposite V lobes incorrectly. Always integrate the emergent spectra after solving the ordered transfer. [OH sampling and gradient experiment](../benchmarks/oh_receiver.md)
+
 ### Non-LTE polarized spectra
 
 Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.
