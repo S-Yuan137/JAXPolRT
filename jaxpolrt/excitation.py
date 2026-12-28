@@ -82,7 +82,7 @@ def _rate_factors(blocks):
 
 
 def _scaled_population_solve(linear, rhs, tolerance):
-    """Use rate coordinates for a constrained single-precision tangent."""
+    """Use rate coordinates for a constrained population tangent."""
     jacobian = vmap(linear)(jnp.eye(rhs.size, dtype=rhs.dtype)).T
     # Row zero is sum(dp), not a rate equation. Scale populations by
     # their rate-column magnitudes, then equilibrate the constraint.
@@ -303,7 +303,7 @@ def solve_escape_probability(
     returned relative_balance_error compares the rate imbalance to the
     total inflow and outflow at each level. The derivative is implicit at
     the converged statistical equilibrium. The tangent and adjoint solves
-    each check their relative residual. In float32 the check uses
+    each check their relative residual. The check uses
     equilibrated rate coordinates and the corresponding dual coordinates
     for the adjoint. The nonlinear balance check is unchanged. A failed solve
     returns NaN. The default linear tolerance is the larger of tolerance
@@ -415,14 +415,7 @@ def solve_escape_probability(
             return fractions, (iteration.astype(dtype), error)
 
         def tangent_solve(linear, rhs):
-            if dtype == jnp.float32:
-                return _scaled_population_solve(linear, rhs, linear_tolerance)
-
-            def direct(matvec, vector):
-                jacobian = vmap(matvec)(jnp.eye(n_levels, dtype=dtype)).T
-                return jnp.linalg.solve(jacobian, vector)
-
-            return _solve_implicit_linear(linear, rhs, direct, linear_tolerance)
+            return _scaled_population_solve(linear, rhs, linear_tolerance)
 
         initial = weights * jnp.exp(-energies / kinetic)
         fractions, (iterations, update_error) = lax.custom_root(

@@ -170,7 +170,7 @@ the original linear operator in these coordinates with the existing
 RHS-relative tolerance. Unresolved LU pivots and failed residuals
 reject the derivative. Scaling cannot resolve a missing rate constraint.
 FP32 windows keep independent adjoint checks. The primal and nonlocal
-solvers and FP64 path are unchanged.
+solvers are unchanged. FP64 now uses the same rate coordinates.
 
 On CPU, two-cell FP32 population tangents summed to zero within 1.4e-10.
 Stokes slopes agreed with SciPy within 2.4e-5 of each component peak.
@@ -201,7 +201,7 @@ discrepancy relative to each tangent component's peak was 2.92e-8.
 ### Why both precisions need separate pullbacks
 
 Run the [adjoint audit](oh_adjoint.py) with the same catalog files and
-CPU environment. The cost driver accepts `--grid 8` or `--grid 12`.
+CPU environment. The cost driver accepts `--grid 8` or `--grid 12` or `--grid 16`.
 The larger box extends the alternating layers at fixed cell size.
 Compare paths within a grid. The full run keeps both cameras and all
 channels. The population run returns both fraction volumes so XLA can
@@ -282,10 +282,41 @@ pullback. Temporary estimates refer to the VJP executable only.
 | 12³ FP32 full | 4.5/9.1/15.1 | 111/171/252 | 77/164/233 | 2.28 / 772 |
 | 12³ FP64 full | 5.2/10.4/14.8 | 81/151/249 | 90/139/235 | 4.92 / 840 |
 
-The 8³ and 12³ native products and primal diagnostics matched ed0d321
-elementwise in both precisions. The 12³ FP64 **population-only** joint
-tangent remains a known rejection in both revisions on this CPU (768
-nonfinite entries across both windows and all levels). The nine-ray
-native derivative checks pass. They do not establish full-volume
-derivative coverage. The population driver continues to fail on nonfinite
-derivatives. No tolerance was changed.
+### Full-volume FP64 derivative check
+
+At 39737a5 the nine-ray derivatives passed while the 12³ FP64 population
+JVP had 768 nonfinite entries. Reproduce the volume check in both
+precisions using the two catalog files above:
+
+```sh
+for bits in 1 0; do
+  for n in 8 12 16; do
+    JAX_ENABLE_X64=$bits python -m benchmarks.oh_pair_cost build/oh-pair --grid "$n" --populations-only
+  done
+done
+```
+
+The failures were 48 cells × eight levels × two windows. All had
+zero-based x−y = −4 and even z (24 K, H₂ density 7.904e9 m⁻³, 5% ortho,
+OH abundance 3e-7). All cells converged with relative balance errors
+below 8.2e-16. The affected layer's smallest independent optical depth
+was positive (2.91e-8). In the old unit-RHS solve the normalization
+residual reached 4.37e-11, 1.34 times the limit, with a remaining
+rate-row residual norm of 2.29e-16. The independent Jacobian in physical
+flow units had condition number 1.80e7, falling to 5.51 after scaling.
+
+Both precisions now use the same equilibrated operator and dual,
+with unchanged precision-specific tolerances and separate window checks.
+The driver evaluates fresh SciPy roots for each distinct density and
+layer and checks every level of every cell in both windows. It also
+checks the directional derivative of all eight physical flows at a
+representative of each material, normalized by the fixed-population
+forcing. These finite differences use step 2e-4 and are independent of
+the internal linear residual check.
+
+For 12³ FP64 the worst absolute tangent discrepancy across the combined
+and individual material directions was 5.54e-12. The largest relative
+flow discrepancy was 1.29e-8. Velocity and field population tangents
+were exactly zero, as expected for local escape. The seven-call warm
+medians for fractions/JVP/VJP were 60/82/154 ms on CPU with estimated
+VJP temporary storage 4.46 MiB. Timing excludes the SciPy controls.

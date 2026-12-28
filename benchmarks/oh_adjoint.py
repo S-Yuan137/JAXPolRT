@@ -10,7 +10,7 @@ import numpy as np
 
 from benchmarks.oh_pair import check_tables, ref, scene, setup
 from jaxpolrt.catalogs import load_lamda_catalog
-from jaxpolrt.excitation import _scaled_population_solve, _solve_implicit_linear, solve_escape_probability
+from jaxpolrt.excitation import _scaled_population_solve, solve_escape_probability
 from jaxpolrt.line_model import _cloud_collision_rates, _independent_pullbacks
 
 
@@ -24,13 +24,8 @@ def weak_link():
             def op(x):
                 return matrix @ x
 
-            if b.dtype == jnp.float32:
-                return _scaled_population_solve(op, b, 50 * jnp.finfo(b.dtype).eps)
-
-            def direct(linear, v):
-                return jnp.linalg.solve(jax.vmap(linear)(jnp.eye(4)).T, v)
-
-            return _solve_implicit_linear(op, b, direct, 2e-11)
+            tol = 50 * jnp.finfo(b.dtype).eps if b.dtype == jnp.float32 else 2e-11
+            return _scaled_population_solve(op, b, tol)
 
         _, one = jax.vjp(solve, jnp.zeros(4))
         _, pair = jax.vjp(_independent_pullbacks(solve, 2), jnp.zeros(4))
@@ -39,7 +34,7 @@ def weak_link():
     a = jnp.array([1., 1, 0, 0]) * 2**-12
     evaluate = jax.jit(pull)
     for link in (.01, .001, 1e-6):
-        for other in (1 - a, -a, a):
+        for other in (1 - a, -a, a, jnp.zeros_like(a), a * 2**-18):
             values = np.asarray(evaluate(link, a, other))
             print("link", link, "accepted a, b, merged, separate", np.isfinite(values).all(1))
             np.testing.assert_allclose(values[3], values[0] + values[1], equal_nan=True, atol=1e-6)

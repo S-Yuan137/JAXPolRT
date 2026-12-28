@@ -340,15 +340,16 @@ def test_implicit_rate_blocks_check_both_orientations_and_physical_scale(row_bas
     assert jnp.all(jnp.isnan(pullback(large)[0]))
 
 
-def test_fp32_rate_coordinates_and_dual_residual():
+@pytest.mark.parametrize("dtype,tolerance", [(np.float32, 6e-6), (np.float64, 2e-11)])
+def test_rate_coordinates_and_dual_residual(dtype, tolerance):
     from jaxpolrt.excitation import _scaled_population_solve
 
     # Two slow levels and two fast decays. The normalization row
     # replaces the redundant ground-state equation.
     matrix = np.array([[1, 1, 1, 1], [2e-7, -5e-7, .1, .6],
-                       [1e-7, 2e-7, -.8, .1], [3e-8, 2e-8, .2, -.9]], np.float32)
-    rhs = np.array([0., 1e-7, -2e-8, 4e-8], np.float32)
-    probe = np.array([.4, -.6, .9, .1], np.float32)
+                       [1e-7, 2e-7, -.8, .1], [3e-8, 2e-8, .2, -.9]], dtype)
+    rhs = np.array([0., 1e-7, -2e-8, 4e-8], dtype)
+    probe = np.array([.4, -.6, .9, .1], dtype)
 
     def evaluate(a, tol):
         def solve(b):
@@ -357,22 +358,22 @@ def test_fp32_rate_coordinates_and_dual_residual():
         answer, pull = jax.vjp(solve, jnp.asarray(rhs))
         return np.asarray(answer), np.asarray(pull(jnp.asarray(probe))[0])
 
-    forward, reverse = evaluate(matrix, 6e-6)
+    forward, reverse = evaluate(matrix, tolerance)
     a = matrix.astype(float)
     rate = np.max(abs(a[1:]), axis=0)
     row = np.array([rate.min(), 1., 1., 1.])
     assert np.linalg.cond(a) > 1e6
     assert np.linalg.cond(a * row[:, None] / rate) < 10
-    np.testing.assert_allclose(forward, np.linalg.solve(a, rhs), rtol=3e-6)
-    np.testing.assert_allclose(reverse, np.linalg.solve(a.T, probe), rtol=3e-6)
+    np.testing.assert_allclose(forward, np.linalg.solve(a, rhs), rtol=tolerance / 2)
+    np.testing.assert_allclose(reverse, np.linalg.solve(a.T, probe), rtol=tolerance / 2)
     assert abs(forward.sum()) < 1e-7
-    assert np.linalg.norm(row * (a @ forward - rhs)) < 6e-6 * np.linalg.norm(row * rhs)
-    assert np.linalg.norm((a.T @ reverse - probe) / rate) < 6e-6 * np.linalg.norm(probe / rate)
+    assert np.linalg.norm(row * (a @ forward - rhs)) < tolerance * np.linalg.norm(row * rhs)
+    assert np.linalg.norm((a.T @ reverse - probe) / rate) < tolerance * np.linalg.norm(probe / rate)
 
     # Scaling cannot restore a missing independent balance equation.
     singular = matrix.copy()
     singular[3] = singular[2]
-    for pair in (evaluate(matrix, 1e-14), evaluate(singular, 6e-6)):
+    for pair in (evaluate(matrix, 1e-25), evaluate(singular, tolerance)):
         assert all(np.isnan(value).all() for value in pair)
 
 
