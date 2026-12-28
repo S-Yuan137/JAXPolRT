@@ -13,7 +13,7 @@ from benchmarks.oh_pair import LINES, check_tables, material, ref, scene
 from jaxpolrt import load_config, prepare_forward_camera, prepare_line_catalogs, render_forward
 
 
-def run(directory, root, save):
+def run(directory, root, save, grid=8, populations_only=False):
     gas = directory / "oh@hfs.dat"
     split = directory / "oh@hfs_zeeman.dat"
     check_tables(gas, split)
@@ -22,7 +22,7 @@ def run(directory, root, save):
         'observation.oblique.image_shape=[3,3]', 'observation.output_contrast=true',
         f'run.precision="{dtype.__name__}"',
     ))
-    x, y, z = np.indices((8, 8, 8))
+    x, y, z = np.indices((grid,) * 3)
     z = z % 2
     density = (ref.DENSITY[z] * (1 + .003 * (x - y))).astype(dtype)
     camera = prepare_forward_camera(cfg, {"density": density})
@@ -45,6 +45,21 @@ def run(directory, root, save):
 
     p = jnp.zeros(5, dtype)
     d = jnp.array([.7, -.2, .3, .5, -.6], dtype)
+    if populations_only:
+        # Let XLA discard the cameras. Both windows still return all cells.
+        def populations(a):
+            return forward(a)[1]
+
+        _, values = measure("populations", populations, (p,), 7)
+        _, (_, dp) = measure("jvp", lambda a, t: jax.jvp(populations, (a,), (t,)), (p, d), 7)
+        probe = jnp.asarray(np.random.default_rng(4).normal(size=values.shape), dtype)
+        _, grad = measure("vjp", lambda a, w: jax.vjp(populations, a)[1](w)[0], (p, probe), 7)
+        assert jnp.isfinite(values).all() and jnp.isfinite(dp).all() and jnp.isfinite(grad).all()
+        np.testing.assert_allclose(dp.sum(-1), 0, atol=2e-8 if dtype == np.float32 else 1e-14)
+        np.testing.assert_allclose(np.sum(np.asarray(dp, float) * np.asarray(probe)),
+                                   np.dot(np.asarray(d, float), np.asarray(grad)), rtol=1e-3 if dtype == np.float32 else 1e-8)
+        return
+
     f, (s, fractions, flags, steps, balance) = measure("forward", forward, (p,), 7)
     assert flags.all() and jnp.isfinite(s).all()
     for array in (fractions, flags, steps, balance):
@@ -92,6 +107,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--save", type=Path)
+    parser.add_argument("--grid", type=int, choices=(8, 12), default=8)
+    parser.add_argument("--populations-only", action="store_true")
     args = parser.parse_args()
+    if args.populations_only and args.save:
+        parser.error("--save requires the full camera")
     with TemporaryDirectory() as tmp:
-        run(args.directory, Path(tmp), args.save)
+        run(args.directory, Path(tmp), args.save, args.grid, args.populations_only)

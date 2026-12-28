@@ -132,13 +132,13 @@ def reference_continuum():
 
 
 def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPERATURE,
-                          abundance=ABUNDANCE, colliders=COLLIDERS, bands=BANDS):
+                          abundance=ABUNDANCE, colliders=COLLIDERS, bands=BANDS, hydrogen=HYDROGEN, audit=None):
     low, high = catalog.lower, catalog.upper
     ratio = catalog.weights[high] / catalog.weights[low]
     order = np.argsort(bands)
     rayleigh_occupation = C**2 / (2 * H * catalog.frequency_hz**3)
     populations, depths, slopes = [], [], []
-    for layer, (density, temperature) in enumerate(zip(HYDROGEN, temperatures, strict=True)):
+    for layer, (density, temperature) in enumerate(zip(hydrogen, temperatures, strict=True)):
         occupation = rayleigh_occupation * np.interp(catalog.frequency_hz, bands[order], continuum[order, layer])
         perturbation = rayleigh_occupation * np.interp(catalog.frequency_hz, bands[order], direct[order, layer])
         collisions = np.zeros((8, 8))
@@ -192,6 +192,8 @@ def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPER
         if np.max(np.abs(answer.fun)) >= 1e-11:
             raise ValueError(f"independent OH equilibrium failed: {answer.message}")
         fractions = answer.x
+        if audit is not None:
+            audit(layer, lambda p: flow(rates(p, occupation, collisions, 1.), p))
         forcing = flow(rates(fractions, perturbation, np.zeros_like(collisions), 0.), fractions)
         slope = np.linalg.solve(jacobian(fractions), -np.r_[0., forcing[1:] / row_scale])
         populations.append(fractions)

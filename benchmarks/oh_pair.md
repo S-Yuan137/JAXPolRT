@@ -197,3 +197,56 @@ Process high-water RSS through VJP fell from 761 to 713 MiB. Spectra,
 diagnostics and JVP matched elementwise. The maximum absolute difference
 in the five projected gradients was 3.8e-14 or less. The largest FD
 discrepancy relative to each tangent component's peak was 2.92e-8.
+
+### Why FP32 keeps separate pullbacks
+
+Run the [adjoint audit](oh_adjoint.py) with the same catalog files and
+CPU environment. The cost driver accepts `--grid 8` or `--grid 12`.
+The larger box extends the alternating layers at fixed cell size.
+Compare paths within a grid. The full run keeps both cameras and all
+channels. The population run returns both fraction volumes so XLA can
+eliminate camera work.
+
+```sh
+export JAX_ENABLE_X64=0 JAX_PLATFORMS=cpu OPENBLAS_NUM_THREADS=1
+python -m benchmarks.oh_adjoint build/oh-pair
+python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --populations-only
+python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --save single.npz
+JAX_ENABLE_X64=1 python -m benchmarks.oh_pair_cost build/oh-pair --grid 12 --save double.npz
+```
+
+A symmetric four-state chain with rates (1, 0.001, 1) gives a counterexample
+using the production FP32 transpose check. For a = (1,1,0,0)/4096 the
+pullback failed on this CPU, while 1−a passed. Their sum passed because
+the all-ones probe selects normalization. Opposite probes ±a both failed
+but their sum passed too. At link strength 0.01 all passed. The exact
+roundoff boundary is backend dependent. This synthetic control illustrates
+why a single residual check after summation cannot certify individual
+windows. In the actual OH pair, varying only the second of two equal
+ortho fractions gives zero response in the first window.
+
+Four passive OH cells span 17–48 K and 2e9–6e10 H₂ m⁻³. Perturbing T,
+ortho fraction and log abundance together gave relative population slope
+errors below 1.71e-5 against fresh SciPy roots. The independent derivative
+of all eight net flows along the FP32 tangent, divided in norm by the
+fixed-population forcing, was below 1.77e-6. The maximum absolute sum of
+fraction derivatives was 1.86e-10. At 36 K and 2e10 m⁻³, moving from 8%
+to 10% ortho produced an inversion and rejected fractions, JVP and VJP.
+
+CPU samples on JAX 0.12.1, in forward/JVP/VJP order. Each row used a
+fresh process. The population probe differs from the camera probe, so
+these costs are indicative and cannot be subtracted as exact stage times.
+
+| FP32 path | Compile s | First ms | Warm median ms | VJP temp / peak RSS MiB |
+|---|---|---|---|---|
+| 8³ fractions | 2.7/3.9/7.6 | 19/22/53 | 13/17/43 | 0.75 / 480 |
+| 8³ full | 5.5/8.9/17.3 | 101/120/175 | 44/100/145 | 0.77 / 789 |
+| 12³ fractions | 2.3/3.9/7.8 | 47/57/153 | 43/74/151 | 1.75 / 485 |
+| 12³ full | 5.4/12.1/18.4 | 189/162/294 | 79/160/288 | 1.78 / 811 |
+
+At 12³, FP32 versus FP64 peak-normalized differences reached 2.81e-5
+for native products and 4.29e-5 for the five directional responses.
+The worst VJP discrepancy against the FP64 Jacobian with the FP32 probe
+was 7.39e-5 relative. The largest FP32 centered difference discrepancy
+was 1.57% for B. The population solve alone accounts for substantial
+temporary storage even when only nine rays are rendered.
