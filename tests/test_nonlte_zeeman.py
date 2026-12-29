@@ -920,18 +920,29 @@ def test_local_window_sharing_respects_independent_parameters(tmp_path, monkeypa
     def render(params, **extra):
         calls.clear()
         out = render_forward(cfg, {**fields, **extra}, line_catalogs=catalogs, parameters={"lines": params})
-        return jnp.stack([out[f"line_{key}_population_fraction"][0, 0, 0, 1] for key in ("a", "b")])
+        return out, jnp.stack([out[f"line_{key}_population_fraction"][0, 0, 0, 1] for key in ("a", "b")])
 
-    shared = render({})
+    # Both windows include line centre. A dark ray in b still sees the
+    # same isotropic excitation bath as a, even when the solve is shared.
+    fields["b_boundary_iquv"] = np.zeros(4)
+    out, shared = render({})
     assert calls == ["a"]
     np.testing.assert_array_equal(shared[0], shared[1])
+    np.testing.assert_array_equal(out["line_b_boundary_iquv"], 0.)
+    incident = out["line_a_boundary_iquv"][1, 0]
+    # Identical material, so subtracting cancels emission. Positive
+    # extinction transmits only part of the incident intensity.
+    transmitted = out["line_a_iquv"][1, 0, 0, 0] - out["line_b_iquv"][2, 0, 0, 0]
+    assert 0 < transmitted < incident
     for params, extra in (({"b": {"background_temperature_k": 6.}}, {}), ({}, {"b_escape_length_m": 0.})):
-        split = render(params, **extra)
+        separate, split = render(params, **extra)
+        np.testing.assert_array_equal(separate["line_b_boundary_iquv"], 0.)
         assert calls == ["a", "b"]
         assert np.isfinite(split).all() and split[0] != split[1]
 
     def independent(p):
-        return render({key: {"abundance_per_h2": 1.5e-5 * jnp.exp(p[i])} for i, key in enumerate(("a", "b"))})
+        _, fractions = render({key: {"abundance_per_h2": 1.5e-5 * jnp.exp(p[i])} for i, key in enumerate(("a", "b"))})
+        return fractions
 
     jac = jax.jit(jax.jacfwd(independent))(jnp.zeros(2))
     assert calls == ["a", "b"]
