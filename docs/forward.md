@@ -222,7 +222,33 @@ The gas catalog supplies the statistical weights, upper and lower levels, Einste
 
 Each choice supplies the incident field for the local scalar population balance, including its finite-column escape factor. The rate model treats magnetic sublevels within an energy level as statistically populated. Given those level densities, the camera evaluates spontaneous emissivity, net extinction including stimulated emission, and dispersion separately. It propagates the resulting affine Stokes equation through each ordered cell. Emissivity can remain finite at zero net extinction. This excitation closure describes a local column. Use `zeeman_nonlocal` when three-dimensional exchange of scalar molecular line radiation sets the populations. [Non-local rates and settings](#three-dimensional-non-local-molecular-excitation)
 
-The camera boundary is independent of the selected rate-balance field. Use `background_temperature_k` for a camera blackbody or `<name>_boundary_iquv` in the scene NPZ for prescribed incident Stokes. Supply these arrays in the camera basis. An overlapping group accepts an IQUV vector or `(nchannel, 4)` array. Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
+For **local escape**, the ray boundary and the mean radiation in the rates
+have separate overrides. The default blackbody temperature feeds both.
+Here is what changing `background_temperature_k` affects with other
+inputs held fixed:
+
+| Excitation field | No named boundary | With `<name>_boundary_iquv` |
+|---|---|---|
+| `blackbody` | rates and incident Stokes | rates only |
+| `prescribed` or `illumination` | incident Stokes only | neither |
+
+For example, set `background_temperature_k = 2.725` with `blackbody`
+excitation and supply `oh1665_boundary_iquv` for a bright polarized
+source behind the cloud. The rate solver still sees the 2.725 K bath.
+Varying that temperature can change the emergent spectrum through the
+populations even when the incident spectrum stays fixed. To vary the
+active ray boundary itself, differentiate the supplied array.
+
+Supply boundary radiance in W m⁻² Hz⁻¹ sr⁻¹ in the camera basis.
+A polarized overlapping group accepts an IQUV vector or `(nchannel, 4)`
+at **native** frequencies, including all nodes of a finite receiver.
+The scalar mean-intensity array instead follows the retained transition
+axis, including unobserved transitions. Select `prescribed` explicitly
+to use that array. Two windows intended to represent one population
+should receive the same physical excitation inputs, even if their
+camera backgrounds differ. [Worked OH example](../benchmarks/oh_bath.md)
+
+Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
 
 ```sh
 jaxpolrt forward --config oh_nonlte.toml --print-config

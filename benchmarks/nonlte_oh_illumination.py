@@ -206,7 +206,7 @@ def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPER
 def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GAS_TEMPERATURE,
                      abundance=ABUNDANCE, magnetic=MAGNETIC_FIELD * [-1, 1, -1],
                      velocity=(0., 0.), length=CELL_SIZE[2], channels=CHANNELS,
-                     hydrogen=HYDROGEN, micro_width=MICRO_WIDTH, bath=CAMERA_TEMPERATURE):
+                     hydrogen=HYDROGEN, micro_width=MICRO_WIDTH, bath=CAMERA_TEMPERATURE, boundary=None):
     # For each equal-Landé OH main line all components in a branch coincide.
     low, high, rest, einstein_a, lande = {
         2: (0, 2, 1.665402e9, 7.070e-11, 1.16828926744),
@@ -215,9 +215,11 @@ def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GA
     damping = full_catalog.einstein_a_s[np.isin(full_catalog.upper, [low, high])].sum() / (4 * np.pi)
     detuning = -(rest / C) * channels
     frequency = rest + detuning
-    incident = (2 * H * frequency**3 / C**2) / np.expm1(H * frequency / (K * bath))
-    scale = incident.max()
-    state = np.column_stack((incident / scale, np.zeros((channels.size, 3)), np.ones(channels.size)))
+    if boundary is None:
+        incident = (2 * H * frequency**3 / C**2) / np.expm1(H * frequency / (K * bath))
+        boundary = np.column_stack((incident, np.zeros((channels.size, 3))))
+    scale = np.max(boundary[:, 0]) or 1e-21
+    state = np.column_stack((boundary / scale, np.ones(channels.size)))
     count = len(temperatures)
     fields = np.broadcast_to(magnetic, (count, 3))
     for layer in reversed(range(count)):
