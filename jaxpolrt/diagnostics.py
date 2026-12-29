@@ -2,7 +2,7 @@
 
 from typing import NamedTuple
 
-from jax import Array
+from jax import Array, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
@@ -53,6 +53,7 @@ def weak_zeeman_fit(
     coefficient_hz_per_t: ArrayLike,
     *,
     weights: ArrayLike | None = None,
+    derivative_template: ArrayLike | None = None,
 ) -> WeakZeemanFit:
     """Fit V = C B_los dI/dν + a I along each line of sight.
 
@@ -63,6 +64,13 @@ def weak_zeeman_fit(
     narrow lines use native offsets in Hz from a common origin, such as
     line_frequency_offset_hz from render_forward. They give the same dI/dν
     and preserve channel spacing when the carrier is rounded.
+
+    By default I is point sampled and differentiated on this grid.
+    For channel means, supply derivative_template with exactly the shape
+    of I, in contrast units per Hz, after the same beam and response.
+    For a top-hat from a to b use (I(b) - I(a)) / (b - a) from a resolved
+    model. Channel means alone do not determine these edge values.
+    Keep frequency_hz as the ordered channel coordinates in either case.
 
     The signed scalar C in Hz/T must use the convention of the input
     Stokes spectra. With JAXPolRT's observer-facing coefficient, positive
@@ -97,6 +105,11 @@ def weak_zeeman_fit(
     if weights.ndim:
         weights = jnp.broadcast_to(weights, stokes.shape[:-1])
     dtype = jnp.promote_types(jnp.result_type(frequency, stokes, coefficient, weights), jnp.float32)
+    if derivative_template is not None:
+        derivative_template = jnp.asarray(derivative_template)
+        if derivative_template.shape != stokes.shape[:-1] or jnp.iscomplexobj(derivative_template):
+            raise ValueError("derivative_template must be real and match the intensity shape")
+        dtype = jnp.result_type(dtype, derivative_template)
     frequency, stokes, coefficient, weights = (
         value.astype(dtype) for value in (frequency, stokes, coefficient, weights)
     )
@@ -111,13 +124,20 @@ def weak_zeeman_fit(
     coefficient = jnp.where(valid_coefficient, coefficient, 1)
 
     valid_data = jnp.isfinite(stokes[..., 0]) & jnp.isfinite(stokes[..., 3])
+    if derivative_template is not None:
+        valid_data &= jnp.isfinite(derivative_template)
     intensity = jnp.where(valid_data, stokes[..., 0], 0)
     circular = jnp.where(valid_data, stokes[..., 3], 0)
     amplitude = jnp.max(jnp.abs(intensity), axis=0)
-    scale = jnp.where(amplitude > 0, amplitude, 1)
+    # The common unit factor cancels analytically (including RMS rescaling).
+    # Differentiating its reciprocal can overflow for FP32 SI inputs.
+    scale = lax.stop_gradient(jnp.where(amplitude > 0, amplitude, 1))
     # Normalize before forming products so SI intensities can be used in FP32.
     intensity, circular = intensity / scale, circular / scale
-    derivative = jnp.gradient(intensity, offset, axis=0)
+    if derivative_template is None:
+        derivative = jnp.gradient(intensity, offset, axis=0)
+    else:
+        derivative = jnp.where(valid_data, derivative_template.astype(dtype), 0) / scale
     slope_scale = jnp.max(jnp.abs(derivative), axis=0)
     derivative = derivative / jnp.where(slope_scale > 0, slope_scale, 1)
 

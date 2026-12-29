@@ -104,7 +104,7 @@ background_temperature_k=2.725
     return render
 
 
-def reference(data, cat, p, order):
+def reference(data, cat, p, order, *, edges=False):
     # Exact central intersections in cell units, far to near.
     cuts = np.unique(np.concatenate([np.arange(-i, i + 1) / i for i in (1, 2, 3)]))
     mid = (cuts[1:] + cuts[:-1]) / 2
@@ -118,6 +118,8 @@ def reference(data, cat, p, order):
     z = np.sum(cat.weights * np.exp(-cat.energies_k / t[:, None]), axis=1)
     x, w = np.polynomial.legendre.leggauss(order)
     channels = (EDGES[:-1, None] + np.diff(EDGES)[:, None] * (1 + x) / 2).ravel()
+    if edges:
+        channels = EDGES
     outputs = []
     for line in cat.transitions:
         nu = line.frequency_hz
@@ -142,7 +144,7 @@ def reference(data, cat, p, order):
         )
         if not p.any():
             print("peak tau", line.catalog_index, tau.max())
-        outputs.append(np.einsum("bqi,q->bi", (stokes - incident).reshape(-1, order, 4), w / 2))
+        outputs.append(stokes - incident if edges else np.einsum("bqi,q->bi", (stokes - incident).reshape(-1, order, 4), w / 2))
     return np.stack(outputs) / 1e-21
 
 

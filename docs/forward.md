@@ -712,3 +712,34 @@ against independent mode solutions. Changing density also changes
 collisional excitation in a rate solve, so this invariance applies only
 to fixed source physics. Use FP64 if the input coefficients, output or
 derivatives themselves exceed the working precision's range.
+
+### Weak-field fits to finite channels
+
+`weak_zeeman_fit` defaults to a finite difference of point-sampled I.
+For top-hat channel **means**, use resolved model contrast at the actual
+channel edges after the same beam. For a frequency-first cube:
+
+```python
+from jaxpolrt import weak_zeeman_fit
+import jax.numpy as jnp
+
+# edges_hz are offsets from the rest frequency. edge_i has one extra sample.
+width = jnp.diff(edges_hz)
+template = jnp.diff(edge_i, axis=0) / width.reshape((-1,) + (1,) * (edge_i.ndim - 1))
+fit = weak_zeeman_fit(
+    (edges_hz[1:] + edges_hz[:-1]) / 2, receiver_iquv, coefficient_hz_per_t,
+    derivative_template=template, weights=channel_weights,
+)
+```
+
+The template is the channel mean of dI/dν, with the same shape as
+receiver I. Keep the signed Hz width even when frequencies descend
+(positive receding velocity has negative frequency offset). Do not
+include the Zeeman coefficient or B in the template. The leakage
+column still uses measured I. For other responses integrate the model
+derivative with the actual response. Coarse means alone cannot supply
+edge intensities. Mask invalid fits with `fit.valid`. A valid fit
+only certifies numerical independence of the two templates.
+
+This Python diagnostic leaves the camera and CLI unchanged.
+See the [OH sampling experiment](../benchmarks/receiver_fit.md).
