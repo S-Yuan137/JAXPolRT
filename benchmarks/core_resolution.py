@@ -31,13 +31,13 @@ def grid(root, n):
     return r, b, v
 
 
-def run(root, n, s, q, local):
+def run(root, n, s, q, local, pixels=8):
     dtype = np.float64 if jax.config.x64_enabled else np.float32
     options = [
         f"input.cell_size_m={32 * LENGTH / n}",
         f'run.precision="{dtype.__name__}"',
-        "observation.oblique.image_shape=[8,8]",
-        f"observation.oblique.pixel_size_m={42 * LENGTH / 8}",
+        f"observation.oblique.image_shape=[{pixels},{pixels}]",
+        f"observation.oblique.pixel_size_m={42 * LENGTH / pixels}",
         f"observation.oblique.subpixels={s}",
         f"observation.receiver_gauss_order={q}",
     ]
@@ -79,10 +79,15 @@ def run(root, n, s, q, local):
         return tuple(jnp.where(valid, out[k], jnp.nan) for k in keys)
 
     x = jnp.zeros((), dtype)
-    y, t = jax.jit(lambda a: jax.jvp(image, (a,), (jnp.ones_like(a),)))(x)
+    from benchmarks.cats_camera_cost import measure
+
+    _, (y, t) = measure(
+        "image + JVP", lambda a: jax.jvp(image, (a,), (jnp.ones_like(a),)), (x,), 3 if pixels > 8 else 1
+    )
     values = dict(zip(keys + ["d_" + k for k in keys], y + t, strict=True))
     assert all(np.isfinite(a).all() for a in values.values())
-    np.savez(root / f"res_{local}_{n}_{s}_{q}_{dtype.__name__}.npz", **values)
+    tag = "" if pixels == 8 else f"p{pixels}_"
+    np.savez(root / f"{tag}res_{local}_{n}_{s}_{q}_{dtype.__name__}.npz", **values)
     if s == 1 and q == 8:
         w = weights(y, dtype)
 
