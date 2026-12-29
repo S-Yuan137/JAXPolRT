@@ -2,8 +2,8 @@
 
 from math import factorial, prod
 
-from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
+from jax import Array, checkpoint, lax, vmap
 from jax.scipy.linalg import expm
 from jax.typing import ArrayLike
 
@@ -73,7 +73,7 @@ def _segment_log_scale(generator):
     return jnp.ceil(jnp.log2(jnp.maximum(0.25, norm))) + 2
 
 
-def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
+def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS, multiply=_multiply):
     """Compute exp(G) and phi_1(G) without dividing by a possibly singular G.
 
     For matrix exponentials and phi functions see Higham (2008), Ch. 10,
@@ -86,9 +86,9 @@ def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
     # functions. Its piecewise-constant exponent carries no physical derivative.
     shifts = lax.stop_gradient(jnp.clip(log_scale, 0, max_doublings).astype(jnp.int32))
     x = generator * jnp.exp2(-shifts.astype(generator.dtype))[..., None, None]
-    x2 = _multiply(x, x)
-    x3 = _multiply(x, x2)
-    x4 = _multiply(x2, x2)
+    x2 = multiply(x, x)
+    x3 = multiply(x, x2)
+    x4 = multiply(x2, x2)
 
     # At ||x||∞ <= 1/4 the first omitted phi_1 term is < 1e-17.
     # Three degree-three groups require two more matrix products.
@@ -98,16 +98,16 @@ def _segment_response(generator, *, max_doublings=_SEGMENT_MAX_DOUBLINGS):
             + x2 / factorial(order + 3) + x3 / factorial(order + 4)
         )
 
-    integral = taylor_group(0) + _multiply(x4, taylor_group(4) + _multiply(x4, taylor_group(8)))
-    transmission = identity + _multiply(x, integral)
+    integral = taylor_group(0) + multiply(x4, taylor_group(4) + multiply(x4, taylor_group(8)))
+    transmission = identity + multiply(x, integral)
     needed = jnp.max(shifts, initial=0)
 
     def double(response, level):
         def update(response):
             exp_x, phi_x = response
             mask = (shifts > level)[..., None, None]
-            updated_phi = _multiply(0.5 * (identity + exp_x), phi_x)
-            updated_exp = _multiply(exp_x, exp_x)
+            updated_phi = multiply(0.5 * (identity + exp_x), phi_x)
+            updated_exp = multiply(exp_x, exp_x)
             return jnp.where(mask, updated_exp, exp_x), jnp.where(mask, updated_phi, phi_x)
 
         return lax.cond(level < needed, update, lambda response: response, response), None
@@ -197,17 +197,30 @@ def _scan_stokes_pair(K, sources, ds, incident, *, max_squarings):
         return incident
     cells = tuple(jnp.swapaxes(value, 0, 1) for value in (K, sources, ds))
 
-    def step(stokes, cell):
-        matrix, source, length = cell
-        length = length[:, None, None]
-        # Taylor starts at norm at most 1/4. Give it enough extra
-        # doublings to cover the Padé path's supported cell depths.
-        transmission, integral = _segment_response(-matrix * length, max_doublings=max_squarings + 6)
-        return _multiply(transmission, stokes) + _multiply(integral, source * length), None
+    def cpu_product(x, y):
+        # Express each 4-term dot as broadcast products so XLA CPU can
+        # fuse small batched matrices with the surrounding polynomial.
+        return sum(x[..., i, None] * y[..., None, i, :] for i in range(4))
 
-    # The transpose recomputes each matrix response from the layer's
-    # inputs and incoming Stokes vectors.
-    return lax.scan(checkpoint(step), incident, cells)[0]
+    def scan(incident, cells, multiply):
+        def step(stokes, cell):
+            matrix, source, length = cell
+            length = length[:, None, None]
+            # Taylor starts at norm at most 1/4. Give it enough extra
+            # doublings to cover the Padé path's supported cell depths.
+            transmission, integral = _segment_response(
+                -matrix * length, max_doublings=max_squarings + 6, multiply=multiply,
+            )
+            return multiply(transmission, stokes) + multiply(integral, source * length), None
+
+        # The transpose recomputes each matrix response from the layer's
+        # inputs and incoming Stokes vectors.
+        return lax.scan(checkpoint(step), incident, cells)[0]
+
+    return lax.platform_dependent(
+        incident, cells, cpu=lambda y, xs: scan(y, xs, cpu_product),
+        default=lambda y, xs: scan(y, xs, _multiply),
+    )
 
 
 def _ray_batch(sample_shape, dtype, stokes_in):

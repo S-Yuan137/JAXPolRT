@@ -272,3 +272,59 @@ def test_dispersive_series_and_mixed_lanes_match_ordered_exponentials(dtype):
         np.testing.assert_allclose(dy, slopes[:count], atol=tol, rtol=tol)
         grad = jax.grad(lambda a: solve(a).sum())(x)
         np.testing.assert_allclose(jnp.sum(grad*dx), np.sum(slopes[:count]), atol=tol, rtol=tol)
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_affine_pair_ordered_tangent_and_adjoint(dtype):
+    from scipy.integrate import solve_ivp
+
+    from jaxpolrt.coupled import render_line_pair
+
+    # Mixed doubling counts in a single block. Include a transparent
+    # emitter, a zero path, and dispersion about nonparallel axes.
+    lengths = np.array([[0., .1, 1.], [1., 6., .7], [.2, .3, 0.]])
+    matrices = np.array([
+        [[0., 0., 0., 0.], [0., 0., 0., 0.], [0., 0., 0., 0.], [0., 0., 0., 0.]],
+        [[2., .5, .2, 0.], [.5, 2., .7, 0.], [.2, -.7, 2., .1], [0., 0., -.1, 2.]],
+        [[.2, 0., .1, 0.], [0., .2, 0., -.4], [.1, 0., .2, 0.], [0., .4, 0., .2]],
+    ])
+    rng = np.random.default_rng(31)
+    sources = rng.normal(size=(3, 4, 2)) * .05
+    initial = rng.normal(size=(4, 2))
+    initial[:, 1] = 0.
+    delta = rng.normal(size=matrices.shape) * .03
+    dj = rng.normal(size=sources.shape) * .02
+    expected = []
+    for ray in lengths:
+        state = np.stack([initial, np.zeros_like(initial)]).ravel()
+        for i, ds in enumerate(ray):
+            if not ds:
+                continue
+
+            def rhs(_, state, i=i):
+                y, dy = state.reshape(2, 4, 2)
+                return np.stack([sources[i] - matrices[i] @ y,
+                                 dj[i] - delta[i] @ y - matrices[i] @ dy]).ravel()
+
+            result = solve_ivp(rhs, (0., ds), state, method="DOP853", rtol=1e-13, atol=1e-15)
+            assert result.success
+            state = result.y[:, -1]
+        expected.append(state.reshape(2, 4, 2))
+
+    def render(p):
+        k = jnp.asarray(matrices, dtype) + p*jnp.asarray(delta, dtype)
+        j = jnp.asarray(sources, dtype) + p*jnp.asarray(dj, dtype)
+        # Give the two sources separate homogeneous boundary conditions.
+        pair = render_line_pair(k, j[..., 0], j[..., 1], 1., jnp.asarray(lengths, dtype),
+                                jnp.asarray(initial[:, 0], dtype))
+        return jnp.stack(pair, -1)
+
+    p = jnp.array(0., dtype)
+    y, dy = jax.jit(lambda x: jax.jvp(render, (x,), (jnp.ones_like(x),)))(p)
+    w = jnp.asarray(rng.normal(size=y.shape), dtype)
+    g = jax.jit(jax.grad(lambda x: jnp.sum(w * render(x))))(p)
+    exact, tangent = np.swapaxes(expected, 0, 1)
+    tol = 5e-6 if dtype == jnp.float32 else 2e-12
+    np.testing.assert_allclose(y, exact, rtol=tol, atol=tol)
+    np.testing.assert_allclose(dy, tangent, rtol=tol, atol=tol)
+    np.testing.assert_allclose(g, np.sum(np.asarray(w)*tangent), rtol=tol, atol=tol)

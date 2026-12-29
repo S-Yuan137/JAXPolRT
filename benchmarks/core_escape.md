@@ -133,3 +133,40 @@ first with production checkpointing and then retaining all plane residuals.
 RSS in the second run includes the earlier executable. The 32³ warm
 saving of about 8% costs nearly nine times the estimated temporary
 memory. Keep the existing plane replay policy. No GPU measurements.
+
+## CPU paired propagation after 57724cb
+
+Run `python benchmarks/core_escape.py scene 16 camera` after measure
+(or substitute 32). This replays saved fractions and their JVP as dynamic
+inputs and checks the VJP including the pullback to each fraction array.
+Use the same saved files and this driver with either installed wheel.
+
+Both precisions use affine transmission plus a source integral for these
+windows. At 16³ both executed 24 profile blocks and 792 layer steps with
+zero doublings in a separate instrumented run. Neither used LTE Jones
+transport. The CPU scan now expresses each four-term dot product as
+broadcast products and additions. The original column scaling, Taylor
+order, doubling limits, two independent sources and depth order remain.
+
+Warm medians in seconds (forward/JVP/VJP), same CPU setup as above.
+Full runs use the preceding measurements as baseline. Camera-only runs
+use identical saved arrays and weights before and after.
+
+| crop | precision | scope | prior | CPU products |
+|---|---|---|---|---|
+|16³|FP32|camera|.95/3.15/3.56|.18/.43/.96|
+|16³|FP64|camera|.45/1.42/1.70|.19/.61/1.01|
+|32³|FP32|camera|8.56/26.85/33.16|1.96/4.24/8.93|
+|16³|FP32|full|1.08/3.07/3.95|.24/.57/1.20|
+|16³|FP64|full|.84/2.07/2.36|.52/.95/1.77|
+|32³|FP32|full|8.20/23.54/32.53|1.99/4.70/11.01|
+|32³|FP64|full|6.34/14.06/19.05|6.50/9.40/19.13|
+
+For 32³ FP32, full compile times rose to 6.98/12.15/25.87 s,
+first calls took 2.05/5.33/11.34 s, XLA temps were 5.24/14.01/18.24
+MiB and process peak was 1034 MiB. FP64 measured 6.54/16.80/29.22 s,
+5.67/10.98/21.32 s, 10.54/31.89/38.35 MiB and 1154 MiB respectively.
+No clear full FP64 forward or reverse speedup at 32³. Across both
+crops the largest change in full line products or mixed JVPs relative
+to each component peak was below 9e−7 FP32 and 2e−15 FP64. Dust
+products and fractional volumes were unchanged. No GPU timing.

@@ -116,7 +116,7 @@ def run(root, n, mode):
                 print(k, error)
                 assert error.max() < (1e-4 if dtype == np.float32 else 1e-8)
         return
-    if mode in ("profile", "replay"):
+    if mode in ("profile", "replay", "camera"):
         from unittest.mock import patch
 
         import jaxpolrt.line_model as lm
@@ -163,9 +163,32 @@ def run(root, n, mode):
             with patch.object(lm, "_local_populations", inject):
                 return images(x)
 
+        if mode == "camera":
+            # Replay the same fractional volumes, including their physical
+            # tangent. Keep these dynamic arguments in all three executables.
+            d = jnp.asarray([.3, -.2, .4, .6, -.5, .7], dtype)
+            df = jnp.asarray(saved["df"])
+            _, actual = measure("camera", camera_only, (p, f), 3)
+            _, tangent = measure(
+                "camera JVP",
+                lambda x, a, t, b: jax.jvp(camera_only, (x, a), (t, b))[1],
+                (p, f, d, df), 3,
+            )
+            for prefix, arrays in [("", actual), ("d_", tangent)]:
+                for key, value in zip(keys, arrays, strict=True):
+                    expected = saved[prefix + key]
+                    peak = abs(expected).max((0, 1, 2))
+                    error = abs(np.asarray(value) - expected).max((0, 1, 2))
+                    assert np.all(error <= peak * (5e-5 if dtype == np.float32 else 1e-8))
+
         _, (direct, cot) = measure(
             "camera VJP", lambda x, a, c: jax.vjp(camera_only, x, a)[1](c), (p, f, w), 3
         )
+
+        if mode == "camera":
+            projected = np.asarray(direct, float) @ d + np.sum(np.asarray(cot, float) * np.asarray(df))
+            np.testing.assert_allclose(projected, saved["g"] @ d, rtol=1e-4 if dtype == np.float32 else 1e-8)
+            return
 
         def pull(x, c):
             return jax.vjp(lambda z: volume(z)[0], x)[1](c)[0]
@@ -444,7 +467,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("n", type=int, choices=(16, 32))
-    parser.add_argument("mode", choices=("measure", "replay", "cli", "audit", "profile", "controls"))
+    parser.add_argument("mode", choices=("measure", "replay", "cli", "audit", "profile", "camera", "controls"))
     args = parser.parse_args()
     root, n, mode = args.root, args.n, args.mode
     if mode == "audit":
