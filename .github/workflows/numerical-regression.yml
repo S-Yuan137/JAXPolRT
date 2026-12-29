@@ -54,6 +54,10 @@ jobs:
           python -VV
           python -m pip freeze
           (cd "$RUNNER_TEMP" && python -I -c 'import jaxpolrt; print(jaxpolrt.__file__)')
+      - name: Collect the complete CPU suite before partitioning
+        run: python -m pytest --collect-only -q --strict-markers > collected.txt
+        env:
+          JAX_ENABLE_X64: '1'
       - name: Check historical regressions first
         run: python -m pytest -q --strict-markers -o xfail_strict=true -m smoke --junitxml=smoke.xml
         env:
@@ -62,14 +66,8 @@ jobs:
         run: python -m pytest -q --strict-markers -o xfail_strict=true -m 'not smoke' --junitxml=remaining.xml
         env:
           JAX_ENABLE_X64: '1'
-      - name: Reject skipped or expected-failure CPU regressions
-        shell: python
-        run: |
-          import xml.etree.ElementTree as ET
-          for report in ("smoke.xml", "remaining.xml"):
-              skipped = ET.parse(report).findall(".//testcase/skipped")
-              if skipped:
-                  raise SystemExit(f"{report}: {len(skipped)} skipped, including expected failures")
+      - name: Require each collected CPU test to pass exactly once
+        run: python .github/scripts/check_cpu.py collected.txt smoke.xml remaining.xml
       - name: Compare native CATS magnetic responses and installed CLI
         run: python -m benchmarks.cats_polarimetry
         env:

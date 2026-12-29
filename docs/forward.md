@@ -743,3 +743,11 @@ only certifies numerical independence of the two templates.
 
 This Python diagnostic leaves the camera and CLI unchanged.
 See the [OH sampling experiment](../benchmarks/receiver_fit.md).
+
+Even a zero residual cannot certify a channel template. For a unit
+Gaussian with σ = 400 Hz and edges [−3000, −600, 600, 3000] Hz,
+set V to 8 Hz times the mean derivative plus 0.003 times mean I.
+Both derivative columns are antisymmetric and proportional. The
+point-sample fit gives C B = 2.798760 Hz and the response-matched fit
+gives 8 Hz. Both are full rank with effectively zero residual. This
+manufactured test requires the resolved Gaussian as external information.

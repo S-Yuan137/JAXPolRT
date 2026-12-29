@@ -70,3 +70,20 @@ def test_noisy_weighted_template_matches_lstsq():
         np.testing.assert_allclose(
             [fit.b_los_t * 1e10, fit.leakage, fit.residual_rms], [*expected, rms], rtol=1e-10
         )
+
+
+def test_zero_residual_does_not_validate_channel_template():
+    edges = np.array([-3000., -600., 600., 3000.])
+    z = edges / 400
+    mean = np.sqrt(2*np.pi) * np.diff(ndtr(z)) / np.diff(z)
+    derivative = np.diff(np.exp(-z*z/2)) / np.diff(edges)
+    y = np.zeros((3, 4))
+    y[:, 0] = mean
+    y[:, 3] = 8 * derivative + .003 * mean
+    centers = (edges[:-1] + edges[1:]) / 2
+    point = weak_zeeman_fit(centers, y, 1e10)
+    channel = weak_zeeman_fit(centers, y, 1e10, derivative_template=derivative)
+    for fit in (point, channel):
+        assert fit.valid and fit.residual_rms < 1e-15
+    np.testing.assert_allclose(point.b_los_t * 1e10, 2.798760, atol=1e-6)
+    np.testing.assert_allclose(channel.b_los_t * 1e10, 8., rtol=1e-12)
