@@ -1,5 +1,7 @@
 # Joint CoreFinder image and spectral gradients
 
+[Local non-LTE CoreFinder images and replay costs](core_escape.md)
+
 [Driver](core_joint_camera.py) · [Pinned CoreFinder input and units](../docs/tutorials/corefinder-cloud.md) · [OH spectroscopy](oh_pair.md)
 
 Use the tutorial snapshot and the POLARIS `oh@hfs.dat` and

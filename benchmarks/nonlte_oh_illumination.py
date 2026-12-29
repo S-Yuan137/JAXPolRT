@@ -132,7 +132,8 @@ def reference_continuum():
 
 
 def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPERATURE,
-                          abundance=ABUNDANCE, colliders=COLLIDERS, bands=BANDS, hydrogen=HYDROGEN, audit=None):
+                          abundance=ABUNDANCE, colliders=COLLIDERS, bands=BANDS, hydrogen=HYDROGEN, audit=None,
+                          micro_width=MICRO_WIDTH, escape_length=ESCAPE_LENGTH):
     low, high = catalog.lower, catalog.upper
     ratio = catalog.weights[high] / catalog.weights[low]
     order = np.argsort(bands)
@@ -150,9 +151,9 @@ def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPER
                 up *= np.exp(-(catalog.energies_k[u] - catalog.energies_k[l]) / temperature)
                 collisions[u, l] += down
                 collisions[l, u] += up
-        width = np.sqrt(K * temperature / catalog.mass_kg + MICRO_WIDTH**2)
+        width = np.sqrt(K * temperature / catalog.mass_kg + micro_width**2)
         depth_factor = catalog.einstein_a_s * (C / catalog.frequency_hz)**3 / (8 * np.pi * np.sqrt(2 * np.pi))
-        depth_factor *= density * abundance * ESCAPE_LENGTH / width
+        depth_factor *= density * abundance * escape_length / width
 
         def depth(fractions):
             return depth_factor * (ratio * fractions[low] - fractions[high])
@@ -204,7 +205,8 @@ def reference_populations(catalog, continuum, direct, *, temperatures=GAS_TEMPER
 
 def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GAS_TEMPERATURE,
                      abundance=ABUNDANCE, magnetic=MAGNETIC_FIELD * [-1, 1, -1],
-                     velocity=(0., 0.), length=CELL_SIZE[2], channels=CHANNELS):
+                     velocity=(0., 0.), length=CELL_SIZE[2], channels=CHANNELS,
+                     hydrogen=HYDROGEN, micro_width=MICRO_WIDTH, bath=CAMERA_TEMPERATURE):
     # For each equal-Landé OH main line all components in a branch coincide.
     low, high, rest, einstein_a, lande = {
         2: (0, 2, 1.665402e9, 7.070e-11, 1.16828926744),
@@ -213,15 +215,17 @@ def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GA
     damping = full_catalog.einstein_a_s[np.isin(full_catalog.upper, [low, high])].sum() / (4 * np.pi)
     detuning = -(rest / C) * channels
     frequency = rest + detuning
-    incident = (2 * H * frequency**3 / C**2) / np.expm1(H * frequency / (K * CAMERA_TEMPERATURE))
+    incident = (2 * H * frequency**3 / C**2) / np.expm1(H * frequency / (K * bath))
     scale = incident.max()
     state = np.column_stack((incident / scale, np.zeros((channels.size, 3)), np.ones(channels.size)))
-    norm = np.linalg.norm(magnetic)
-    x, y, z = magnetic / norm
-    splitting = (9.2740100657e-24 / H) * lande * norm
-    for layer in (1, 0):
+    count = len(temperatures)
+    fields = np.broadcast_to(magnetic, (count, 3))
+    for layer in reversed(range(count)):
+        norm = np.linalg.norm(fields[layer])
+        x, y, z = fields[layer] / norm
+        splitting = (9.2740100657e-24 / H) * lande * norm
         # The +z-depth observer receives light through the far layer first.
-        sigma = (rest / C) * np.sqrt(K * temperatures[layer] / full_catalog.mass_kg + MICRO_WIDTH**2)
+        sigma = (rest / C) * np.sqrt(K * temperatures[layer] / full_catalog.mass_kg + micro_width**2)
         offset = detuning + (rest / C) * velocity[layer]
         argument = (offset[:, None] - np.array([0., splitting, -splitting]) + 1j * damping) / (np.sqrt(2) * sigma)
         pi, blue, red = (wofz(argument) / (np.sqrt(2 * np.pi) * sigma)).T
@@ -230,7 +234,7 @@ def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GA
             (1 - z**2) / 2 * pi + (1 + z**2) / 2 * mean,
             (x**2 - y**2) / 2 * (pi - mean), x * y * (pi - mean), z / 2 * (blue - red),
         ))
-        n_l, n_u = HYDROGEN[layer] * abundance * populations[layer, [low, high]]
+        n_l, n_u = hydrogen[layer] * abundance * populations[layer, [low, high]]
         opacity = einstein_a * (C / rest)**2 / (8 * np.pi) * (n_l - n_u)
         spontaneous = H * rest * einstein_a * n_u / (4 * np.pi)
         for i, phi in enumerate(profile):
@@ -241,7 +245,7 @@ def reference_stokes(populations, full_catalog, *, transition=3, temperatures=GA
                 [eta_i, q, u, v], [q, eta_i, rv, -ru], [u, -rv, eta_i, rq], [v, ru, -rq, eta_i],
             ])
             generator[:4, 4] = spontaneous * phi.real / scale
-            state[i] = expm(np.broadcast_to(length, (2,))[layer] * generator) @ state[i]
+            state[i] = expm(np.broadcast_to(length, (count,))[layer] * generator) @ state[i]
     return state[:, :4] * scale
 
 

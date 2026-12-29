@@ -264,6 +264,8 @@ damping="natural"
 background_temperature_k=2.725
 """
     path.write_text(text)
+    if args.prepare_only:
+        return
     cfg = load_config(path)
     start = perf_counter()
     camera = prepare_forward_camera(cfg, {"density": rho})
@@ -366,6 +368,7 @@ def arguments():
     parser.add_argument("--second", action="store_true")
     parser.add_argument("--group-by-depth", action="store_true")
     parser.add_argument("--expanded", action="store_true")
+    parser.add_argument("--prepare-only", action="store_true", help="write the pinned scene without rendering")
     parser.add_argument("--axis-crop", action="store_true")
     return parser.parse_args()
 
