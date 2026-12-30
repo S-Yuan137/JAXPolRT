@@ -93,8 +93,12 @@ Keep the receiver edges fixed and halve the native step, adjusting both endpoint
 ### Fixed Gauss nodes for named Zeeman windows
 
 
-For `zeeman` (LTE), `zeeman_populations` (prescribed number densities) and `zeeman_escape_probability` (local scalar excitation)
-you can replace uniform velocity sampling with fixed Gauss–Legendre nodes.
+For `zeeman` (LTE), `zeeman_populations` (prescribed number densities),
+`zeeman_escape_probability` (local scalar excitation) and `zeeman_nonlocal`
+(three-dimensional scalar excitation), you can replace uniform camera velocity
+sampling with fixed Gauss–Legendre nodes. The nonlocal solver still needs its
+own uniform velocity grid spanning the moving profiles of all retained lines.
+Changing receiver nodes does not improve excitation profile coverage.
 Use this observation table with named lines in TOML or the equivalent
 mapping in `config_from_mapping`. Render with the usual `render_forward`
 and prepared catalogs. Omit all three uniform sampling keys in both

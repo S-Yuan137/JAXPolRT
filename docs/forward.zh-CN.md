@@ -64,6 +64,13 @@ jaxpolrt forward \
 | `zeeman_escape_probability` | 使用气体目录中的碰撞速率计算有限柱长的局域激发，再把得到的布居用于重叠谱线偏振传输。激发设置与 `escape_probability` 相同，另需提供 Zeeman 目录。 |
 | `zeeman_nonlocal` | 使用与 `nonlocal` 相同的三维标量激发，将所得各能级数密度传给重叠谱线 Zeeman 相机。提供对应的 Zeeman 目录和磁场。 |
 
+在开发分支中，`zeeman_nonlocal` 的相机可以使用固定的 `receiver_gauss_order` 与
+`receiver_velocity_edges_m_s`。每个节点先完成偏振传输，再做波束和有限通道积分。
+布居仍由独立的 `nonlocal_excitation` 速度网格求解。Python 调用
+`render_forward(..., angle_mesh=mesh, ray_mesh=mesh)` 可在同一组设备上先分摊非局域激发和
+Rayleigh 漫射的方向求和，再并行处理斜视相机像素。详见[并行配置和适用范围](parallel.md)。
+
+
 标量 LAMDA 模型和 `zeeman_escape_probability` 可用 `levels` 保留目录最前面若干能级，省略时使用全部能级。所有模型都需要在场景中提供气体温度，或用模型的 `temperature_k` 设置。各谱线组独立计算传输，可在谱线频率加入热尘埃。反常 Zeeman 组内重叠的跃迁共用一个传输矩阵。[多谱线示例](../examples/multiline_forward.toml)
 
 下面的命令查看仅开启 OH 的示例配置。具名模型的 `--set` 覆盖项也使用 TOML 字面量。将输入和谱线目录路径换成自己的文件后，省略 `--print-config` 即可计算。

@@ -7,6 +7,7 @@ from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from ._parallel import angular_sum
 from ._krylov import _solve_scattering_linear
 from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
 from .stokes import _multiply
@@ -202,8 +203,13 @@ def solve_rayleigh_cartesian(
     maxiter: int = 32,
     krylov_restart: int = 24,
     linear_solver: str = "gmres",
+    angle_mesh=None,
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
+
+    A static one-dimensional JAX angle_mesh distributes the directional
+    sums of the incident, thermal and scattered radiation. The entire
+    moment field and local preconditioner remain replicated.
 
     The first three arguments broadcast to the (nx, ny, nz) material grid.
     At least one material field must supply the three spatial axes.
@@ -325,13 +331,13 @@ def solve_rayleigh_cartesian(
 
     def gather(source, projections, boundary, *, thermal):
         def direction(total, data):
-            path, factor, incoming = data
+            factor, (path, incoming) = data
             result = transport(path, source, incoming)
             return total + (result * factor if thermal or axis_rule else _multiply(result, factor)), None
 
         # Rematerialize the gathered source for one ordinate. Keeping all
         # source vectors on all segments would dominate the reverse pass.
-        return lax.scan(checkpoint(direction), zeros, (geometry, projections, boundary))[0]
+        return angular_sum(direction, zeros, projections, (geometry, boundary), angle_mesh)
 
     rhs = gather(local_thermal, thermal_projection, incident, thermal=True)
     if direct is not None:

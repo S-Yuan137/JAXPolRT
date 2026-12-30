@@ -3,10 +3,10 @@
 from math import prod
 from typing import NamedTuple
 
-from jax import checkpoint, lax, shard_map, tree, vmap
-from jax.sharding import Mesh, PartitionSpec as P
+from jax import checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 
+from ._parallel import angular_sum
 from ._velocity import projected_variance
 from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
@@ -207,18 +207,6 @@ def cartesian_excitation_transport(
     minimum_coverage = jnp.where(has_profiles, minimum_coverage, 1)
     maximum_coverage = jnp.where(has_profiles, maximum_coverage, 1)
 
-    angular_data = directions, angular_weights, geometry
-    if angle_mesh is not None:
-        if not isinstance(angle_mesh, Mesh) or len(angle_mesh.axis_names) != 1:
-            raise ValueError("angle_mesh requires a one-dimensional JAX Mesh")
-        # Repeat a valid path with zero weight, after global normalization.
-        missing = (-directions.shape[0]) % angle_mesh.size
-        if missing:
-            def extend(a):
-                return jnp.concatenate((a, jnp.repeat(a[-1:], missing, axis=0)))
-
-            angular_data = extend(directions), jnp.pad(angular_weights, (0, missing)), tree.map(extend, geometry)
-
     def exchange(upper_fraction, population_difference, *, total_occupation=False):
         # Clip trial inversions; at zero net extinction retain the
         # one-sided derivative of the passive transport solution.
@@ -227,7 +215,7 @@ def cartesian_excitation_transport(
         products = () if total_occupation else (2,)
 
         def integrate_angle(accumulated, angular_data):
-            direction, weight, angle_geometry = angular_data
+            weight, (direction, angle_geometry) = angular_data
             projected, sigma = kinematics(direction)
             order = None
             if translated:
@@ -370,20 +358,8 @@ def cartesian_excitation_transport(
 
             return lax.map(checkpoint(integrate_block), blocks).reshape(-1, n_lines, *products)[:n_cells]
 
-        def reduce_angles(data):
-            initial = jnp.zeros((n_cells, n_lines, *products), dtype=width.dtype)
-            return lax.scan(checkpoint(integrate_angle), initial, data)[0]
-
-        if angle_mesh is None:
-            means = reduce_angles(angular_data)
-        else:
-            axis = angle_mesh.axis_names[0]
-            # Local scans start at replicated zero and accumulate varying
-            # carries. Only the explicit psum is exported as replicated.
-            means = shard_map(
-                lambda data: lax.psum(reduce_angles(data), axis),
-                mesh=angle_mesh, in_specs=(P(axis),), out_specs=P(), check_vma=False,
-            )(angular_data)
+        initial = jnp.zeros((n_cells, n_lines, *products), dtype=width.dtype)
+        means = angular_sum(integrate_angle, initial, angular_weights, (directions, geometry), angle_mesh)
         return means if total_occupation else (means[..., 0], means[..., 1])
 
     return exchange, minimum_coverage, maximum_coverage, resolved_geometry

@@ -8,7 +8,7 @@ from functools import cached_property
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, config as jax_config, lax, shard_map, vmap
+from jax import Array, checkpoint, config as jax_config, lax, vmap
 from jax.core import Tracer
 import jax.numpy as jnp
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
@@ -16,6 +16,7 @@ from jax.typing import ArrayLike
 import numpy as np
 
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
+from ._parallel import map_pixels, pixel_tiles
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
@@ -425,6 +426,15 @@ def _render_zeeman(line, spectrum, run, density, temperature, velocity, field, d
     )
 
 
+def _beam_planes(cube, mesh):
+    # FFTs need complete spatial planes. Redistribute pixels onto native
+    # frequencies after any transition axis. XLA handles uneven partitions.
+    spec = P()
+    if cube.shape[-4] >= mesh.size:
+        spec = P(*([None] * (cube.ndim - 4)), mesh.axis_names[0])
+    return lax.with_sharding_constraint(cube, NamedSharding(mesh, spec))
+
+
 def _beam(observation, pixel_size):
     if observation.beam_fwhm_arcsec is None:
         return None
@@ -584,7 +594,6 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     )
     fields_camera_basis = world_field @ basis.T
     nx, ny, nsub, _ = camera.paths.length.shape
-    devices = 1 if ray_mesh is None else ray_mesh.size
 
     def render_tile(tile):
         indices, lengths = tile
@@ -605,15 +614,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     def render_group(paths):
         depth = paths.length.shape[-1]
         size = paths.length.size // (nsub * depth)
-        local_size = (size + devices - 1) // devices
-        batch = min(geometry.settings.ray_batch_size, nx * ny)
-        if ray_mesh is not None:
-            batch = min(batch, local_size)
-            # Balance tiles under the cap (65 local pixels at cap 64
-            # need two tiles of 33, not two of 64).
-            steps = (local_size + batch - 1) // batch
-            batch = (local_size + steps - 1) // steps
-        padding = (-size) % (devices * batch)
+        batch, padding = pixel_tiles(size, min(geometry.settings.ray_batch_size, nx * ny), ray_mesh)
 
         def ray_tiles(value):
             flat = jnp.asarray(value).reshape(size, nsub, depth)
@@ -621,22 +622,9 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
             padded = jnp.pad(flat, ((0, padding), (0, 0), (0, 0)))
             return padded.reshape(-1, batch, nsub, depth)[..., ::-1]
 
-        def render_tiles(inputs):
-            return lax.map(checkpoint(render_tile), inputs)
-
-        # Keep whole pixels (all subrays, frequencies and ordered layers)
-        # together. Captured cloud and excitation arrays are replicated.
-        if ray_mesh is not None:
-            spec = P(ray_mesh.axis_names[0])
-            # Inner scans start with replicated incident light and end
-            # with varying carries. No output claims replication and no
-            # manual collectives are used, so VMA inference isn't needed.
-            render_tiles = shard_map(
-                render_tiles, mesh=ray_mesh, in_specs=(spec,), out_specs=spec, check_vma=False,
-            )
-        tiles = render_tiles((
+        tiles = map_pixels(render_tile, (
             ray_tiles(paths.cell_index), ray_tiles(paths.length).astype(density.dtype),
-        ))
+        ), ray_mesh)
         pixels = {}
         for name, value in tiles.items():
             image = jnp.moveaxis(value, 0, -3)
@@ -651,14 +639,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         pixels = {k: jnp.concatenate((left[k], right[k]), axis=-2)[..., inverse, :] for k in left}
     outputs = {k: a.reshape(*a.shape[:-2], nx, ny, 4) for k, a in pixels.items()}
     if ray_mesh is not None and config.observation.beam_fwhm_arcsec is not None:
-        # FFTs need complete spatial planes. Redistribute the tile axis
-        # onto native frequencies (after any transition axis). XLA handles
-        # an uneven final partition inside jit. Keep small bands replicated.
-        for key, cube in outputs.items():
-            spec = P()
-            if cube.shape[-4] >= devices:
-                spec = P(*([None] * (cube.ndim - 4)), ray_mesh.axis_names[0])
-            outputs[key] = lax.with_sharding_constraint(cube, NamedSharding(ray_mesh, spec))
+        outputs = {k: _beam_planes(cube, ray_mesh) for k, cube in outputs.items()}
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:
@@ -669,7 +650,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
 def render_forward(
     config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None,
-    nonlocal_geometry=None, parameters=None, ray_mesh: Mesh | None = None,
+    nonlocal_geometry=None, parameters=None, ray_mesh: Mesh | None = None, angle_mesh: Mesh | None = None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -711,8 +692,11 @@ def render_forward(
     For named lines, call prepare_line_catalogs outside JIT and pass the
     result as line_catalogs. The config and catalogs are fixed while tracing.
     An optional one-dimensional JAX ray_mesh distributes oblique transport
-    tiles. Pass it statically with replicated material inputs. Excitation
-    stays global and the beam acts on the reconstructed image.
+    tiles, including Rayleigh diffuse images. An optional angle_mesh
+    reduces directional contributions to nonlocal molecular excitation
+    and Rayleigh scattering inside their global solves. If using both,
+    pass the same static mesh and replicated material inputs. Other
+    illumination models keep their original placement.
 
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
@@ -766,6 +750,12 @@ def render_forward(
     cell_size = jnp.broadcast_to(cell_size, (3,))
     static = config
     config = _bind_parameters(config, parameters)
+    rayleigh = static.illumination is not None and static.illumination.phase_function == "rayleigh"
+    if angle_mesh is not None:
+        if not rayleigh and not any(line.mode in _NONLOCAL_LINE_MODES for line in static.lines):
+            raise ValueError("angle_mesh requires nonlocal line excitation or Rayleigh illumination")
+        if ray_mesh is not None and ray_mesh != angle_mesh:
+            raise ValueError("use the same mesh for angle_mesh and ray_mesh")
     illumination_products, illuminated_views = {}, ()
     pumping = None
     if static.illumination is not None:
@@ -785,6 +775,7 @@ def render_forward(
         include_mean = any(line.excitation_radiation == "illumination" for line in config.lines)
         illumination_products, illuminated_views = _render_illumination(
             config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
+            angle_mesh=angle_mesh if rayleigh else None, ray_mesh=ray_mesh if rayleigh else None,
         )
         # Traced geometry cannot raise the host errors above. Invalidate
         # both the volume and the direct image, including their tangents.
@@ -809,6 +800,8 @@ def render_forward(
         contrast = view["illumination_contrast_iquv"]
         beam = _beam(config.observation, products["pixel_size_m"])
         if beam is not None:
+            if rayleigh and ray_mesh is not None:
+                contrast = _beam_planes(contrast, ray_mesh)
             view["illumination_beam_iquv"] = convolve_stokes_beam(contrast, beam)
         if not config.observation.output_contrast:
             del view["illumination_contrast_iquv"]
@@ -859,7 +852,7 @@ def render_forward(
         )
         state = prepare_cloud_line(
             line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
-            nonlocal_geometry=geometry.get(name), velocity=velocity, variance=variance,
+            nonlocal_geometry=geometry.get(name), angle_mesh=angle_mesh, velocity=velocity, variance=variance,
             local_solutions=local_solutions, local_group=local_groups.get(name),
         )
         prepared.append(state)

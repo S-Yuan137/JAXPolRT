@@ -9,7 +9,8 @@ CLI do not select a mesh. Install this checkout, then run the
 ```sh
 python -m pip install '.[test]'
 JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4 JAX_ENABLE_X64=0 python examples/ray_mesh.py
-python -m pytest -q tests/test_ray_mesh.py tests/test_angle_mesh.py
+JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4 JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py
+python -m pytest -q tests/test_ray_mesh.py tests/test_angle_mesh.py tests/test_distributed_forward.py
 ```
 
 The tests start fresh processes for FP32 and FP64. Four logical CPU
@@ -68,12 +69,34 @@ can consume the resulting gradient tree directly.
 
 ## Nonlocal angular reduction
 
-The lower-level Python solver `solve_nonlocal_cartesian` accepts a separate
-static keyword `angle_mesh=mesh`. The [two-cell example](../tests/test_angle_mesh.py)
-shows all inputs, including channel sampling, direction weights and the
-remote temperature derivative. Passing `ray_mesh` to the forward renderer
-does not opt the population solver into this strategy. Scattering and the
-high-level TOML workflow are unchanged.
+Pass `angle_mesh=mesh` to `render_forward` to distribute nonlocal line
+excitation and Rayleigh scattering. Pass `ray_mesh=mesh` for the oblique
+camera, including the diffuse Rayleigh image. The two stages use the same
+devices in sequence. You can use either keyword alone. With an axial
+camera or a list of axial views, use only `angle_mesh`. Supplying it
+without a supported volume solve raises an error.
+
+The [training example](../examples/nonlocal_mesh.py) prepares geometry and
+a three-level tutorial catalog outside JIT. Two transitions in one named
+group share one population solution. The dynamic inputs are material
+fields, a log abundance and a target array. Check convergence and finite
+loss and gradients before an optimizer update. A different named group
+still gets its own nonlocal solve, even if two groups share geometry.
+Each can have distinct radiation, collisions and gradients.
+
+For polarized `zeeman_nonlocal` windows, the [Gauss camera rule](forward.md#fixed-gauss-nodes-for-named-zeeman-windows)
+is independent of the rate integration grid. The population problem
+remains scalar. Neither the beam nor receiver affects level excitation.
+
+The low-level solvers `solve_nonlocal_cartesian` and
+`solve_rayleigh_cartesian` also take `angle_mesh`. Rayleigh transport
+combines weighted coherency tensors in the thermal and boundary term and
+each scattering operator application. The direct stellar term enters
+once outside that sum. Its camera image, the local preconditioner,
+Mueller and aligned illumination keep their previous placement.
+The line and continuum solvers share material fields as configured.
+A joint objective does not introduce radiative feedback between them.
+Mesh selection is Python-only.
 
 Weights are normalized once globally. Each device scans a disjoint block
 of directions with full upstream paths. A final partial block repeats a
@@ -107,6 +130,15 @@ logical devices reproduced the unsharded mean upper fraction and
 temperature gradient. The compiled value-and-gradient temporary estimate
 **increased** from 257 to 263 kB. Angular parallelism distributes work,
 not the global state. Neither check establishes GPU scaling.
+
+For the three-level example with an 8³ density field spanning the same
+range on four logical CPU devices, the FP64 forward loss used 0.44 MB
+of compiler-estimated temporary storage per device. Differentiating log
+abundance raised this to 1.86 MB. Passing `restart=8` to the example's
+`prepare` selected the existing row-stored Krylov implementation and
+reduced this to 1.13 MB. The loss and gradient agreed to eight decimal
+places. Restart affects convergence and iteration count. Check both
+against a reference for your inputs. Defaults are unchanged.
 
 ## Hardware acceptance
 

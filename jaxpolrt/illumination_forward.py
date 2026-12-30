@@ -8,6 +8,7 @@ from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
 
+from ._parallel import map_pixels, pixel_tiles
 from .aligned_cartesian import (
     aligned_cartesian_sources,
     aligned_point_sources,
@@ -183,11 +184,10 @@ def _band_grid(array, frequency, density, name):
         raise ValueError(f"{name} must broadcast to {shape}") from error
 
 
-def _diffuse_camera_tiles(camera, incident, batch, dtype, render):
+def _diffuse_camera_tiles(camera, incident, batch, dtype, render, ray_mesh=None):
     nx, ny, subpixels, segments = camera.paths.length.shape
     count = nx * ny
-    batch = min(count, batch)
-    padding = (-count) % batch
+    batch, padding = pixel_tiles(count, min(count, batch), ray_mesh)
 
     def tiles(value, tail):
         flat = jnp.asarray(value).reshape(count, *tail)
@@ -202,7 +202,7 @@ def _diffuse_camera_tiles(camera, incident, batch, dtype, render):
         absolute, contrast = render(RayPaths(index, length), background)
         return absolute.mean(axis=-2), contrast.mean(axis=-2)
 
-    absolute, contrast = lax.map(checkpoint(render_tile), (indices, lengths, incident_tiles))
+    absolute, contrast = map_pixels(render_tile, (indices, lengths, incident_tiles), ray_mesh)
     return tuple(value.reshape(-1, 4)[:count].reshape(nx, ny, 4) for value in (absolute, contrast))
 
 
@@ -354,7 +354,7 @@ def _illumination_products(frequency, results):
     return scene, views
 
 
-def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
+def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False, angle_mesh=None, ray_mesh=None):
     model._validate_camera_only(len(prepared.views), include_mean_intensity)
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
@@ -458,7 +458,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         mean_intensity = angular_error = None
         if matrix is None:
             solution = solve_rayleigh_cartesian(
-                alpha, sigma, thermal, solve_directions, weights, paths,
+                alpha, sigma, thermal, solve_directions, weights, paths, angle_mesh=angle_mesh,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_intensity=incoming, direct_moments=direct_moments,
@@ -500,7 +500,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                     return render_mueller_emissivity(
                         extinction, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
                     )
-            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render, ray_mesh)
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_stellar_camera(
                 power[None], extinction, view.stars,
             )[0]
