@@ -126,7 +126,7 @@ def _source_iteration(matvec, rhs, tol, steps, correction=None):
     return x, error
 
 
-def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose):
+def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose, basis_mesh):
     """Eliminate the complement of an orthonormal subspace.
 
     For A = I - T and P = expand @ pack, solve (I - T P) z = r
@@ -148,12 +148,12 @@ def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restric
             # A full sweep checks the residual after the angular update.
             # Avoid a redundant transport just to check its projection.
             return scale * _gmres_update(
-                projected[transpose], unit, jnp.linalg.norm(unit), inverse, tol * norm / scale, restart,
+                projected[transpose], unit, jnp.linalg.norm(unit), inverse, tol * norm / scale, restart, basis_mesh,
             )
         # A large transpose RHS can require a tighter inner solve.
         target = tol * ((norm / scale) / jnp.linalg.norm(unit))
         x, _ = row_gmres(
-            lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter,
+            lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter, basis_mesh,
         )
         return x * scale
 
@@ -214,7 +214,7 @@ def _solve_scattering_linear(
 
             if restriction is not None:
                 physical, residual = _restricted_gmres(
-                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose,
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose, basis_mesh,
                 )
             elif linear_solver == "gmres":
                 physical, residual = row_gmres(

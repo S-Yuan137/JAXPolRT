@@ -16,7 +16,7 @@ from jax.typing import ArrayLike
 import numpy as np
 
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
-from ._parallel import map_pixels, pixel_tiles, transport_mesh
+from ._parallel import map_tiles, pixel_tiles, transport_mesh
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
@@ -622,7 +622,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
             padded = jnp.pad(flat, ((0, padding), (0, 0), (0, 0)))
             return padded.reshape(-1, batch, nsub, depth)[..., ::-1]
 
-        tiles = map_pixels(render_tile, (
+        tiles = map_tiles(render_tile, (
             ray_tiles(paths.cell_index), ray_tiles(paths.length).astype(density.dtype),
         ), ray_mesh)
         pixels = {}
@@ -693,13 +693,13 @@ def render_forward(
     For named lines, call prepare_line_catalogs outside JIT and pass the
     result as line_catalogs. The config and catalogs are fixed while tracing.
     An optional 1D or (data, rt) JAX ray_mesh distributes oblique transport
-    tiles, including Rayleigh and aligned diffuse images. An optional angle_mesh
-    reduces directional contributions to nonlocal molecular excitation
-    and dipole scattering inside their global solves. If using both,
-    pass the same static mesh and replicated material inputs. Other
-    illumination models keep their original placement. With angle_mesh,
-    shard_krylov_basis=True distributes GMRES basis storage and requires
-    explicit krylov_restart for every nonlocal line and GMRES for dipole scattering.
+    tiles, including diffuse images. An optional angle_mesh distributes
+    molecular excitation, dipole scattering and full Mueller sweeps.
+    The camera-only Mueller solver keeps its compact placement. If using
+    both meshes, pass the same mesh and replicate material along RT.
+    With angle_mesh, shard_krylov_basis=True distributes Arnoldi storage
+    and requires explicit krylov_restart for nonlocal lines and GMRES
+    for angularly distributed scattering.
 
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
@@ -753,12 +753,12 @@ def render_forward(
     cell_size = jnp.broadcast_to(cell_size, (3,))
     static = config
     config = _bind_parameters(config, parameters)
-    dipole = static.illumination is not None and static.illumination.phase_function in ("rayleigh", "aligned_dipole")
+    full_volume = static.illumination is not None and not static.illumination.mueller_camera_only
     if shard_krylov_basis and angle_mesh is None:
         raise ValueError("shard_krylov_basis requires angle_mesh")
     if angle_mesh is not None:
-        if not dipole and not any(line.mode in _NONLOCAL_LINE_MODES for line in static.lines):
-            raise ValueError("angle_mesh requires nonlocal line excitation, Rayleigh or aligned dipole illumination")
+        if not full_volume and not any(line.mode in _NONLOCAL_LINE_MODES for line in static.lines):
+            raise ValueError("angle_mesh requires nonlocal line excitation, dipole scattering or full Mueller illumination")
         if ray_mesh is not None and ray_mesh != angle_mesh:
             raise ValueError("use the same mesh for angle_mesh and ray_mesh")
     illumination_products, illuminated_views = {}, ()
@@ -780,7 +780,7 @@ def render_forward(
         include_mean = any(line.excitation_radiation == "illumination" for line in config.lines)
         illumination_products, illuminated_views = _render_illumination(
             config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
-            angle_mesh=angle_mesh if dipole else None, ray_mesh=ray_mesh if dipole else None,
+            angle_mesh=angle_mesh if full_volume else None, ray_mesh=ray_mesh,
             shard_krylov_basis=shard_krylov_basis,
         )
         # Traced geometry cannot raise the host errors above. Invalidate
@@ -806,7 +806,7 @@ def render_forward(
         contrast = view["illumination_contrast_iquv"]
         beam = _beam(config.observation, products["pixel_size_m"])
         if beam is not None:
-            if dipole and ray_mesh is not None:
+            if ray_mesh is not None:
                 contrast = _beam_planes(contrast, ray_mesh)
             view["illumination_beam_iquv"] = convolve_stokes_beam(contrast, beam)
         if not config.observation.output_contrast:

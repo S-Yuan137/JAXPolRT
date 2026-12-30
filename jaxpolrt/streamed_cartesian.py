@@ -163,7 +163,9 @@ def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
     def sweep_block(state, data):
         return lax.scan(jax.checkpoint(propagate), state, data, reverse=True)
 
-    initial = jnp.zeros_like(source), None if incident is None else jnp.zeros_like(extinction)
+    # Extinction can be captured from outside a manual RT axis. Allocate
+    # the scan state in the sweep layout rather than inheriting its mesh.
+    initial = jnp.zeros(source.shape, source.dtype), None if incident is None else jnp.zeros(extinction.shape, extinction.dtype)
     segments = tuple(map(blocks, (steps, near, lengths, faces)))
     (result, depth), _ = lax.scan(jax.checkpoint(sweep_block), initial, segments, reverse=True)
     if incident is not None:

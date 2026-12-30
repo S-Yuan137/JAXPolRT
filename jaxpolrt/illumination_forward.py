@@ -8,7 +8,7 @@ from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
 
-from ._parallel import map_pixels, pixel_tiles
+from ._parallel import map_tiles, pixel_tiles
 from .aligned_cartesian import (
     aligned_cartesian_sources,
     aligned_point_sources,
@@ -202,7 +202,7 @@ def _diffuse_camera_tiles(camera, incident, batch, dtype, render, ray_mesh=None)
         absolute, contrast = render(RayPaths(index, length), background)
         return absolute.mean(axis=-2), contrast.mean(axis=-2)
 
-    absolute, contrast = map_pixels(render_tile, (indices, lengths, incident_tiles), ray_mesh)
+    absolute, contrast = map_tiles(render_tile, (indices, lengths, incident_tiles), ray_mesh)
     return tuple(value.reshape(-1, 4)[:count].reshape(nx, ny, 4) for value in (absolute, contrast))
 
 
@@ -432,7 +432,7 @@ def _render_illumination(
         )
     cosine, phase = _mueller_inputs(prepared, fields, dtype)
     solve_mueller = solve_mueller_camera if model.mueller_camera_only else solve_mueller_cartesian
-    mueller_view = {}
+    mueller_view = dict(angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis)
     if model.mueller_camera_only:
         basis = prepared.views[0].camera.basis
         mueller_view = dict(direction=jnp.asarray(basis[2], dtype=dtype), sky_x=jnp.asarray(basis[0], dtype=dtype))

@@ -48,8 +48,8 @@ def pixel_tiles(size, cap, mesh):
     return batch, (-size) % (mesh.devices.shape[-1] * batch)
 
 
-def map_pixels(render, inputs, mesh):
-    """Partition the leading tile axis, keeping all subrays and layers."""
+def map_tiles(render, inputs, mesh):
+    """Partition independent tiles, keeping all upstream dependencies."""
     def tiles(data):
         return lax.map(checkpoint(render), data)
 
@@ -61,3 +61,14 @@ def map_pixels(render, inputs, mesh):
     return shard_map(
         tiles, mesh=mesh, axis_names={mesh.axis_names[-1]}, in_specs=(spec,), out_specs=spec, check_vma=False,
     )(inputs)
+
+
+def map_ordinates(render, inputs, mesh):
+    """Partition outgoing sweeps, dropping duplicate outputs before reuse."""
+    if mesh is None:
+        return map_tiles(render, inputs, None)
+    count = inputs[0].shape[0]
+    missing = -count % mesh.devices.shape[-1]
+    if missing:
+        inputs = tree.map(lambda x: jnp.concatenate((x, jnp.repeat(x[-1:], missing, axis=0))), inputs)
+    return map_tiles(render, inputs, mesh)[:count]

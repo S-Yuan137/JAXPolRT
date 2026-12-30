@@ -41,6 +41,8 @@ def main():
     parser.add_argument("--channels", type=int, default=33, help="excitation frequencies")
     parser.add_argument("--spectral-batch-size", type=int, default=64)
     parser.add_argument("--rt", type=int, default=1, help="devices per scene")
+    parser.add_argument("--rt-placement", choices=("default", "local", "cross"), default="default",
+                        help="group RT devices within or across processes (use one process per host)")
     parser.add_argument("--distributed", action="store_true", help="initialize JAX from the cluster environment")
     args = parser.parse_args()
     if args.distributed:
@@ -55,7 +57,22 @@ def main():
                       channels=args.channels, spectral_batch_size=args.spectral_batch_size)
     if args.rt < 1 or jax.device_count() % args.rt:
         parser.error("--rt must divide the global device count")
-    mesh = Mesh(np.array(jax.devices()).reshape(-1, args.rt), ("data", "rt"))
+    devices = np.array(jax.devices())
+    if args.rt_placement != "default":
+        groups = [[d for d in devices if d.process_index == i] for i in range(jax.process_count())]
+        if len({len(group) for group in groups}) != 1:
+            parser.error("explicit placement needs equal device counts on all processes")
+        devices = np.array(groups)
+        if args.rt_placement == "local":
+            if devices.shape[1] % args.rt:
+                parser.error("local RT groups must divide the per-process device count")
+        else:
+            if len(groups) < 2 or args.rt < 2:
+                parser.error("cross RT groups need multiple processes and --rt >= 2")
+            devices = devices.T
+    mesh = Mesh(devices.reshape(-1, args.rt), ("data", "rt"))
+    if jax.process_index() == 0:
+        print("RT rows of (process, device)", [[(d.process_index, d.id) for d in row] for row in mesh.devices])
     missing = -len(data[1]) % mesh.shape["data"]
 
     def pad(x):
@@ -72,6 +89,9 @@ def main():
         return jax.make_array_from_callback(x.shape, layout, lambda i: x[i].astype(dtype))
 
     batch = jax.tree.map(place, (clouds, target, weights))
+    local = batch[0]["density"].addressable_shards
+    print("process", jax.process_index(), "local density slices", [(s.device.id, s.index[0]) for s in local],
+          flush=True)
     rep = NamedSharding(mesh, P())
     params = {"log_abundance": jax.make_array_from_process_local_data(rep, np.array(0., dtype=dtype))}
     evaluate = jax.value_and_grad(objective(predict, mesh if args.rt > 1 else None), has_aux=True)

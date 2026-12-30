@@ -70,8 +70,8 @@ can consume the resulting gradient tree directly.
 ## Nonlocal angular reduction
 
 Pass `angle_mesh=mesh` to `render_forward` to distribute nonlocal line
-excitation, Rayleigh scattering and aligned dipole scattering. Pass `ray_mesh=mesh` for the oblique
-camera, including diffuse dipole images. The two stages use the same
+excitation, Rayleigh scattering, aligned dipole and tabulated Mueller scattering. Pass `ray_mesh=mesh` for the oblique
+camera, including diffuse Mueller and dipole images. The two stages use the same
 devices in sequence. You can use either keyword alone. With an axial
 camera or a list of axial views, use only `angle_mesh`. Supplying it
 without a supported volume solve raises an error.
@@ -100,12 +100,48 @@ its own extinction and retardance along the ordered ray before projection
 to that common basis. Keep the positive, energy-consistent quadrature
 for the whole mesh. A valid rule must integrate the direction dyads.
 Tabulated Mueller transport retains a coupled angular field, so this
-coherency sum does not apply to it. Its placement is unchanged.
+coherency sum does not apply to it. Pass `angle_mesh` to
+`solve_mueller_cartesian` or to the full-field illumination pipeline.
+The last mesh axis distributes outgoing directions. Each phase row
+already includes all incoming weights. Padded outgoing sweeps repeat
+a valid row and are discarded before the next iteration. The global
+residual and implicit transpose include every physical direction.
+The compact camera-only solver keeps its existing placement.
+
+With `oblique_sweep=True`, the phase matrix mixes complete angular
+vectors at local cells. JAX redistributes the result for full XYZ
+sweeps per outgoing direction. Explicit paths and streamed tiles keep
+the one-row contraction and may replicate incoming fields. Optional
+`shard_krylov_basis=True` partitions GMRES basis storage separately,
+including active-cell and angular-rank restrictions. Material, geometry
+and some working vectors can still be replicated.
+
+Run the two-band camera loss and gradient comparison with
+
+```sh
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/aligned_mesh.py --size 16 --mueller --sweep
+```
+
+On four logical CPU devices with JAX 0.12.1, this FP64 case reduced
+compiled temporary storage from 22.43 to 7.90 MB per device. Two warm
+calls took 3.07 and 2.92 s serially versus 1.04 and 1.26 s distributed.
+The distributed executable still had 20 all-gather sites alongside
+7 all-to-all and 42 all-reduce sites. These are static counts, not
+communication volumes or GPU predictions. For the axial rule, replace
+`--sweep` with `--shard-basis`. Its warm times overlapped in our test.
+
+For a topology check with two hosts and two visible GPUs per process,
+run `examples/nonlocal_batch.py` with identical inputs on both hosts
+and one process per host. Compare `--distributed --rt 2 --rt-placement local`
+with `--distributed --rt 2 --rt-placement cross`. Check the printed
+process/device rows, local density slices and pooled update. Process
+placement only describes host placement under this launch convention.
+
 The line and continuum solvers share material fields as configured.
 A joint objective does not introduce radiative feedback between them.
 Mesh selection is Python-only.
 
-Weights are normalized once globally. Each device scans a disjoint block
+For line excitation and dipole scattering, weights are normalized once globally. Each device scans a disjoint block
 of directions with full upstream paths. A final partial block repeats a
 valid direction with zero weight. The original positive-weight checks
 and profile coverage use the unpadded rule. A JAX `psum` combines the
