@@ -1,4 +1,4 @@
-"""Whole-column OH and dust training without a full-volume device copy."""
+"""Distributed OH and dust training without a full-volume device copy."""
 import argparse
 from pathlib import Path
 import time
@@ -10,7 +10,7 @@ import numpy as np
 
 from jaxpolrt import (
     config_from_mapping, observer_axes,
-    prepare_line_catalogs, render_forward,
+    prepare_forward_camera, prepare_line_catalogs, render_forward,
 )
 
 
@@ -37,7 +37,8 @@ def columns(shape, axis, mesh, read):
     return jax.make_array_from_callback(tuple(padded), layout, load)
 
 
-def model(directory, los, size, mesh=None, prescribed=False):
+def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None):
+    view = {"los_axis": los} if oblique is None else {"oblique": oblique}
     line = dict(mode="zeeman_populations" if prescribed else "zeeman",
                 catalog="gas.dat", zeeman_catalog="splitting.dat", transitions=[3], micro_sigma_m_s=50.)
     if not prescribed:
@@ -46,27 +47,32 @@ def model(directory, los, size, mesh=None, prescribed=False):
         "input": {"cell_size_m": 5e14/size},
         "dust": {"kappa_i_m2_kg": 2., "kappa_p_m2_kg": .25},
         "lines": {"oh": line},
-        "observation": {"los_axis": los, "dust_frequencies_hz": [230e9, 353e9],
+        "observation": {**view, "dust_frequencies_hz": [230e9, 353e9],
                         "output_contrast": True, "beam_fwhm_arcsec": 5., "distance_m": 4e18, "beam_half_width": 2, "receiver_velocity_edges_m_s": [-300., -60., 60., 300.],
                         "receiver_gauss_order": 4},
         "run": {"precision": "float64" if jax.config.x64_enabled else "float32", "channel_batch_size": 4},
     }, base_dir=directory)
     catalogs = prepare_line_catalogs(config)
 
-    def predict(params, cloud):
+    def predict(params, cloud, camera=None):
         fields = dict(cloud, density=cloud["density"]*jnp.exp(params[0]),
                       magnetic_field=cloud["magnetic_field"]*jnp.exp(params[1]))
         result = render_forward(config, fields, line_catalogs=catalogs, column_mesh=mesh,
-                                column_count=size if mesh is not None else None)
+                                camera=camera, ray_mesh=rays,
+                                column_count=size if mesh is not None and camera is None else None)
         return (result["line_oh_contrast_iquv"]*1e20, result["line_oh_receiver_iquv"]*1e20,
                 result["dust_contrast_iquv"]*1e18)
 
+    if oblique is not None:
+        shape = {"density": jax.ShapeDtypeStruct((size,)*3, jnp.float32)}
+        return predict, prepare_forward_camera(config, shape, column_mesh=mesh)
     return predict
 
 
-def synthetic(size, los, mesh):
+def synthetic(size, los, mesh, axis=None):
     # Replace each callback with a memory-mapped SI field's __getitem__.
-    axis = "xyz".index(observer_axes(los_axis=los)[1][1])
+    if axis is None:
+        axis = "xyz".index(observer_axes(los_axis=los)[1][1])
     shape = (size,)*3
 
     def field(fn, components=()):
@@ -87,8 +93,8 @@ def synthetic(size, los, mesh):
     )
 
 
-def loss(predict, params, cloud):
-    _, receiver, dust = predict(params, cloud)
+def loss(predict, params, cloud, camera=None):
+    _, receiver, dust = predict(params, cloud, camera)
     return jnp.mean(receiver**2) + jnp.mean(dust**2)
 
 
@@ -98,18 +104,39 @@ if __name__ == "__main__":
     parser.add_argument("--size", type=int, default=16)
     parser.add_argument("--los", default="+z")
     parser.add_argument("--auto", action="store_true", help="compare automatic partitioning on divisible grids")
+    parser.add_argument("--oblique", action="store_true", help="tilted LOS, --auto compares replicated ray_mesh")
     args = parser.parse_args()
     if args.size < 1 or (args.auto and args.size % jax.device_count()):
         parser.error("use a positive size, divisible by device count for --auto")
     mesh = Mesh(np.array(jax.devices()), ("rt",))
-    cloud = synthetic(args.size, args.los, mesh)
-    predict = model(args.directory, args.los, args.size, None if args.auto else mesh)
     rep = NamedSharding(mesh, P())
     params = jax.device_put(jnp.zeros(2), rep)
-    objective = jax.value_and_grad(lambda p, c: loss(predict, p, c), argnums=(0, 1))
+    columns_mesh = None if args.auto else mesh
+    camera = fixed = None
+    start = time.perf_counter()
+    if args.oblique:
+        view = dict(los_direction=[1., -2., 3.], image_shape=[16, 16], pixel_size_m=4e13,
+                    ray_batch_size=8, subpixels=1)
+        predict, prepared = model(args.directory, args.los, args.size, columns_mesh, oblique=view,
+                                  rays=mesh if args.auto else None)
+        if args.auto:
+            fixed = prepared
+        else:
+            camera = prepared
+            print("local route shapes", [a.addressable_shards[0].data.shape for a in jax.tree.leaves(camera)])
+        cloud = synthetic(args.size, args.los, mesh, axis=2 if args.auto else camera.axis)
+        if args.auto:
+            cloud = jax.device_put(cloud, rep)
+    else:
+        cloud = synthetic(args.size, args.los, mesh)
+        predict = model(args.directory, args.los, args.size, columns_mesh)
+    jax.block_until_ready((camera, cloud))
+    print("prepare_s", time.perf_counter()-start)
+    objective = jax.value_and_grad(lambda p, c, cam: loss(predict, p, c, fixed if cam is None else cam),
+                                   argnums=(0, 1))
     layouts = jax.tree.map(lambda x: x.sharding, cloud)
     start = time.perf_counter()
-    step = jax.jit(objective, out_shardings=(rep, (rep, layouts))).lower(params, cloud).compile()
+    step = jax.jit(objective, out_shardings=(rep, (rep, layouts))).lower(params, cloud, camera).compile()
     print(mesh, params.dtype, "compile_s", time.perf_counter()-start)
     print(step.memory_analysis())
     for line in step.as_text().splitlines():
@@ -117,7 +144,7 @@ if __name__ == "__main__":
             print(line.split("metadata=")[0][:160])
     for _ in range(3):
         start = time.perf_counter()
-        value, (grad, fields) = jax.block_until_ready(step(params, cloud))
+        value, (grad, fields) = jax.block_until_ready(step(params, cloud, camera))
         print("seconds", time.perf_counter()-start)
     print("loss", value, "gradient", grad)
     assert jnp.isfinite(value) and jnp.isfinite(grad).all()

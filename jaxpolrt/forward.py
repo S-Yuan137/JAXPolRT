@@ -17,6 +17,7 @@ import numpy as np
 
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
 from ._parallel import map_tiles, pixel_tiles, transport_mesh
+from ._slabs import SlabCamera, prepare_slabs, route_field
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
@@ -127,13 +128,22 @@ def _requires_magnetic_field(config, parameters):
     )
 
 
-def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike]) -> _ForwardCamera | None:
-    """Build static ray and optional pixel-volume geometry before JIT."""
+def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike], *, column_mesh=None) -> _ForwardCamera | SlabCamera | None:
+    """Build static ray and optional pixel-volume geometry before JIT.
+
+    For oblique column_mesh, use the unpadded density shape and pass the
+    resulting camera as a dynamic JIT argument. Its axis is the world
+    dimension to partition, chosen by maximum cell crossings per metre.
+    """
     oblique = config.observation.oblique
     if oblique is None:
         return None
     if "density" not in fields:
         raise ValueError("fields require density in kg m^-3")
+    if column_mesh is not None and (not transport_mesh(column_mesh) or oblique.column_density):
+        raise ValueError("oblique column_mesh needs an RT mesh without column_density projection")
+    if column_mesh is not None and config.run.precision == "float64" and not jax_config.x64_enabled:
+        raise ValueError("float64 requires JAX_ENABLE_X64=1 before preparing slab paths")
     camera = prepare_oblique_camera(
         np.shape(fields["density"]), _cell_size_value(config, fields), oblique.los_direction,
         sky_up=oblique.sky_up, pixel_size_m=oblique.pixel_size_m, image_shape=oblique.image_shape,
@@ -141,7 +151,10 @@ def prepare_forward_camera(config: ForwardConfig, fields: Mapping[str, ArrayLike
     )
     projection = prepare_conservative_projection(camera) if oblique.column_density else None
     groups = _depth_groups(camera.paths, oblique.ray_batch_size) if oblique.group_by_depth else None
-    return _ForwardCamera(camera, projection, oblique, groups)
+    geometry = _ForwardCamera(camera, projection, oblique, groups)
+    if column_mesh is not None:
+        return prepare_slabs(geometry, column_mesh, np.dtype(config.run.precision))
+    return geometry
 
 
 def prepare_forward_illumination(config: ForwardConfig, fields: Mapping[str, ArrayLike], *, camera=None):
@@ -585,20 +598,21 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
     return products, pixel_size
 
 
-def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry, ray_mesh):
-    camera = geometry.camera
+def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry, ray_mesh, routes=None):
+    camera = geometry.camera if routes is None else geometry
     basis = jnp.asarray(camera.basis, dtype=density.dtype)
     world_los_velocity = None if world_velocity is None else world_velocity @ -basis[2]
     world_los_variance = None if variance is None else projected_variance(
         variance, basis[2], full=variance.ndim == 5,
     )
     fields_camera_basis = world_field @ basis.T
-    nx, ny, nsub, _ = camera.paths.length.shape
 
     def render_tile(tile):
-        indices, lengths = tile
+        indices, lengths = tile[-2:]
 
         def orient(value):
+            if routes is not None:
+                return route_field(value, tile[0], indices, ray_mesh.axis_names[-1])
             return value if value.ndim == 0 else value.reshape(-1)[indices]
 
         field = jnp.stack(tuple(orient(fields_camera_basis[..., i]) for i in range(3)), axis=-1)
@@ -608,6 +622,14 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
             config, fields, density, prepared, spectra, orient, lengths, velocity, field, los_variance,
         )
         return {key: product.mean(axis=-2) for key, product in products.items()}
+
+    if routes is not None:
+        def local_group(route):
+            tiles = lax.map(checkpoint(render_tile), tree.map(lambda x: x[0], route))
+            return tree.map(lambda x: jnp.moveaxis(x, -2, 1).reshape(-1, *x.shape[1:-2], 4), tiles)
+        return tuple(map(local_group, routes))
+
+    nx, ny, nsub, _ = camera.paths.length.shape
 
     # Bound material gathers and transport intermediates separately from the
     # output cube. Reverse-mode AD recomputes each pixel tile as needed.
@@ -701,6 +723,12 @@ def render_forward(
     and requires explicit krylov_restart for nonlocal lines and GMRES
     for angularly distributed scattering.
 
+    For one oblique view with independent rays, prepare the camera with
+    column_mesh and pass that same mesh here. Partition material on
+    camera.axis and repeat valid edge cells up to the next multiple of
+    RT size. Omit column_count. Each tile exchanges only the requested
+    coefficients and uses the original complete ordered sightlines.
+
     For one axial view without illumination or nonlocal excitation,
     column_mesh partitions complete sightlines along the second sky axis.
     Supply full XYZ fields divisible on that axis by the RT mesh size.
@@ -724,9 +752,11 @@ def render_forward(
     precedence when both provide a value.
     """
     if column_mesh is not None:
-        if any(v is not None for v in (ray_mesh, angle_mesh, camera, illumination, nonlocal_geometry)) or shard_krylov_basis:
-            raise ValueError("column_mesh requires an independent axial camera without other meshes or geometry")
-        return _render_columns(config, fields, line_catalogs, parameters, column_mesh, column_count)
+        if any(v is not None for v in (ray_mesh, angle_mesh, illumination, nonlocal_geometry)) or shard_krylov_basis:
+            raise ValueError("column_mesh requires independent rays without other meshes or illumination")
+        return _render_columns(config, fields, line_catalogs, parameters, column_mesh, column_count, camera)
+    if isinstance(camera, SlabCamera):
+        raise ValueError("a slab camera requires column_mesh")
     if column_count is not None:
         raise ValueError("column_count requires column_mesh")
     return _render(config, fields, line_catalogs=line_catalogs, camera=camera, illumination=illumination,
@@ -734,18 +764,39 @@ def render_forward(
                    angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis)
 
 
-def _render_columns(config, fields, catalogs, parameters, mesh, count):
+def _render_columns(config, fields, catalogs, parameters, mesh, count, camera):
     obs = config.observation
-    if (not transport_mesh(mesh) or obs.oblique is not None or obs.los_axes or config.illumination is not None
+    if (not transport_mesh(mesh) or obs.los_axes or config.illumination is not None
             or any(line.mode in _NONLOCAL_LINE_MODES for line in config.lines)):
-        raise ValueError("column_mesh requires a 1D or (data, rt) mesh and one independent axial view")
-    # The second sky axis has the same orientation for both LOS signs.
-    axis = _view(None, obs.los_axis)[0][1]
+        raise ValueError("column_mesh requires a 1D or (data, rt) mesh and one independent view")
+    routes = geometry = None
+    if obs.oblique is not None:
+        if not isinstance(camera, SlabCamera) or camera.mesh != mesh or camera.geometry.settings != obs.oblique:
+            raise ValueError("prepare the oblique camera with the same column_mesh and settings")
+        if count is not None:
+            raise ValueError("oblique column_mesh takes the physical grid shape from the prepared camera")
+        geometry, routes, axis = camera.geometry, camera.routes, camera.axis
+        count = geometry.grid_shape[axis]
+        if routes[0][2].dtype != np.dtype(config.run.precision):
+            raise ValueError("prepare the slab camera with the configured precision")
+        supplied = _cell_size_value(config, fields)
+        if not isinstance(supplied, Tracer) and not np.array_equal(np.broadcast_to(supplied, (3,)), geometry.cell_size_m):
+            raise ValueError("rebuild the oblique camera after changing cell_size_m")
+    else:
+        if camera is not None:
+            raise ValueError("camera applies only to oblique views")
+        # The second sky axis has the same orientation for both LOS signs.
+        axis = _view(None, obs.los_axis)[0][1]
     if "density" not in fields:
         raise ValueError("fields require density in kg m^-3")
     shape = jnp.shape(fields["density"])
     if len(shape) != 3 or min(shape) < 1 or shape[axis] % mesh.devices.shape[-1]:
-        raise ValueError("column_mesh requires XYZ density with second sky dimension divisible by RT size")
+        raise ValueError("column_mesh requires XYZ density with partitioned dimension divisible by RT size")
+    if routes is not None:
+        expected = list(geometry.grid_shape)
+        expected[axis] += -count % mesh.devices.shape[-1]
+        if tuple(expected) != shape:
+            raise ValueError("material does not match the padded slab camera grid")
     if count is None:
         count = shape[axis]
     if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not 0 < count <= shape[axis]:
@@ -757,13 +808,16 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count):
     if any(jnp.ndim(x) for x in tree.leaves(parameters)):
         raise ValueError("column_mesh requires scalar parameter leaves, use fields for spatial overrides")
     # Covariance validity is a whole-cloud condition. Validate before
-    # manual partitioning, then only the axial diagonal is needed.
+    # manual partitioning. Oblique rays need the full tensor.
     if "velocity_covariance_m2_s2" in fields and (config.lines or config.zeeman is not None):
         if "velocity_variance_m2_s2" in fields:
             raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
         fields = dict(fields)
         covariance = covariance_field(fields.pop("velocity_covariance_m2_s2"), shape, jnp.dtype(config.run.precision))
-        fields["velocity_variance_m2_s2"] = diagonal_variance(covariance)
+        if routes is None:
+            fields["velocity_variance_m2_s2"] = diagonal_variance(covariance)
+        else:
+            fields["velocity_covariance_m2_s2"] = covariance
 
     specs = {}
     for name, value in fields.items():
@@ -777,21 +831,40 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count):
         else:
             raise ValueError(f"column_mesh requires full XYZ leading dimensions for {name}")
 
-    def local(data, params):
+    def local(data, params, plan):
         images, pixel, spectra, diagnostics = _render(
             config, data, line_catalogs=catalogs, parameters=params, columns=True,
+            camera=geometry, ray_mesh=mesh if plan else None, routes=plan,
         )
         cells = {k: v for k, v in diagnostics.items() if v.ndim >= 3}
         metadata = {k: v for k, v in diagnostics.items() if v.ndim < 3}
-        return tree.map(lambda x: jnp.moveaxis(x, -2, 0), images), cells, (pixel, spectra, metadata)
+        if plan is None:
+            images = tree.map(lambda x: jnp.moveaxis(x, -2, 0), images)
+        return images, cells, (pixel, spectra, metadata)
 
-    # Only geometry, spectra, uniform boundaries and transition IDs are
+    # Only pixel metadata, spectra, uniform boundaries and transition IDs are
     # replicated. Keep camera outputs partitioned until after transport.
     images, cells, (pixel, spectra, metadata) = shard_map(
-        local, mesh=mesh, axis_names={rt}, in_specs=(specs, P()),
+        local, mesh=mesh, axis_names={rt}, in_specs=(specs, P(), P(rt)),
         out_specs=(P(rt), slab, P()), check_vma=False,
-    )(dict(fields), parameters)
-    images = tree.map(lambda x: jnp.moveaxis(x[:count], 0, -2), images)
+    )(dict(fields), parameters, routes)
+    if routes is None:
+        images = tree.map(lambda x: jnp.moveaxis(x[:count], 0, -2), images)
+    else:
+        cam = geometry
+        nx, ny = cam.image_shape
+
+        def restore(*parts):
+            if cam.inverse is None:
+                flat = parts[0][:nx*ny]
+            else:
+                split = cam.split
+                flat = jnp.concatenate((parts[0][:split], parts[1][:nx*ny-split]))[cam.inverse]
+            return jnp.moveaxis(flat, 0, -2).reshape(*flat.shape[1:-1], nx, ny, 4)
+
+        images = tree.map(restore, *images)
+        metadata["pixel_x_edges_m"] = jnp.asarray(cam.x_edges_m, pixel.dtype)
+        metadata["pixel_y_edges_m"] = jnp.asarray(cam.y_edges_m, pixel.dtype)
     if obs.beam_fwhm_arcsec is not None:
         images = tree.map(lambda x: _beam_planes(x, mesh), images)
     outputs = _apply_observation(_bind_parameters(config, parameters), images, pixel, spectra)
@@ -801,7 +874,7 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count):
 
 
 def _render(config, fields, *, line_catalogs, parameters, camera=None, illumination=None, nonlocal_geometry=None,
-            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False):
+            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False, routes=None):
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
     dtype = jnp.dtype(config.run.precision)
@@ -819,9 +892,9 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
         if oblique is None or not transport_mesh(ray_mesh):
             raise ValueError("ray_mesh requires an oblique camera and a 1D mesh or a (data, rt) mesh")
     if oblique is not None:
-        if camera is None or camera.camera.grid_shape != shape or camera.settings != oblique:
+        if camera is None or (routes is None and camera.camera.grid_shape != shape) or camera.settings != oblique:
             raise ValueError("prepare_forward_camera must match the oblique view and density grid")
-        cell_size = camera.camera.cell_size_m
+        cell_size = camera.camera.cell_size_m if routes is None else camera.cell_size_m
         supplied_size = config.input.cell_size_m
         if supplied_size is None:
             supplied_size = fields.get("cell_size_m")
@@ -955,7 +1028,9 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
 
     spectra = _prepare_spectra(config, prepared, dtype)
     if oblique is not None:
-        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, spectra, camera, ray_mesh)
+        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, spectra, camera, ray_mesh, routes)
+        if routes is not None:
+            return products, jnp.asarray(camera.pixel_size_m, dtype), spectra, outputs
         add_illumination(products, 0)
         outputs.update(products)
         return outputs

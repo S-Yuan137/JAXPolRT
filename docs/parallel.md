@@ -23,9 +23,9 @@ Use `render_forward(config, fields, column_mesh=mesh, column_count=width, ...)`
 for a single axial LOS with independent columns. It runs the existing
 dust, LTE, prescribed population and local escape kernels on spatial
 slabs. No cell along a column is split. The photon order, magnetic signs,
-incident boundary and ordered segment updates are unchanged. Oblique
-cameras, multiple views, nonlocal excitation and illumination require
-other layouts and are rejected here. Do not split a nonlocal solve into
+incident boundary and ordered segment updates are unchanged. For oblique cameras see below.
+Multiple views, nonlocal excitation and illumination require other
+layouts and are rejected here. Do not split a nonlocal solve into
 isolated slabs.
 
 Partition the **second sky axis**, which is never reversed. For either
@@ -73,7 +73,66 @@ These compiler estimates exclude runtime allocator overhead. Complete
 image planes for FFTs and local transport intermediates still need to fit.
 These measurements do not establish a feasible 512³ training run.
 
-## Oblique placement and differentiation
+## Oblique cameras with distributed material
+
+For a fixed orthographic view, `column_mesh` also supports independent
+dust and molecular transport across XYZ slabs. Use the **physical**
+grid shape at preparation. The camera chooses the axis with the highest
+cell crossing rate, accounting for unequal spacing. Use `camera.axis`
+to partition each material field and repeat valid edge cells at the
+positive end to a multiple of RT size. The prepared rays only visit
+physical cells. Omit `column_count`. Use the same mesh for both calls.
+
+```python
+physical = {"density": jax.ShapeDtypeStruct(shape_xyz, dtype)}
+camera = prepare_forward_camera(config, physical, column_mesh=mesh)
+# With cell_size_m in config, the density shape is sufficient above.
+# Use the columns() reader from examples/column_mesh.py with camera.axis.
+
+@jax.jit
+def observe(padded_fields, camera):
+    return render_forward(config, padded_fields, camera=camera,
+                          line_catalogs=catalogs, column_mesh=mesh)
+```
+
+Pass the prepared camera as a dynamic PyTree argument so its path arrays
+stay sharded. Keep it fixed under differentiation. Rebuild after changing
+the physical grid, camera, precision or mesh. The host still constructs
+the original ray table during preparation. The returned camera retains
+sharded routes and small static geometry, including the pixel permutation
+when depth grouping is used.
+
+Each tile requests unique cell indices from each slab. A JAX all-to-all
+exchanges the requested coefficients in fixed-size buffers padded to
+the largest pair in each depth group. The receiving device restores
+the original far-to-near sequence for each subray. This preserves the
+incident boundary, misses, zero-length slots, channel blocking and
+noncommuting layer order without multiplying partial transfer matrices.
+AD sends sensitivities back to cell owners and sums repeated visits.
+Only after native transfer and subpixel averaging are pixels reassembled
+for beam and channel response. Material and local excitation stay on
+slabs. The restrictions for independent columns apply here too.
+Conservative column-density projection, illumination and nonlocal
+excitation are unsupported. Use `ray_mesh` when replicated material fits
+and communication dominates.
+
+After generating the catalogs above, compare with `--auto` (replicated
+material with `ray_mesh` for this oblique case):
+
+```sh
+JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 JAX_NUM_CPU_DEVICES=4 python examples/column_mesh.py build/columns --size 40 --oblique
+```
+
+In this 16×16 camera test on four logical CPU devices (JAX 0.12.1,
+FP64), the compiled loss and material gradient used about 6.5 MB of
+temporary memory per device versus 17.5 MB with replicated material.
+The slab executable gathered images and exchanged tile buffers, with
+no full-volume gather. The extra exchanges cost CPU time. Check actual
+collective shapes and latency on target hardware, especially for large
+meshes and small ray batches. Peak host preparation memory, spectral
+images, and per-device material and AD buffers still bound problem size.
+
+## Oblique placement with replicated material
 
 Use a concrete one-dimensional `jax.sharding.Mesh` with the default Auto
 axis type. Close over the mesh, catalogs, configuration and prepared
