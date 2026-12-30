@@ -8,7 +8,7 @@ from functools import cached_property
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, config as jax_config, lax, vmap
+from jax import Array, checkpoint, config as jax_config, lax, shard_map, tree, vmap
 from jax.core import Tracer
 import jax.numpy as jnp
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
@@ -582,7 +582,7 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
         config, fields, density, prepared, spectra, orient, cell_size[axes[2]], velocity, field, los_variance,
     )
     pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
-    return _apply_observation(config, products, pixel_size, spectra)
+    return products, pixel_size
 
 
 def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry, ray_mesh):
@@ -651,7 +651,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 def render_forward(
     config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None,
     nonlocal_geometry=None, parameters=None, ray_mesh: Mesh | None = None, angle_mesh: Mesh | None = None,
-    shard_krylov_basis: bool = False,
+    shard_krylov_basis: bool = False, column_mesh: Mesh | None = None, column_count: int | None = None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -701,6 +701,15 @@ def render_forward(
     and requires explicit krylov_restart for nonlocal lines and GMRES
     for angularly distributed scattering.
 
+    For one axial view without illumination or nonlocal excitation,
+    column_mesh partitions complete sightlines along the second sky axis.
+    Supply full XYZ fields divisible on that axis by the RT mesh size.
+    Repeat valid edge columns for padding and set column_count to the
+    physical width to trim them before the beam and receiver. Uniform
+    scalar fields, XYZ vectors, covariance matrices, population vectors
+    and spectral boundaries remain replicated. Use scalar parameter
+    leaves as in forward_parameters. Keep spatial overrides in fields.
+
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
@@ -714,6 +723,85 @@ def render_forward(
     model and instrument parameters. Scene-field overrides still take
     precedence when both provide a value.
     """
+    if column_mesh is not None:
+        if any(v is not None for v in (ray_mesh, angle_mesh, camera, illumination, nonlocal_geometry)) or shard_krylov_basis:
+            raise ValueError("column_mesh requires an independent axial camera without other meshes or geometry")
+        return _render_columns(config, fields, line_catalogs, parameters, column_mesh, column_count)
+    if column_count is not None:
+        raise ValueError("column_count requires column_mesh")
+    return _render(config, fields, line_catalogs=line_catalogs, camera=camera, illumination=illumination,
+                   nonlocal_geometry=nonlocal_geometry, parameters=parameters, ray_mesh=ray_mesh,
+                   angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis)
+
+
+def _render_columns(config, fields, catalogs, parameters, mesh, count):
+    obs = config.observation
+    if (not transport_mesh(mesh) or obs.oblique is not None or obs.los_axes or config.illumination is not None
+            or any(line.mode in _NONLOCAL_LINE_MODES for line in config.lines)):
+        raise ValueError("column_mesh requires a 1D or (data, rt) mesh and one independent axial view")
+    # The second sky axis has the same orientation for both LOS signs.
+    axis = _view(None, obs.los_axis)[0][1]
+    if "density" not in fields:
+        raise ValueError("fields require density in kg m^-3")
+    shape = jnp.shape(fields["density"])
+    if len(shape) != 3 or min(shape) < 1 or shape[axis] % mesh.devices.shape[-1]:
+        raise ValueError("column_mesh requires XYZ density with second sky dimension divisible by RT size")
+    if count is None:
+        count = shape[axis]
+    if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or not 0 < count <= shape[axis]:
+        raise ValueError("column_count must be a positive integer within the padded sky width")
+    rt = mesh.axis_names[-1]
+    slab = P(*([None]*axis + [rt]))
+    # Spatial overrides belong in fields. A replicated per-cell parameter
+    # could accidentally broadcast to each local slab with the wrong extent.
+    if any(jnp.ndim(x) for x in tree.leaves(parameters)):
+        raise ValueError("column_mesh requires scalar parameter leaves, use fields for spatial overrides")
+    # Covariance validity is a whole-cloud condition. Validate before
+    # manual partitioning, then only the axial diagonal is needed.
+    if "velocity_covariance_m2_s2" in fields and (config.lines or config.zeeman is not None):
+        if "velocity_variance_m2_s2" in fields:
+            raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+        fields = dict(fields)
+        covariance = covariance_field(fields.pop("velocity_covariance_m2_s2"), shape, jnp.dtype(config.run.precision))
+        fields["velocity_variance_m2_s2"] = diagonal_variance(covariance)
+
+    specs = {}
+    for name, value in fields.items():
+        dims = jnp.shape(value)
+        uniform = name in ("velocity", "magnetic_field", "velocity_variance_m2_s2") and dims == (3,)
+        uniform |= name.endswith(("_populations_m3", "_excitation_mean_intensity")) and len(dims) == 1
+        if name.endswith("_boundary_iquv") or name == "cell_size_m" or not dims or uniform:
+            specs[name] = P()
+        elif dims[:3] == shape:
+            specs[name] = slab
+        else:
+            raise ValueError(f"column_mesh requires full XYZ leading dimensions for {name}")
+
+    def local(data, params):
+        images, pixel, spectra, diagnostics = _render(
+            config, data, line_catalogs=catalogs, parameters=params, columns=True,
+        )
+        cells = {k: v for k, v in diagnostics.items() if v.ndim >= 3}
+        metadata = {k: v for k, v in diagnostics.items() if v.ndim < 3}
+        return tree.map(lambda x: jnp.moveaxis(x, -2, 0), images), cells, (pixel, spectra, metadata)
+
+    # Only geometry, spectra, uniform boundaries and transition IDs are
+    # replicated. Keep camera outputs partitioned until after transport.
+    images, cells, (pixel, spectra, metadata) = shard_map(
+        local, mesh=mesh, axis_names={rt}, in_specs=(specs, P()),
+        out_specs=(P(rt), slab, P()), check_vma=False,
+    )(dict(fields), parameters)
+    images = tree.map(lambda x: jnp.moveaxis(x[:count], 0, -2), images)
+    if obs.beam_fwhm_arcsec is not None:
+        images = tree.map(lambda x: _beam_planes(x, mesh), images)
+    outputs = _apply_observation(_bind_parameters(config, parameters), images, pixel, spectra)
+    outputs.update(tree.map(lambda x: lax.slice_in_dim(x, 0, count, axis=axis), cells))
+    outputs.update(metadata)
+    return outputs
+
+
+def _render(config, fields, *, line_catalogs, parameters, camera=None, illumination=None, nonlocal_geometry=None,
+            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False):
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
     dtype = jnp.dtype(config.run.precision)
@@ -874,7 +962,10 @@ def render_forward(
 
     views = config.observation.los_axes or (config.observation.los_axis,)
     for index, los_axis in enumerate(views):
-        products = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, spectra, los_axis)
+        products, pixel = _render_view(config, fields, density, cell_size, velocity, field, variance, prepared, spectra, los_axis)
+        if columns:
+            return products, pixel, spectra, outputs
+        products = _apply_observation(config, products, pixel, spectra)
         add_illumination(products, index)
         prefix = view_product_prefix(los_axis) if len(views) > 1 else ""
         outputs.update({prefix + key: value for key, value in products.items()})

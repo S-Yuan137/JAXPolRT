@@ -17,7 +17,63 @@ The tests start fresh processes for FP32 and FP64. Four logical CPU
 devices exercise SPMD execution on one host. They share cores and memory.
 Use them for correctness, not as a GPU speed estimate.
 
-## Placement and differentiation
+## Large axial clouds
+
+Use `render_forward(config, fields, column_mesh=mesh, column_count=width, ...)`
+for a single axial LOS with independent columns. It runs the existing
+dust, LTE, prescribed population and local escape kernels on spatial
+slabs. No cell along a column is split. The photon order, magnetic signs,
+incident boundary and ordered segment updates are unchanged. Oblique
+cameras, multiple views, nonlocal excitation and illumination require
+other layouts and are rejected here. Do not split a nonlocal solve into
+isolated slabs.
+
+Partition the **second sky axis**, which is never reversed. For either
+sign of X, Y or Z the corresponding world dimension is Z, X or Y,
+respectively. For example, use `P(None, "rt")` on XYZ and XYZ-vector
+arrays for a Z sightline. The mesh can be 1D or (data, rt) under
+`vmap`. Use full XYZ spatial shapes, uniform scalars or uniform component
+vectors. Supply scalar parameter leaves. A per-cell collider ratio in
+the parameter tree is unsupported. Geometry and spectral boundary arrays
+are replicated. The regular axial grid needs no path table.
+
+The [column example](../examples/column_mesh.py) uses
+`jax.make_array_from_callback` so the caller need not first materialize
+a volume on one device. Replace a synthetic reader with e.g.
+`columns(a.shape, 1, mesh, a.__getitem__)` for an SI XYZ field opened by
+`a = np.load("density.npy", mmap_mode="r")`. Each process needs consistent
+access to the same global data. Stage compressed inputs separately.
+Pad the positive end to a multiple of RT size with copies of a valid
+column, including on entirely padded shards. Supply the unpadded width as
+`column_count` (default is the entire input width). The renderer trims
+the sky images **before** convolution and receiver integration and trims
+world-grid diagnostics on their original axis. Padded material must still
+be physically valid. Avoid returning large uneven diagnostics from JIT
+if only a scalar convergence check is needed, as uneven output layouts
+can cause replication.
+
+From an installed checkout run the two-level OH example with dust, a
+Gaussian beam, three finite channels and gradients of the shared
+parameters and all material arrays. Use `--los=-x` to change orientation.
+
+```sh
+python examples/oh_nonlocal_scene.py --output-dir build/columns
+JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 JAX_NUM_CPU_DEVICES=4 python examples/column_mesh.py build/columns --size 40
+```
+
+Compare with `--auto` on the same divisible grid and with one device.
+For one GPU host set `JAX_PLATFORMS=cuda` instead and omit the CPU device
+count. Verify losses, gradients, slab shapes and collective operand sizes.
+On JAX 0.12.1 with four logical CPU devices, automatic placement gathered
+full-volume intermediates including complex arrays of shape (4,40,40,40,1).
+Explicit column placement gathered only images and reduced per-device
+compiled temporary storage from 84.20 to 68.48 MB (273.90 MB on one
+device). Input and gradient buffers were about 1.15 MB each per shard.
+These compiler estimates exclude runtime allocator overhead. Complete
+image planes for FFTs and local transport intermediates still need to fit.
+These measurements do not establish a feasible 512³ training run.
+
+## Oblique placement and differentiation
 
 Use a concrete one-dimensional `jax.sharding.Mesh` with the default Auto
 axis type. Close over the mesh, catalogs, configuration and prepared
