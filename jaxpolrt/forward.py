@@ -8,9 +8,10 @@ from functools import cached_property
 from math import log, pi, sqrt
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, config as jax_config, lax, vmap
+from jax import Array, checkpoint, config as jax_config, lax, shard_map, vmap
 from jax.core import Tracer
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 import numpy as np
 
@@ -574,7 +575,7 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
     return _apply_observation(config, products, pixel_size, spectra)
 
 
-def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry):
+def _render_oblique(config, fields, density, world_velocity, world_field, variance, prepared, spectra, geometry, ray_mesh):
     camera = geometry.camera
     basis = jnp.asarray(camera.basis, dtype=density.dtype)
     world_los_velocity = None if world_velocity is None else world_velocity @ -basis[2]
@@ -583,7 +584,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     )
     fields_camera_basis = world_field @ basis.T
     nx, ny, nsub, _ = camera.paths.length.shape
-    batch = min(geometry.settings.ray_batch_size, nx * ny)
+    devices = 1 if ray_mesh is None else ray_mesh.size
 
     def render_tile(tile):
         indices, lengths = tile
@@ -604,7 +605,15 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
     def render_group(paths):
         depth = paths.length.shape[-1]
         size = paths.length.size // (nsub * depth)
-        padding = (-size) % batch
+        local_size = (size + devices - 1) // devices
+        batch = min(geometry.settings.ray_batch_size, nx * ny)
+        if ray_mesh is not None:
+            batch = min(batch, local_size)
+            # Balance tiles under the cap (65 local pixels at cap 64
+            # need two tiles of 33, not two of 64).
+            steps = (local_size + batch - 1) // batch
+            batch = (local_size + steps - 1) // steps
+        padding = (-size) % (devices * batch)
 
         def ray_tiles(value):
             flat = jnp.asarray(value).reshape(size, nsub, depth)
@@ -612,7 +621,20 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
             padded = jnp.pad(flat, ((0, padding), (0, 0), (0, 0)))
             return padded.reshape(-1, batch, nsub, depth)[..., ::-1]
 
-        tiles = lax.map(checkpoint(render_tile), (
+        def render_tiles(inputs):
+            return lax.map(checkpoint(render_tile), inputs)
+
+        # Keep whole pixels (all subrays, frequencies and ordered layers)
+        # together. Captured cloud and excitation arrays are replicated.
+        if ray_mesh is not None:
+            spec = P(ray_mesh.axis_names[0])
+            # Inner scans start with replicated incident light and end
+            # with varying carries. No output claims replication and no
+            # manual collectives are used, so VMA inference isn't needed.
+            render_tiles = shard_map(
+                render_tiles, mesh=ray_mesh, in_specs=(spec,), out_specs=spec, check_vma=False,
+            )
+        tiles = render_tiles((
             ray_tiles(paths.cell_index), ray_tiles(paths.length).astype(density.dtype),
         ))
         pixels = {}
@@ -628,6 +650,9 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         left, right = render_group(short), render_group(long)
         pixels = {k: jnp.concatenate((left[k], right[k]), axis=-2)[..., inverse, :] for k in left}
     outputs = {k: a.reshape(*a.shape[:-2], nx, ny, 4) for k, a in pixels.items()}
+    if ray_mesh is not None and config.observation.beam_fwhm_arcsec is not None:
+        # Keep FFT spatial axes complete (also avoids non-major CPU FFT layouts).
+        outputs = lax.with_sharding_constraint(outputs, NamedSharding(ray_mesh, P()))
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:
@@ -638,7 +663,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 
 def render_forward(
     config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None,
-    nonlocal_geometry=None, parameters=None,
+    nonlocal_geometry=None, parameters=None, ray_mesh: Mesh | None = None,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -679,6 +704,10 @@ def render_forward(
     Multi-view results prefix individual camera outputs with view_product_prefix.
     For named lines, call prepare_line_catalogs outside JIT and pass the
     result as line_catalogs. The config and catalogs are fixed while tracing.
+    An optional one-dimensional JAX ray_mesh distributes oblique transport
+    tiles. Pass it statically with replicated material inputs. Excitation
+    stays global and the beam acts on the reconstructed image.
+
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
@@ -705,6 +734,9 @@ def render_forward(
     shape = density.shape
 
     oblique = config.observation.oblique
+    if ray_mesh is not None:
+        if oblique is None or not isinstance(ray_mesh, Mesh) or len(ray_mesh.axis_names) != 1:
+            raise ValueError("ray_mesh requires an oblique camera and a one-dimensional JAX Mesh")
     if oblique is not None:
         if camera is None or camera.camera.grid_shape != shape or camera.settings != oblique:
             raise ValueError("prepare_forward_camera must match the oblique view and density grid")
@@ -829,7 +861,7 @@ def render_forward(
 
     spectra = _prepare_spectra(config, prepared, dtype)
     if oblique is not None:
-        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, spectra, camera)
+        products = _render_oblique(config, fields, density, velocity, field, variance, prepared, spectra, camera, ray_mesh)
         add_illumination(products, 0)
         outputs.update(products)
         return outputs

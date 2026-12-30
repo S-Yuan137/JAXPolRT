@@ -47,6 +47,7 @@ The tutorial walks through the physical assumptions and how to read $Q$, $U$, po
 - **Continuum and lines.** Thermal dust emission and dichroic extinction, finite-depth Zeeman transfer, overlapping magnetic components with dispersion, and joint line–dust propagation. [Transport API](docs/transport.md)
 - **Molecular excitation.** LTE, supplied populations, local escape probability and three-dimensional scalar non-local statistical equilibrium. The polarized camera can use the resulting populations. [Excitation reference](docs/nonlocal_cartesian.md)
 - **Continuum illumination and scattering.** Physical boundary illumination, unresolved stars and multiple scattering with Rayleigh, tabulated Mueller and aligned electric-dipole optics. [Illumination settings](docs/forward.md#illumination-sources)
+- **Parallel cameras.** On this branch, split oblique pixel tiles across a JAX mesh and differentiate a global loss. [Python example and placement rules](docs/parallel.md)
 - **Inputs and outputs.** Supply SI arrays, NPZ or a supported CoreFinder pickle. Choose an axial or oblique camera, with receding-positive velocity and line-of-sight magnetic field. The forward workflow defaults to FP64. [Configuration and array formats](docs/forward.md)
 
 ## Scientific validation
