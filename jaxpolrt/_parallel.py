@@ -4,6 +4,11 @@ import jax.numpy as jnp
 from jax.sharding import Mesh, PartitionSpec as P
 
 
+def transport_mesh(mesh):
+    """Only RT is manual. Let XLA partition the outer vmapped scene axis."""
+    return isinstance(mesh, Mesh) and (len(mesh.axis_names) == 1 or mesh.axis_names == ("data", "rt"))
+
+
 def angular_sum(step, zero, weights, samples, mesh):
     """Sum globally weighted terms with complete, valid per-angle geometry.
 
@@ -15,21 +20,21 @@ def angular_sum(step, zero, weights, samples, mesh):
 
     if mesh is None:
         return accumulate((weights, samples))
-    if not isinstance(mesh, Mesh) or len(mesh.axis_names) != 1:
-        raise ValueError("angle_mesh requires a one-dimensional JAX Mesh")
-    missing = (-weights.shape[0]) % mesh.size
+    if not transport_mesh(mesh):
+        raise ValueError("angle_mesh requires a 1D mesh or a (data, rt) mesh")
+    missing = (-weights.shape[0]) % mesh.devices.shape[-1]
     if missing:
         def extend(a):
             return jnp.concatenate((a, jnp.repeat(a[-1:], missing, axis=0)))
 
         samples = tree.map(extend, samples)
         weights = jnp.pad(weights, [(0, missing)] + [(0, 0)] * (weights.ndim - 1))
-    axis = mesh.axis_names[0]
+    axis = mesh.axis_names[-1]
     # Scans start with replicated zero and accumulate varying carries.
     # Only the explicit global sum is exported as replicated.
     return shard_map(
         lambda data: lax.psum(accumulate(data), axis),
-        mesh=mesh, in_specs=(P(axis),), out_specs=P(), check_vma=False,
+        mesh=mesh, axis_names={axis}, in_specs=(P(axis),), out_specs=P(), check_vma=False,
     )((weights, samples))
 
 
@@ -37,10 +42,10 @@ def pixel_tiles(size, cap, mesh):
     """Balance complete pixels under the per-device batch cap."""
     if mesh is None:
         return cap, (-size) % cap
-    local = (size + mesh.size - 1) // mesh.size
+    local = (size + mesh.devices.shape[-1] - 1) // mesh.devices.shape[-1]
     steps = (local + cap - 1) // cap
     batch = (local + steps - 1) // steps
-    return batch, (-size) % (mesh.size * batch)
+    return batch, (-size) % (mesh.devices.shape[-1] * batch)
 
 
 def map_pixels(render, inputs, mesh):
@@ -50,7 +55,9 @@ def map_pixels(render, inputs, mesh):
 
     if mesh is None:
         return tiles(inputs)
-    spec = P(mesh.axis_names[0])
+    spec = P(mesh.axis_names[-1])
     # Incident light starts replicated, scan carries can vary. All outputs
     # are partitioned and no manual collectives occur in the tile body.
-    return shard_map(tiles, mesh=mesh, in_specs=(spec,), out_specs=spec, check_vma=False)(inputs)
+    return shard_map(
+        tiles, mesh=mesh, axis_names={mesh.axis_names[-1]}, in_specs=(spec,), out_specs=spec, check_vma=False,
+    )(inputs)

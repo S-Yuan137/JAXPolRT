@@ -189,7 +189,9 @@ def cartesian_excitation_transport(
             samples, weights = tile
             return accumulated + jnp.sum(profile_for(projected, sigma, samples) * weights, axis=-1), None
 
-        return lax.scan(checkpoint(integrate_profile), jnp.zeros_like(width), spectral_tiles)[0]
+        # A captured width can carry the outer Auto layout. Create the scan
+        # carry in the current context, including inside a manual angle map.
+        return lax.scan(checkpoint(integrate_profile), jnp.zeros(width.shape, dtype=width.dtype), spectral_tiles)[0]
 
     def profile_range(extrema, direction):
         area = profile_area(*kinematics(direction))

@@ -66,7 +66,7 @@ def solve_nonlocal_cartesian(
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
 
-    With a static one-dimensional JAX angle_mesh, each device transports
+    With a static 1D or (data, rt) JAX angle_mesh, each device transports
     a subset of directions through the entire cloud. Their weighted sums
     are combined inside each residual evaluation and its derivatives.
     Pass replicated material arrays. Geometry validation, profile coverage

@@ -208,7 +208,7 @@ def solve_rayleigh_cartesian(
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
 
-    A static one-dimensional JAX angle_mesh distributes the directional
+    A static 1D or (data, rt) JAX angle_mesh distributes the directional
     sums of the incident, thermal and scattered radiation. The entire
     moment field and local preconditioner remain global. With GMRES,
     shard_krylov_basis=True partitions the stored basis on angle_mesh.

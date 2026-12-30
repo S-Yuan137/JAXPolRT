@@ -43,7 +43,7 @@ if __name__ == "__main__":
             "mode": "zeeman_nonlocal", "catalog": "gas.dat", "zeeman_catalog": "splitting.dat",
             "levels": 2, "transitions": [3], "temperature_k": 11., "abundance_per_h2": 1.5e-5,
             "micro_sigma_m_s": 42., "collider_fractions": {"1": 1.},
-            "nonlocal_excitation": dict(rule, velocity_min_m_s=-700., velocity_max_m_s=700., channels=31, krylov_restart=5),
+            "nonlocal_excitation": dict(rule, velocity_min_m_s=-700., velocity_max_m_s=700., channels=31, spectral_batch_size=12, krylov_restart=5),
         }},
         "illumination": dict(rule, frequencies_hz=[353e9], temperature_k=13., kappa_abs_m2_kg=1000.,
                              kappa_sca_m2_kg=600., krylov_restart=6),

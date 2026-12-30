@@ -36,7 +36,7 @@ if __name__ == "__main__":
             np.array([[0., 0.], [1e-7, 0.]]), np.array([1e3, 1e4]).reshape(t.shape), 90., t,
             channel_velocity_m_s=np.linspace(-800., 800., 31), cell_size_m=2e14,
             directions=np.concatenate([np.eye(3), -np.eye(3)]), angle_weights=[1., 2., 3.] * 2,
-            angle_mesh=devices,
+            angle_mesh=devices, spectral_batch_size=12 if devices is not None else 64,
         )
 
     single = jax.jit(lambda t: solve(t, None))
@@ -79,3 +79,22 @@ if __name__ == "__main__":
     solution, residual = solve_rows(rhs, 10)
     assert residual <= tol
     np.testing.assert_allclose(solution, np.linalg.solve(matrix, rhs), atol=3*tol)
+
+    # Distinct clouds, one shared temperature increment in the remote cell.
+    hybrid = jax.sharding.Mesh(np.array(jax.devices()).reshape(2, 2), ("data", "rt"))
+    layout = jax.sharding.NamedSharding(hybrid, jax.sharding.PartitionSpec("data"))
+    batch = jax.device_put(jnp.stack([temperature, temperature + 2]), layout)
+
+    def pooled(delta, temps):
+        def observe(t):
+            return solve(t + delta * warm_first, hybrid).fractions[1, 0, 0, 1]
+
+        values = jax.vmap(observe)(temps)
+        return jnp.average(values, weights=jnp.array([1., 3.])), values
+
+    (_, values), derivative = jax.jit(jax.value_and_grad(pooled, has_aux=True))(0., batch)
+    second = temperature + 2
+    expected = [ref.fractions[1, 0, 0, 1], single(second).fractions[1, 0, 0, 1]]
+    np.testing.assert_allclose(values, expected, rtol=1e-9 if double else 2e-5)
+    fd2 = (single(second+h*warm_first).fractions - single(second-h*warm_first).fractions)[1, 0, 0, 1]/(2*h)
+    np.testing.assert_allclose(derivative, (fd + 3*fd2)/4, rtol=2e-5 if double else .04)

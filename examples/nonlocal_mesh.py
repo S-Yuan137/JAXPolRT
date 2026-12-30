@@ -33,9 +33,10 @@ LADDER = """Demo
 """
 
 
-def prepare(catalog, density, restart=None, *, shard_basis=False):
+def prepare(catalog, density, restart=None, *, shard_basis=False, collider="1", channels=33, spectral_batch_size=64):
     """Prepare only static inputs. Supply the actual material at each step."""
-    rule = dict(velocity_min_m_s=-800., velocity_max_m_s=800., channels=33,
+    rule = dict(velocity_min_m_s=-800., velocity_max_m_s=800., channels=channels,
+                spectral_batch_size=spectral_batch_size,
                 directions=np.concatenate((np.eye(3), -np.eye(3))).tolist(),
                 weights_sr=[4 * np.pi / 6] * 6, ray_batch_size=16)
     if restart is not None:
@@ -43,9 +44,9 @@ def prepare(catalog, density, restart=None, *, shard_basis=False):
     config = config_from_mapping({
         "input": {"cell_size_m": 1e14},
         "lines": {"demo": {
-            "catalog": str(catalog), "mode": "nonlocal", "transitions": [1, 2],
+            "catalog": str(catalog), "levels": 3, "mode": "nonlocal", "transitions": [1, 2],
             "abundance_per_h2": 1e-5, "micro_sigma_m_s": 80.,
-            "collider_fractions": {"1": 1.}, "nonlocal_excitation": rule,
+            "collider_fractions": {collider: 1.}, "nonlocal_excitation": rule,
         }},
         "observation": {
             "oblique": {"image_shape": [5, 3], "los_direction": [1, 0, 2], "ray_batch_size": 4},

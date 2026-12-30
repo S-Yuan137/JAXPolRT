@@ -16,7 +16,7 @@ from jax.typing import ArrayLike
 import numpy as np
 
 from ._constants import _LIGHT_SPEED, _MASS_PER_H2_KG
-from ._parallel import map_pixels, pixel_tiles
+from ._parallel import map_pixels, pixel_tiles, transport_mesh
 from ._velocity import covariance_field, diagonal_variance, projected_variance
 from .cartesian_rays import RayPaths, _grid, cell_center_ray_paths
 from .chord_quadrature import _ChordPaths, prepare_chord_quadrature
@@ -430,8 +430,8 @@ def _beam_planes(cube, mesh):
     # FFTs need complete spatial planes. Redistribute pixels onto native
     # frequencies after any transition axis. XLA handles uneven partitions.
     spec = P()
-    if cube.shape[-4] >= mesh.size:
-        spec = P(*([None] * (cube.ndim - 4)), mesh.axis_names[0])
+    if cube.shape[-4] >= mesh.devices.shape[-1]:
+        spec = P(*([None] * (cube.ndim - 4)), mesh.axis_names[-1])
     return lax.with_sharding_constraint(cube, NamedSharding(mesh, spec))
 
 
@@ -692,7 +692,7 @@ def render_forward(
     Multi-view results prefix individual camera outputs with view_product_prefix.
     For named lines, call prepare_line_catalogs outside JIT and pass the
     result as line_catalogs. The config and catalogs are fixed while tracing.
-    An optional one-dimensional JAX ray_mesh distributes oblique transport
+    An optional 1D or (data, rt) JAX ray_mesh distributes oblique transport
     tiles, including Rayleigh diffuse images. An optional angle_mesh
     reduces directional contributions to nonlocal molecular excitation
     and Rayleigh scattering inside their global solves. If using both,
@@ -728,8 +728,8 @@ def render_forward(
 
     oblique = config.observation.oblique
     if ray_mesh is not None:
-        if oblique is None or not isinstance(ray_mesh, Mesh) or len(ray_mesh.axis_names) != 1:
-            raise ValueError("ray_mesh requires an oblique camera and a one-dimensional JAX Mesh")
+        if oblique is None or not transport_mesh(ray_mesh):
+            raise ValueError("ray_mesh requires an oblique camera and a 1D mesh or a (data, rt) mesh")
     if oblique is not None:
         if camera is None or camera.camera.grid_shape != shape or camera.settings != oblique:
             raise ValueError("prepare_forward_camera must match the oblique view and density grid")

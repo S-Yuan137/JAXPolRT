@@ -171,7 +171,7 @@ The first example trains one two-parameter alignment law on five synthetic
 dust cubes with unequal per-measurement weights. Use `--sky 1` for data
 parallelism alone. With two sky partitions, each device owns four x rows
 and complete z paths. This example assumes the axial dust camera with
-independent columns. The explicit ray and angle meshes remain one-dimensional.
+independent columns. For coupled clouds use the following layout.
 
 For fixed nonnegative weights of positive total mass, accumulate weighted
 squared errors across all pixels, bands, Stokes Q/U and scenes. Divide
@@ -200,3 +200,57 @@ temporary storage per device. HLO basis shape changed from (32,12288) to
 29 to 43. A 16³ six-axis Rayleigh mean squared moment gradient at restart
 24 used 7.70 versus 3.29 MB. These are compiler estimates. Extra communication
 can cost more time, so this storage option defaults off.
+
+## Independent scenes with coupled transport inside each scene
+
+[nonlocal_batch.py](../examples/nonlocal_batch.py) trains one shared log
+abundance on five synthetic clouds. It uses the first three CO levels
+and two transitions from the pinned LAMDA file below, para-H₂ collisions,
+10 K gas and a six-direction scalar nonlocal solve. Both lines use the
+same populations. An oblique camera, beam and three unequal receiver bins
+produce intensities in units of 1e-17 SI. Targets are illustrative.
+This small angular rule and level truncation exercise training infrastructure.
+
+```sh
+curl -fL https://raw.githubusercontent.com/dullemond/radmc3d-2.0/669afb6063f8052c9d0f8a95e590a96afc3563a5/examples/run_lines_lte_3d_1/molecule_co.inp -o molecule_co.inp
+JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=1 JAX_ENABLE_X64=1 python examples/nonlocal_batch.py molecule_co.inp
+JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4 JAX_ENABLE_X64=1 python examples/nonlocal_batch.py molecule_co.inp --rt 2
+```
+
+The script verifies the file digest. Use `--rt 1` for data parallelism.
+With two devices per scene and four total, the global Auto mesh has
+shape (2,2) and names exactly `("data", "rt")`. Pass it as both
+`angle_mesh` and `ray_mesh`. Only the last axis is manual inside
+`shard_map`. JAX partitions ordinary `vmap` over the leading scene
+dimension using `NamedSharding(mesh, P("data"))` inputs. Leave
+`spmd_axis_name` unset. The angular sum stays within each scene group.
+Each device still needs full material and working state for its local
+scenes. The compiler can synchronize loop termination across scenes,
+so benchmark data-only first. Identical shapes, geometry and line
+selection are required within a batch.
+
+The loss pools all fixed measurement weights before division. A sixth
+valid cloud copy gets zero weight. Reject the whole update on any
+failed excitation or nonfinite loss or proposal. For the default five
+scenes the serial FP64 loss is about 0.013347607 and its derivative
+is −0.003871319. Compare before changing the batch or physics.
+
+For GPU acceptance use `JAX_PLATFORMS=cuda JAX_ENABLE_X64=0 python examples/nonlocal_batch.py molecule_co.inp --rt 2`
+and repeat with x64 enabled. On a configured Slurm cluster launch
+`srun --ntasks=2 --ntasks-per-node=1 python examples/nonlocal_batch.py molecule_co.inp --distributed --rt 2`
+with two visible GPUs per task and JAX cluster autodetection. All ranks
+need the same file. Verify global device order, collectives and local
+shards before timing. These are hardware validation commands.
+
+### Tiling excitation profiles
+
+With `angle_mesh`, `spectral_batch_size` now also works when smaller
+than the number of excitation channels. Keep that channel count fixed
+while varying the tile cap. The profile area uses all quadrature points.
+A 16³ FP64 CO check on four logical CPU devices with JAX 0.12.1 used
+`prepare(..., restart=8, collider="2", channels=129, spectral_batch_size=...)`
+from the nonlocal mesh example, its linear density ramp and velocity,
+and the receiver mean-square loss at zero log abundance. Changing the
+cap from 129 to 33 reduced compiled loss-and-gradient temporary storage
+from 11.64 to 8.31 MB per device. The extra scans can increase runtime.
+This result concerns a single cloud and leaves material replication intact.

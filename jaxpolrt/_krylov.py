@@ -37,7 +37,7 @@ def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart, b
         # Partition each vector, keeping every Arnoldi row on each device.
         # The dot products below remain global, including uneven tails.
         if basis_mesh is not None:
-            layout = NamedSharding(basis_mesh, P(None, basis_mesh.axis_names[0]))
+            layout = NamedSharding(basis_mesh, P(None, basis_mesh.axis_names[-1]))
             basis = lax.with_sharding_constraint(basis, layout)
         image = matvec(apply_inverse(direction.reshape(residual.shape))).ravel()
 
