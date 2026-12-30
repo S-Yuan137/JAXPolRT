@@ -14,7 +14,7 @@ def scene(image=(8, 5), grouped=False):
         "zeeman": {"rest_frequency_hz": 1.667359e9, "coefficient_hz_per_t": 9.81e9,
                    "sigma_velocity_m_s": 95., "integrated_extinction_hz_m2_kg": 5e4},
         "observation": {
-            "dust_frequencies_hz": [353e9], "output_contrast": True,
+            "dust_frequencies_hz": [230e9, 300e9, 353e9, 420e9], "output_contrast": True,
             "line_velocity_min_m_s": -400., "line_velocity_max_m_s": 400., "line_channels": 7,
             "receiver_velocity_edges_m_s": [-350., -120., 50., 350.],
             "beam_fwhm_arcsec": 9., "beam_half_width": 1, "distance_m": 4e18,

@@ -1,4 +1,4 @@
-# Distribute a camera over a JAX mesh
+# Distribute cameras and nonlocal angular transport over a JAX mesh
 
 The Python entry point on the development branch accepts
 `render_forward(..., camera=camera, ray_mesh=mesh)` for oblique observations.
@@ -9,7 +9,7 @@ CLI do not select a mesh. Install this checkout, then run the
 ```sh
 python -m pip install '.[test]'
 JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4 JAX_ENABLE_X64=0 python examples/ray_mesh.py
-python -m pytest -q tests/test_ray_mesh.py
+python -m pytest -q tests/test_ray_mesh.py tests/test_angle_mesh.py
 ```
 
 The tests start fresh processes for FP32 and FP64. Four logical CPU
@@ -37,12 +37,24 @@ can consume the resulting gradient tree directly.
   before observation or loss, including when N < D. Real missed rays
   still return the physical boundary. Depth grouping restores the original
   pixel order after each group has been trimmed.
-* The result is one global image. Beam convolution uses a replicated
-  complete image with the original exterior convention. No tile has an
-  artificial beam edge. The receiver still integrates propagated spectra.
-  This can require an all-gather and full cube storage on every device.
-  Without a beam, request a divisible output layout via JIT out_shardings
-  if needed. Reshaping or reordering can still incur communication.
+* Beam FFTs require complete spatial planes. With at least D native
+  samples per spectrum the renderer asks XLA to redistribute pixels
+  onto the frequency axis before convolution. Shorter spectra stay
+  replicated. This decision is independent for each window and dust.
+  For fewer than D **bins**, a window can still have many Gauss nodes.
+  With a bin count divisible by D, contiguous frequency shards keep
+  complete Gauss bins together. Otherwise a bin can straddle shards.
+  XLA handles uneven internal partitions. The global weighted reduction
+  and general overlap matrix still use only real samples. Receiver bins
+  have their own output layout. No beam leaves placement to JAX.
+* To retain sharded outputs, give `jax.jit` matching `out_shardings`.
+  For example, return just a beam cube with
+  `NamedSharding(mesh, PartitionSpec("ray"))` for a divisible leading
+  frequency count on the example mesh. For an extra leading transition
+  axis use `PartitionSpec(None, "ray")`. Uneven internal partitions
+  cannot be returned as uneven JAX arrays. Choose another divisible axis
+  or reduce to the objective inside JIT. Returning all products replicated
+  may still gather entire cubes. No tile has an artificial beam edge.
 * Take a single global sum or mean over the intended samples. For
   unequal weights divide the global weighted sum by the global weight
   sum. Do not psum or average the returned gradients again. JAX transposes
@@ -53,10 +65,48 @@ can consume the resulting gradient tree directly.
   illumination and column projection are not domain decomposed.
   Memory for the cloud must fit per device. Existing checkpoint replay
   bounds transport intermediates. Channel batching bounds local work.
-  A nonlocal rate or scattering operator still sees the whole domain.
-  Independent subcloud solves would change both the fixed point and its
-  implicit gradient. Scaling these operators requires distributed angular
-  or chord sums **inside** the residual and its transpose.
+
+## Nonlocal angular reduction
+
+The lower-level Python solver `solve_nonlocal_cartesian` accepts a separate
+static keyword `angle_mesh=mesh`. The [two-cell example](../tests/test_angle_mesh.py)
+shows all inputs, including channel sampling, direction weights and the
+remote temperature derivative. Passing `ray_mesh` to the forward renderer
+does not opt the population solver into this strategy. Scattering and the
+high-level TOML workflow are unchanged.
+
+Weights are normalized once globally. Each device scans a disjoint block
+of directions with full upstream paths. A final partial block repeats a
+valid direction with zero weight. The original positive-weight checks
+and profile coverage use the unpadded rule. A JAX `psum` combines the
+weighted contributions at every cell **inside** the fixed point and
+residual, and in the final occupation calculation. The existing implicit
+linear solve and its transpose therefore include remote coupling. The
+sum order changes and can affect marginal convergence decisions.
+Failure tolerances are unchanged.
+
+Material, geometry preparation, coverage checks and Krylov vectors still
+need room per device. The global reduction scales with cells and transitions
+and recurs in the iterative solves. Use enough directions to amortize this
+cost and measure the actual objective. A large device count with a small
+angle rule can leave devices doing only padding.
+
+## CPU checks and limits
+
+With JAX 0.12.1 and four logical CPU devices, a 64×64 oblique dust
+camera (32 bands, 7×7 Gaussian, FP64) used a pixel-to-frequency
+all-to-all instead of the full-cube all-gather in commit `8103246`.
+For a mean squared beam signal and its density-scale gradient, the
+compiled temporary buffer estimate fell from 15.58 to 3.98 MB per
+device. This is XLA `memory_analysis().temp_size_in_bytes`, not process
+RSS or a general speedup. Inspect `lower(...).compile().as_text()`
+for the actual collectives with your own shapes and returned products.
+
+A separate 4³ two-level check with six oblique directions on four
+logical devices reproduced the unsharded mean upper fraction and
+temperature gradient. The compiled value-and-gradient temporary estimate
+**increased** from 257 to 263 kB. Angular parallelism distributes work,
+not the global state. Neither check establishes GPU scaling.
 
 ## Hardware acceptance
 

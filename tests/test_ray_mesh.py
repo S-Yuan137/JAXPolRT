@@ -66,15 +66,18 @@ if __name__ == "__main__":
         error = np.max(np.abs(ref - got), axis=tuple(range(ref.ndim-1)))
         assert np.all(error <= peak * (2e-10 if double else 2e-4)), (error, peak)
 
-    # Fewer pixels than devices. Return a genuinely partitioned array
-    # by sharding the Stokes dimension of the global result.
+    # Fewer pixels than devices. Return different layouts for the two products.
     tiny = scene((2, 1))
     def native(x, devices):
-        return tiny({"log_density": x[0], "field": x[1]}, devices)["zeeman_iquv"]
-    split = NamedSharding(mesh, P(None, None, None, "ray"))
-    out = jax.jit(lambda x: native(x, mesh), out_shardings=split)(p)
-    assert len(out.addressable_shards) == 4 and out.addressable_shards[0].data.shape == (7, 2, 1, 1)
-    np.testing.assert_allclose(out, jax.jit(lambda x: native(x, None))(jnp.array([.01, .8])),
-                               rtol=2e-9 if double else 2e-3, atol=1e-34 if double else 1e-28)
+        result = tiny({"log_density": x[0], "field": x[1]}, devices)
+        return result["zeeman_iquv"], result["dust_beam_iquv"]
+
+    layouts = NamedSharding(mesh, P(None, None, None, "ray")), NamedSharding(mesh, P("ray"))
+    out = jax.jit(lambda x: native(x, mesh), out_shardings=layouts)(p)
+    ref = jax.jit(lambda x: native(x, None))(jnp.array([.01, .8]))
+    for value, expected, shape in zip(out, ref, [(7, 2, 1, 1), (1, 2, 1, 4)], strict=True):
+        assert len(value.addressable_shards) == 4
+        assert all(shard.data.shape == shape for shard in value.addressable_shards)
+        np.testing.assert_allclose(value, expected, rtol=2e-9 if double else 2e-3, atol=1e-34 if double else 1e-28)
     with pytest.raises(ValueError, match="ray_mesh"):
         native(p, Mesh(np.array(jax.devices()).reshape(2, 2), ("x", "y")))

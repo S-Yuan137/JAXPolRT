@@ -651,8 +651,14 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
         pixels = {k: jnp.concatenate((left[k], right[k]), axis=-2)[..., inverse, :] for k in left}
     outputs = {k: a.reshape(*a.shape[:-2], nx, ny, 4) for k, a in pixels.items()}
     if ray_mesh is not None and config.observation.beam_fwhm_arcsec is not None:
-        # Keep FFT spatial axes complete (also avoids non-major CPU FFT layouts).
-        outputs = lax.with_sharding_constraint(outputs, NamedSharding(ray_mesh, P()))
+        # FFTs need complete spatial planes. Redistribute the tile axis
+        # onto native frequencies (after any transition axis). XLA handles
+        # an uneven final partition inside jit. Keep small bands replicated.
+        for key, cube in outputs.items():
+            spec = P()
+            if cube.shape[-4] >= devices:
+                spec = P(*([None] * (cube.ndim - 4)), ray_mesh.axis_names[0])
+            outputs[key] = lax.with_sharding_constraint(cube, NamedSharding(ray_mesh, spec))
     outputs["pixel_x_edges_m"] = jnp.asarray(camera.x_edges_m, dtype=density.dtype)
     outputs["pixel_y_edges_m"] = jnp.asarray(camera.y_edges_m, dtype=density.dtype)
     if geometry.projection is not None:

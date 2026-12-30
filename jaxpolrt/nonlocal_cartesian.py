@@ -5,6 +5,7 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
+from jax.sharding import Mesh
 from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED
@@ -60,8 +61,15 @@ def solve_nonlocal_cartesian(
     ray_batch_size: int = 64,
     spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
+    angle_mesh: Mesh | None = None,
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
+
+    With a static one-dimensional JAX angle_mesh, each device transports
+    a subset of directions through the entire cloud. Their weighted sums
+    are combined inside each residual evaluation and its derivatives.
+    Pass replicated material arrays. Geometry validation, profile coverage
+    and the population and Krylov vectors remain global.
 
     For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
     A&A 245, 171. The central-chord integration used here and the independent
@@ -294,7 +302,7 @@ def solve_nonlocal_cartesian(
     exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
         channels, angles, angular, paths, width, velocity, variance, line_density, background,
         active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
-        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule,
+        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
