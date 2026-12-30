@@ -354,7 +354,10 @@ def _illumination_products(frequency, results):
     return scene, views
 
 
-def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False, angle_mesh=None, ray_mesh=None):
+def _render_illumination(
+    model, fields, density, prepared, *, include_mean_intensity=False, angle_mesh=None, ray_mesh=None,
+    shard_krylov_basis=False,
+):
     model._validate_camera_only(len(prepared.views), include_mean_intensity)
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
@@ -459,6 +462,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         if matrix is None:
             solution = solve_rayleigh_cartesian(
                 alpha, sigma, thermal, solve_directions, weights, paths, angle_mesh=angle_mesh,
+                shard_krylov_basis=shard_krylov_basis,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_intensity=incoming, direct_moments=direct_moments,

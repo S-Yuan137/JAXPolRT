@@ -115,7 +115,7 @@ def _scaled_population_solve(linear, rhs, tolerance):
 
 
 def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32, inverse=None,
-                           rate_blocks=None, row_basis=False):
+                           rate_blocks=None, row_basis=False, basis_mesh=None):
     """Use diagonal or local rate-block right preconditioning in both orientations."""
     if inverse is not None and rate_blocks is not None:
         raise ValueError("choose one right preconditioner")
@@ -131,7 +131,7 @@ def _solve_implicit_krylov(linear, rhs, tolerance, max_iterations, *, restart=32
             # This solver applies the right preconditioner to each update.
             # Its solution is already in physical coordinates. The outer
             # custom_linear_solve still checks both true residuals.
-            return row_gmres(matvec, vector, precondition, tolerance, restart, max_iterations)[0]
+            return row_gmres(matvec, vector, precondition, tolerance, restart, max_iterations, basis_mesh)[0]
         solution, _ = gmres(
             lambda value: matvec(precondition(value)), vector, tol=tolerance, atol=0, maxiter=max_iterations,
             restart=restart, solve_method="incremental",

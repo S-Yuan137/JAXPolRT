@@ -409,7 +409,8 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         yield molecule[..., None] * level_fractions, diagnostics
 
 
-def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry, angle_mesh):
+def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry,
+                           angle_mesh, shard_krylov_basis):
     settings = line.nonlocal_excitation
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
@@ -431,6 +432,7 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
         krylov_restart=settings.krylov_restart,
         ray_batch_size=settings.ray_batch_size, spectral_batch_size=settings.spectral_batch_size,
         minimum_profile_coverage=settings.minimum_profile_coverage, angle_mesh=angle_mesh,
+        shard_krylov_basis=shard_krylov_basis,
     )
     diagnostics = {
         "population_fraction": solution.fractions,
@@ -486,7 +488,8 @@ def _local_groups(lines, catalogs, fields):
 
 def prepare_cloud_line(
     line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
-    nonlocal_geometry=None, angle_mesh=None, velocity=None, variance=None, local_solutions=None, local_group=None,
+    nonlocal_geometry=None, angle_mesh=None, shard_krylov_basis=False,
+    velocity=None, variance=None, local_solutions=None, local_group=None,
 ):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
@@ -529,7 +532,7 @@ def prepare_cloud_line(
         hydrogen = density / _MASS_PER_H2_KG
         populations, diagnostics = _nonlocal_populations(
             line, properties, hydrogen, hydrogen * abundance, temperature, micro, velocity, variance, dtype,
-            nonlocal_geometry, angle_mesh,
+            nonlocal_geometry, angle_mesh, shard_krylov_basis,
         )
     else:
         molecule_density = density * (abundance / _MASS_PER_H2_KG)

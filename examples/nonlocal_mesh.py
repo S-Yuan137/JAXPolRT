@@ -1,4 +1,5 @@
 """Two receiver windows, one three-level population solve and one global loss."""
+import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -32,7 +33,7 @@ LADDER = """Demo
 """
 
 
-def prepare(catalog, density, restart=None):
+def prepare(catalog, density, restart=None, *, shard_basis=False):
     """Prepare only static inputs. Supply the actual material at each step."""
     rule = dict(velocity_min_m_s=-800., velocity_max_m_s=800., channels=33,
                 directions=np.concatenate((np.eye(3), -np.eye(3))).tolist(),
@@ -63,7 +64,7 @@ def prepare(catalog, density, restart=None):
         output = render_forward(
             config, fields, camera=camera, line_catalogs=catalogs, nonlocal_geometry=geometry,
             parameters={"lines": {"demo": {"abundance_per_h2": 1e-5 * jnp.exp(params["log_abundance"])}}},
-            angle_mesh=mesh, ray_mesh=mesh,
+            angle_mesh=mesh, ray_mesh=mesh, shard_krylov_basis=shard_basis,
         )
         # Transition, receiver, x, y. Scale before squaring in single precision.
         return output["line_demo_receiver_iquv"][..., 0] * 1e17, output["line_demo_excitation_converged"]
@@ -72,6 +73,9 @@ def prepare(catalog, density, restart=None):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard-basis", action="store_true", help="use distributed row GMRES with restart 8")
+    shard = parser.parse_args().shard_basis
     mesh = Mesh(np.array(jax.devices()), ("rt",))
     replicated = NamedSharding(mesh, P())
     fields = {"density": np.linspace(2e-18, 6e-18, 24).reshape(3, 2, 4),
@@ -79,7 +83,7 @@ def main():
     with TemporaryDirectory() as folder:
         catalog = Path(folder) / "demo.dat"
         catalog.write_text(LADDER, encoding="utf-8")
-        predict = prepare(catalog, fields["density"])
+        predict = prepare(catalog, fields["density"], restart=8 if shard else None, shard_basis=shard)
 
     def loss(params, material, target):
         image, valid = predict(params, material, mesh)

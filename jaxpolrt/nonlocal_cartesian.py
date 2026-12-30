@@ -62,6 +62,7 @@ def solve_nonlocal_cartesian(
     spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
     angle_mesh: Mesh | None = None,
+    shard_krylov_basis: bool = False,
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
 
@@ -69,7 +70,10 @@ def solve_nonlocal_cartesian(
     a subset of directions through the entire cloud. Their weighted sums
     are combined inside each residual evaluation and its derivatives.
     Pass replicated material arrays. Geometry validation, profile coverage
-    and the population and Krylov vectors remain global.
+    and the population and Krylov vectors remain global. With an explicit
+    krylov_restart and angle_mesh, shard_krylov_basis=True partitions
+    each stored Arnoldi vector for implicit derivatives. This trades
+    additional communication for lower per-device storage.
 
     For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
     A&A 245, 171. The central-chord integration used here and the independent
@@ -205,6 +209,8 @@ def solve_nonlocal_cartesian(
         raise ValueError("batch sizes and iteration limits must be positive integers") from error
     if min(ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations) < 1:
         raise ValueError("batch sizes and iteration limits must be positive integers")
+    if shard_krylov_basis and (angle_mesh is None or krylov_restart is None):
+        raise ValueError("shard_krylov_basis requires angle_mesh and an explicit krylov_restart")
     if krylov_restart is not None:
         try:
             restart = index(krylov_restart)
@@ -348,6 +354,7 @@ def solve_nonlocal_cartesian(
             linear, rhs, linear_tolerance, linear_max_iterations,
             rate_blocks=_normalized_generator(transitions(1, background), empty),
             restart=32 if krylov_restart is None else krylov_restart, row_basis=krylov_restart is not None,
+            basis_mesh=angle_mesh if shard_krylov_basis else None,
         )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])

@@ -157,3 +157,46 @@ using `jax.make_array_from_process_local_data` for global arrays. Inspect
 addressable shards locally. Test cross-host reductions and communication
 cost before relying on this deployment. Multi-host and CUDA performance
 remain unverified.
+
+## Independent clouds and a shared model
+
+From a checkout with the package installed, run
+
+```sh
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=0 python examples/cloud_batch.py --sky 2
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --shard-basis
+```
+
+The first example trains one two-parameter alignment law on five synthetic
+dust cubes with unequal per-measurement weights. Use `--sky 1` for data
+parallelism alone. With two sky partitions, each device owns four x rows
+and complete z paths. This example assumes the axial dust camera with
+independent columns. The explicit ray and angle meshes remain one-dimensional.
+
+For fixed nonnegative weights of positive total mass, accumulate weighted
+squared errors across all pixels, bands, Stokes Q/U and scenes. Divide
+once by the global weight sum. A mean of scene means would overrepresent
+partially masked images. JAX differentiates that global scalar once.
+Do not sum replicated gradients again. The example pads with a valid scene
+of zero weight and scans rematerialized microbatches. Masked targets must
+also be finite. Reject failed physical solves before updating parameters,
+even if their weights vanish. For a different batch size choose a microstep
+count dividing the padded scenes per data shard.
+
+## Partitioning GMRES storage
+
+The second example enables `shard_krylov_basis=True` in `render_forward`
+with an `angle_mesh` and explicit nonlocal `krylov_restart=8`. The same
+keyword works on the Cartesian nonlocal and Rayleigh solvers. Use GMRES
+for Rayleigh. Only the stored Arnoldi vectors are partitioned by unknown.
+Orthogonalization, the physical residual and transpose remain global.
+Budget for replicated material, geometry and working vectors.
+
+On four logical CPU devices (JAX 0.12.1, FP64), using the nonlocal example
+with 16³ cells over the same density range and restart 32 in **both** runs,
+the compiled log-abundance loss and gradient used 10.56 versus 5.40 MB
+temporary storage per device. HLO basis shape changed from (32,12288) to
+(32,3072). All-gather sites rose from 11 to 32 and all-reduce sites from
+29 to 43. A 16³ six-axis Rayleigh mean squared moment gradient at restart
+24 used 7.70 versus 3.29 MB. These are compiler estimates. Extra communication
+can cost more time, so this storage option defaults off.

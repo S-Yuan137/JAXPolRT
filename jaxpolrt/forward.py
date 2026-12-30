@@ -651,6 +651,7 @@ def _render_oblique(config, fields, density, world_velocity, world_field, varian
 def render_forward(
     config: ForwardConfig, fields: Mapping[str, ArrayLike], *, line_catalogs=(), camera=None, illumination=None,
     nonlocal_geometry=None, parameters=None, ray_mesh: Mesh | None = None, angle_mesh: Mesh | None = None,
+    shard_krylov_basis: bool = False,
 ) -> dict[str, Array]:
     """Render finite-depth dust and molecular lines on a Cartesian cloud.
 
@@ -696,7 +697,9 @@ def render_forward(
     reduces directional contributions to nonlocal molecular excitation
     and Rayleigh scattering inside their global solves. If using both,
     pass the same static mesh and replicated material inputs. Other
-    illumination models keep their original placement.
+    illumination models keep their original placement. With angle_mesh,
+    shard_krylov_basis=True distributes GMRES basis storage and requires
+    explicit krylov_restart for every nonlocal line and GMRES for Rayleigh.
 
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
@@ -751,6 +754,8 @@ def render_forward(
     static = config
     config = _bind_parameters(config, parameters)
     rayleigh = static.illumination is not None and static.illumination.phase_function == "rayleigh"
+    if shard_krylov_basis and angle_mesh is None:
+        raise ValueError("shard_krylov_basis requires angle_mesh")
     if angle_mesh is not None:
         if not rayleigh and not any(line.mode in _NONLOCAL_LINE_MODES for line in static.lines):
             raise ValueError("angle_mesh requires nonlocal line excitation or Rayleigh illumination")
@@ -776,6 +781,7 @@ def render_forward(
         illumination_products, illuminated_views = _render_illumination(
             config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
             angle_mesh=angle_mesh if rayleigh else None, ray_mesh=ray_mesh if rayleigh else None,
+            shard_krylov_basis=shard_krylov_basis,
         )
         # Traced geometry cannot raise the host errors above. Invalidate
         # both the volume and the direct image, including their tangents.
@@ -852,7 +858,8 @@ def render_forward(
         )
         state = prepare_cloud_line(
             line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
-            nonlocal_geometry=geometry.get(name), angle_mesh=angle_mesh, velocity=velocity, variance=variance,
+            nonlocal_geometry=geometry.get(name), angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis,
+            velocity=velocity, variance=variance,
             local_solutions=local_solutions, local_group=local_groups.get(name),
         )
         prepared.append(state)

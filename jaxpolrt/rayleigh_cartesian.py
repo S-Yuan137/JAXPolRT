@@ -204,12 +204,14 @@ def solve_rayleigh_cartesian(
     krylov_restart: int = 24,
     linear_solver: str = "gmres",
     angle_mesh=None,
+    shard_krylov_basis: bool = False,
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
 
     A static one-dimensional JAX angle_mesh distributes the directional
     sums of the incident, thermal and scattered radiation. The entire
-    moment field and local preconditioner remain replicated.
+    moment field and local preconditioner remain global. With GMRES,
+    shard_krylov_basis=True partitions the stored basis on angle_mesh.
 
     The first three arguments broadcast to the (nx, ny, nz) material grid.
     At least one material field must supply the three spatial axes.
@@ -339,6 +341,8 @@ def solve_rayleigh_cartesian(
         # source vectors on all segments would dominate the reverse pass.
         return angular_sum(direction, zeros, projections, (geometry, boundary), angle_mesh)
 
+    if shard_krylov_basis and (angle_mesh is None or linear_solver != "gmres"):
+        raise ValueError("shard_krylov_basis requires angle_mesh and Rayleigh GMRES")
     rhs = gather(local_thermal, thermal_projection, incident, thermal=True)
     if direct is not None:
         if direct.shape[-1:] != (6,):
@@ -404,6 +408,7 @@ def solve_rayleigh_cartesian(
     rhs *= jnp.where(valid & resolved & geometry_valid, 1, jnp.nan)
     moments, residual = _solve_scattering_linear(
         operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        basis_mesh=angle_mesh if shard_krylov_basis else None,
     )
     return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 

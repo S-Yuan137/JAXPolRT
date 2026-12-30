@@ -43,7 +43,7 @@ if __name__ == "__main__":
             "mode": "zeeman_nonlocal", "catalog": "gas.dat", "zeeman_catalog": "splitting.dat",
             "levels": 2, "transitions": [3], "temperature_k": 11., "abundance_per_h2": 1.5e-5,
             "micro_sigma_m_s": 42., "collider_fractions": {"1": 1.},
-            "nonlocal_excitation": dict(rule, velocity_min_m_s=-700., velocity_max_m_s=700., channels=31),
+            "nonlocal_excitation": dict(rule, velocity_min_m_s=-700., velocity_max_m_s=700., channels=31, krylov_restart=5),
         }},
         "illumination": dict(rule, frequencies_hz=[353e9], temperature_k=13., kappa_abs_m2_kg=1000.,
                              kappa_sca_m2_kg=600., krylov_restart=6),
@@ -66,12 +66,17 @@ if __name__ == "__main__":
                        nonlocal_geometry=geometry, ray_mesh=mesh,
                        angle_mesh=jax.sharding.Mesh(np.array(jax.devices()), ("other",)))
 
+    with pytest.raises(ValueError, match="requires angle_mesh"):
+        render_forward(config, fields, camera=camera, line_catalogs=catalogs, illumination=light,
+                       nonlocal_geometry=geometry, shard_krylov_basis=True)
+
     def predict(x, devices):
         params = {"lines": {"oh": {"abundance_per_h2": 1.5e-5*x[0]}},
                   "illumination": {"kappa_sca_m2_kg": 600*x[1]}}
         result = render_forward(config, dict(fields, density=fields["density"]*x[2]), parameters=params,
                                 illumination=light, camera=camera, line_catalogs=catalogs,
-                                nonlocal_geometry=geometry, ray_mesh=devices, angle_mesh=devices)
+                                nonlocal_geometry=geometry, ray_mesh=devices, angle_mesh=devices,
+                                shard_krylov_basis=devices is not None)
         return (result["line_oh_receiver_iquv"]*1e20, result["illumination_beam_iquv"]*1e16,
                 result["line_oh_beam_iquv"]*1e20)
 

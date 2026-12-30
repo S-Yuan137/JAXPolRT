@@ -62,3 +62,20 @@ if __name__ == "__main__":
     assert not bad.converged and jnp.isnan(bad.fractions).all()
     with pytest.raises(ValueError, match="angle_mesh"):
         solve(temperature, "angle")
+
+    # An uneven state dimension must keep the physical residual, including
+    # the last unknown. A single short cycle must still report failure.
+    from jaxpolrt._krylov import row_gmres
+
+    matrix = np.diag(np.arange(4., 11.)) + np.eye(7, k=1)
+    rhs = jnp.arange(1., 8.)
+    tol = 1e-11 if double else 2e-6
+
+    def cycle(b, limit):
+        return row_gmres(lambda x: jnp.asarray(matrix) @ x, b, lambda x: x, tol, 4, limit, mesh)
+
+    solve_rows = jax.jit(cycle)
+    assert solve_rows(rhs, 1)[1] > tol
+    solution, residual = solve_rows(rhs, 10)
+    assert residual <= tol
+    np.testing.assert_allclose(solution, np.linalg.solve(matrix, rhs), atol=3*tol)

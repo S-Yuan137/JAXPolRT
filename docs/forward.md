@@ -781,3 +781,27 @@ Both derivative columns are antisymmetric and proportional. The
 point-sample fit gives C B = 2.798760 Hz and the response-matched fit
 gives 8 Hz. Both are full rank with effectively zero residual. This
 manufactured test requires the resolved Gaussian as external information.
+
+## Comparing position–velocity diagrams
+
+Use the receding velocity array in m/s. For a Gaussian written as
+`exp(-(v/b)**2)` with `b² = 2 k T / m + v_turb²` (the POLARIS Doppler
+width convention), set the named line's `micro_sigma_m_s = v_turb / sqrt(2)`.
+For a legacy total `sigma_velocity_m_s`, use `b / sqrt(2)`.
+FWHM is `sqrt(8 ln 2)` times the total standard deviation. Include an
+additional projected variance only for unresolved motions not already
+counted in those widths. Resolved cell velocities shift the centroid.
+
+Compare absolute native intensity and background contrast separately.
+Convert contrast to Rayleigh–Jeans K with `c² ΔIν / (2 k ν²)`. Apply
+the inverse Planck function only to positive absolute intensities.
+For K km/s multiply each channel mean by its width in km/s before summing.
+Match the beam, aperture, velocity edges and exterior convention first.
+
+For passive scalar lines without continuum, channel contrast is bounded
+by the largest absolute source contrast on the ray times
+`1 - exp(-sum(tau))`. Inspect cell contributions to that channel's
+optical depth before attributing wings to broadening. A controlled check
+can move only fast cell centroids while holding populations and integrated
+opacity fixed. Interpolating velocity along the path changes this model,
+even at fixed column density.
