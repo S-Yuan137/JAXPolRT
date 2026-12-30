@@ -70,8 +70,8 @@ can consume the resulting gradient tree directly.
 ## Nonlocal angular reduction
 
 Pass `angle_mesh=mesh` to `render_forward` to distribute nonlocal line
-excitation and Rayleigh scattering. Pass `ray_mesh=mesh` for the oblique
-camera, including the diffuse Rayleigh image. The two stages use the same
+excitation, Rayleigh scattering and aligned dipole scattering. Pass `ray_mesh=mesh` for the oblique
+camera, including diffuse dipole images. The two stages use the same
 devices in sequence. You can use either keyword alone. With an axial
 camera or a list of axial views, use only `angle_mesh`. Supplying it
 without a supported volume solve raises an error.
@@ -88,12 +88,19 @@ For polarized `zeeman_nonlocal` windows, the [Gauss camera rule](forward.md#fixe
 is independent of the rate integration grid. The population problem
 remains scalar. Neither the beam nor receiver affects level excitation.
 
-The low-level solvers `solve_nonlocal_cartesian` and
-`solve_rayleigh_cartesian` also take `angle_mesh`. Rayleigh transport
+The low-level solvers `solve_nonlocal_cartesian`, `solve_rayleigh_cartesian`
+and `solve_aligned_cartesian` also take `angle_mesh`. Dipole transport
 combines weighted coherency tensors in the thermal and boundary term and
 each scattering operator application. The direct stellar term enters
-once outside that sum. Its camera image, the local preconditioner,
-Mueller and aligned illumination keep their previous placement.
+once outside that sum. Its camera image and the Rayleigh local
+preconditioner keep their previous placement. Aligned grains use nine
+real components per Hermitian world coherency, including the imaginary
+off-diagonals needed for circular polarization. Each direction applies
+its own extinction and retardance along the ordered ray before projection
+to that common basis. Keep the positive, energy-consistent quadrature
+for the whole mesh. A valid rule must integrate the direction dyads.
+Tabulated Mueller transport retains a coupled angular field, so this
+coherency sum does not apply to it. Its placement is unchanged.
 The line and continuum solvers share material fields as configured.
 A joint objective does not introduce radiative feedback between them.
 Mesh selection is Python-only.
@@ -187,8 +194,8 @@ count dividing the padded scenes per data shard.
 
 The second example enables `shard_krylov_basis=True` in `render_forward`
 with an `angle_mesh` and explicit nonlocal `krylov_restart=8`. The same
-keyword works on the Cartesian nonlocal and Rayleigh solvers. Use GMRES
-for Rayleigh. Only the stored Arnoldi vectors are partitioned by unknown.
+keyword works on the Cartesian nonlocal, Rayleigh and aligned dipole
+solvers. Use GMRES for scattering. Only the stored Arnoldi vectors are partitioned by unknown.
 Orthogonalization, the physical residual and transpose remain global.
 Budget for replicated material, geometry and working vectors.
 
@@ -254,3 +261,34 @@ and the receiver mean-square loss at zero log abundance. Changing the
 cap from 129 to 33 reduced compiled loss-and-gradient temporary storage
 from 11.64 to 8.31 MB per device. The extra scans can increase runtime.
 This result concerns a single cloud and leaves material replication intact.
+
+## Aligned scattering hardware check
+
+Run [aligned_mesh.py](../examples/aligned_mesh.py) after installation.
+It compares two bands, six angular sweeps, an oblique camera and the
+gradient of the mean squared scaled Stokes vector with respect to a
+shared density factor. It checks convergence and camera validity, then
+compares each Stokes component against its own peak. Keep all ranks in
+the same run. With multiple processes the reference is replicated.
+
+```sh
+JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4 JAX_ENABLE_X64=1 python examples/aligned_mesh.py --size 16
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=0 python examples/aligned_mesh.py --size 16
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 srun --ntasks=2 --ntasks-per-node=1 python examples/aligned_mesh.py --distributed --size 16
+```
+
+Check the printed backend and mesh size before interpreting results.
+The last command assumes Slurm cluster autodetection with visible GPUs
+on each rank. Repeat in the other precision. Inspect communication and
+peak device memory with a hardware profiler. Printed collective counts
+are static HLO sites, which may run repeatedly within iterative solves.
+
+On four logical CPU devices (JAX 0.12.1, FP64), the 16³ example took
+6.79–7.82 s on one device and 4.41–4.79 s across four in two synchronized
+warm calls after compilation and first execution. Compiled temporary
+storage was about 18.8 MB per device in both cases. The distributed
+executable had 25 all-reduce and seven all-gather sites. This layout
+distributes sweep work while retaining the global coherency and material
+on each device. It gives no GPU or interconnect performance estimate.
+The same FP32 check took 8.29–8.69 s versus 8.08–8.58 s, with no clear
+warm-time advantage. Compilation increased from 47 to 69 s in that run.

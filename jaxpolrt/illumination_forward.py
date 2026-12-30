@@ -269,7 +269,8 @@ def _continuum_camera_products(diffuse, contrast, direct, incident):
     return products
 
 
-def _aligned_band_function(model, fields, density, temperature, prepared, batch, include_mean):
+def _aligned_band_function(model, fields, density, temperature, prepared, batch, include_mean,
+                           angle_mesh, ray_mesh, shard_krylov_basis):
     optics = prepared.aligned_optics
     optics = optics._replace(**{
         name: fields[f"illumination_{name}"] for name in optics._fields if f"illumination_{name}" in fields
@@ -314,7 +315,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
         solution = solve_aligned_cartesian(
             material, thermal, prepared.directions, prepared.weights, spacing, incident_stokes=_unpolarized(incoming),
             direct_moments=direct_moments, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
-            linear_solver=model.linear_solver,
+            linear_solver=model.linear_solver, angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis,
         )
         mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
         views = []
@@ -329,7 +330,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
                     propagation, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
                 )
 
-            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render, ray_mesh)
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_aligned_stellar_camera(
                 material, power, view.stars, photon, sky_x=sky_x,
             )
@@ -397,6 +398,7 @@ def _render_illumination(
     if prepared.aligned_optics is not None:
         band, optics = _aligned_band_function(
             model, fields, density, temperature, prepared, batch, include_mean_intensity,
+            angle_mesh, ray_mesh, shard_krylov_basis,
         )
         return _illumination_products(frequency, lax.map(checkpoint(band), (frequency, luminosity, boundary, optics)))
 
