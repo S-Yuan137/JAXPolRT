@@ -6,6 +6,7 @@ from jax import Array, checkpoint, custom_jvp, jvp, lax
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 
+from ._parallel import angular_blocks
 from .cartesian_rays import RayPaths
 from .dust import planck_nu
 from .excitation import _convergence_multiplier, _solve_implicit_krylov
@@ -25,7 +26,9 @@ class DustEquilibriumSolution(NamedTuple):
 @custom_jvp
 def _dark_zero(value, activates_heating):
     """Zero primal, with undefined sensitivity to inputs that can heat the cloud."""
-    return jnp.zeros((), dtype=value.dtype)
+    # Keep the mapped scene axis even when only the activation mask varies.
+    # A literal scalar loses this axis under vmap of the conditional JVP.
+    return jnp.sum(value * 0) + jnp.sum(jnp.asarray(activates_heating, value.dtype) * 0)
 
 
 @_dark_zero.defjvp
@@ -54,6 +57,7 @@ def solve_dust_equilibrium(
     linear_tolerance: float = 1e-8,
     linear_max_iterations: int = 20,
     frequency_batch_size: int = 4,
+    angle_mesh=None,
 ) -> DustEquilibriumSolution:
     """Solve the dust energy equation with absorption and thermal emission.
 
@@ -76,7 +80,9 @@ def solve_dust_equilibrium(
     axes (angle, flattened XYZ cell, segment) and begin at the target.
     Angular weights are nonnegative with positive sum and are normalized
     to average over solid angle. Hold the geometry and batch and iteration
-    sizes fixed under JIT.
+    sizes fixed under JIT. Optional angle_mesh distributes whole rays
+    along the last mesh axis. Net exchange is summed across devices
+    before adding deposited heat once per cell.
 
     Each ray uses exact segment transfer of piecewise constant emission.
     The energy equation uses radiation evaluated at cell centres. Refine
@@ -156,41 +162,48 @@ def solve_dust_equilibrium(
     total = front[..., -1] + columns[..., -1]
     other_cells = indices != jnp.arange(n_cells)[None, :, None]
 
-    def first_segment_escape(kappa):
-        return weights @ jnp.exp(-kappa * columns[..., 0])
+    def escape(block):
+        w, first = block
+        return lax.map(lambda k: w @ jnp.exp(-k * first), opacity, batch_size=batch)
 
-    # The first segment in each open ray lies in the target cell. Its
-    # direct response supplies the diagonal of the Λ operator.
-    local_escape = lax.map(first_segment_escape, opacity, batch_size=batch)
+    # The first segment in each open ray lies in the target cell.
+    local_escape = angular_blocks(escape, weights, columns[..., 0], angle_mesh)
     escape_resolved = jnp.all(jnp.any(absorbing_bands[:, None] & (local_escape > 0), axis=0))
 
-    def exchange_per_frequency(inputs):
-        kappa, background, source = inputs
-        absorptance = -jnp.expm1(-kappa * columns)
-        # Self-exchange is identically zero, including in the adjoint.
-        # Dropping it explicitly prevents bright trapped radiation from
-        # cancelling against an equally large transpose contribution.
-        response = jnp.where(other_cells, jnp.exp(-kappa * front) * absorptance, 0)
-        local = source[None, :, None]
-        # B - J is the net exchange with the external boundary and with
-        # each source cell. Factoring the transmissions avoids subtracting
-        # two almost equal absolute intensities in an opaque cell.
-        cooling = jnp.exp(-kappa * total) * (local[..., 0] - background[:, None])
-        exchange = jnp.sum(response * (local - source[indices]), axis=-1)
-        return weights @ (cooling + exchange)
+    backgrounds = jnp.broadcast_to(incident.T, (weights.size, frequency.size))
+    rays = columns, front, total, other_cells, indices, backgrounds
 
-    def mean_per_frequency(inputs):
-        kappa, background, source = inputs
-        response = jnp.exp(-kappa * front) * -jnp.expm1(-kappa * columns)
-        transmitted = jnp.exp(-kappa * total) * background[:, None]
-        return weights @ (transmitted + jnp.sum(response * source[indices], axis=-1))
+    def transport(source, *, mean=False):
+        def block(data):
+            w, (columns, front, total, other_cells, indices, boundary) = data
+
+            def per_frequency(inputs):
+                kappa, background, source = inputs
+                if mean:
+                    response = jnp.exp(-kappa * front) * -jnp.expm1(-kappa * columns)
+                    transmitted = jnp.exp(-kappa * total) * background[:, None]
+                    return w @ (transmitted + jnp.sum(response * source[indices], axis=-1))
+                absorptance = -jnp.expm1(-kappa * columns)
+                # Self-exchange is identically zero, including in the adjoint.
+                # Dropping it explicitly prevents bright trapped radiation from
+                # cancelling against an equally large transpose contribution.
+                response = jnp.where(other_cells, jnp.exp(-kappa * front) * absorptance, 0)
+                local = source[None, :, None]
+                # B - J is the net exchange with the external boundary and with
+                # each source cell. Factoring the transmissions avoids subtracting
+                # two almost equal absolute intensities in an opaque cell.
+                cooling = jnp.exp(-kappa * total) * (local[..., 0] - background[:, None])
+                exchange = jnp.sum(response * (local - source[indices]), axis=-1)
+                return w @ (cooling + exchange)
+
+            values = lax.map(checkpoint(per_frequency), (opacity, boundary.T, source), batch_size=batch)
+            # Communicate one cell vector per residual regardless of band count.
+            return values if mean else quadrature @ values
+
+        return angular_blocks(block, weights, rays, angle_mesh)
 
     def thermal(log_temperature):
         return planck_nu(frequency[:, None], jnp.exp(log_temperature)[None, :])
-
-    def energy(source):
-        exchange = lax.map(checkpoint(exchange_per_frequency), (opacity, incident, source), batch_size=batch)
-        return quadrature @ exchange
 
     def relative_error(net, emitted):
         return jnp.abs(net - heat) / jnp.maximum(jnp.maximum(emitted, heat), tiny)
@@ -207,7 +220,7 @@ def solve_dust_equilibrium(
 
     def correction_at(log_temperature):
         source, slope = thermal_response(log_temperature)
-        correction, error = convergence_error(energy(source), quadrature @ source, slope)
+        correction, error = convergence_error(transport(source), quadrature @ source, slope)
         return correction, jnp.max(error), slope
 
     def illuminated():
@@ -235,7 +248,7 @@ def solve_dust_equilibrium(
         scale = jnp.where(jnp.isfinite(slope) & (slope > 0), slope, 1)
 
         def residual(log_temperature):
-            return (energy(thermal(log_temperature)) - heat) / scale
+            return (transport(thermal(log_temperature)) - heat) / scale
 
         def tangent_solve(matvec, rhs):
             return _solve_implicit_krylov(
@@ -244,8 +257,8 @@ def solve_dust_equilibrium(
 
         log_t = lax.custom_root(residual, root, lambda _, solved: solved, tangent_solve)
         source = thermal(log_t)
-        net, emitted = energy(source), quadrature @ source
-        mean = lax.map(checkpoint(mean_per_frequency), (opacity, incident, source), batch_size=batch)
+        net, emitted = transport(source), quadrature @ source
+        mean = transport(source, mean=True)
         _, error = convergence_error(net, emitted, slope)
         converged = escape_resolved & jnp.all(jnp.isfinite(error) & (error <= tolerance))
         valid = _convergence_multiplier(converged, dtype)

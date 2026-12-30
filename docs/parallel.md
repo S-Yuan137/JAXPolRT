@@ -328,3 +328,39 @@ distributes sweep work while retaining the global coherency and material
 on each device. It gives no GPU or interconnect performance estimate.
 The same FP32 check took 8.29–8.69 s versus 8.08–8.58 s, with no clear
 warm-time advantage. Compilation increased from 47 to 69 s in that run.
+
+## Non-grey radiative equilibrium
+
+The [thermal example](../examples/thermal_mesh.py) passes the same JAX mesh
+to `solve_dust_equilibrium(..., angle_mesh=mesh)` and then to
+`render_forward(..., ray_mesh=mesh)` with `dust_temperature_k` set to the
+solved field. It differentiates a beam-image loss with respect to log
+density, boundary temperature and deposited power. The eight-band scalar
+absorption law sets the temperature. The four diagnostic camera bands
+use separate prescribed polarized opacities without feedback. This is
+absorption-only equilibrium. There is no scattering or alignment update.
+
+Each RT shard sees the entire cloud and complete upstream paths for its
+directions. The local frequency integral precedes a global sum of one
+net exchange value per cell inside the residual. The temperature response
+and final band means also use all directions. Supply deposited heat in
+W/kg once, including any direct stellar deposition, without counting the
+same light again in the incident bath. Keep geometry fixed. For independent
+clouds use `vmap` with a (data, rt) mesh. Check convergence and finite
+gradients before updating parameters. In particular, a dark cell can
+have zero temperature and undefined sensitivity to added heat.
+
+Run from a checkout with the package installed. On a single GPU host
+replace the CPU settings with `JAX_PLATFORMS=cuda` and expose the desired
+devices. Compare the printed losses, gradients, energy errors and memory
+estimates. The script checks native and beam Stokes against one device.
+
+```sh
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/thermal_mesh.py --size 16
+```
+
+On four logical CPU devices with JAX 0.12.1 the 16³ FP64 example reduced
+per-device compiled temporary storage from about 73 to 49 MB. Warm
+calls were slower and more variable. This option targets capacity.
+Material, the global temperature solve and some path preparation still
+require full-volume storage. Default execution remains unsharded.

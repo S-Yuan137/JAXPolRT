@@ -18,6 +18,11 @@ def angular_sum(step, zero, weights, samples, mesh):
     def accumulate(data):
         return lax.scan(checkpoint(step), zero, data)[0]
 
+    return angular_blocks(accumulate, weights, samples, mesh)
+
+
+def angular_blocks(accumulate, weights, samples, mesh):
+    """Sum independent local angular blocks with globally normalized weights."""
     if mesh is None:
         return accumulate((weights, samples))
     if not transport_mesh(mesh):
