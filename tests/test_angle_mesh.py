@@ -30,13 +30,15 @@ if __name__ == "__main__":
     temperature = jnp.array([8., 12.]).reshape(2, 1, 1)
     warm_first = jnp.array([1., 0.]).reshape(temperature.shape)
 
-    def solve(t, devices):
+    def solve(t, devices, cells=None):
         return solve_nonlocal_cartesian(
             [0., 5.53], [1., 3.], [1], [0], [115.271e9], [7.2e-8],
-            np.array([[0., 0.], [1e-7, 0.]]), np.array([1e3, 1e4]).reshape(t.shape), 90., t,
+            np.array([[0., 0.], [1e-7, 0.]]), np.linspace(1e3, 1e4, t.size).reshape(t.shape), 90., t,
             channel_velocity_m_s=np.linspace(-800., 800., 31), cell_size_m=2e14,
             directions=np.concatenate([np.eye(3), -np.eye(3)]), angle_weights=[1., 2., 3.] * 2,
-            angle_mesh=devices, spectral_batch_size=12 if devices is not None else 64,
+            angle_mesh=devices, cell_mesh=cells, krylov_restart=8 if cells is not None else None,
+            linear_tolerance=1e-6 if cells is not None and not double else None,
+            spectral_batch_size=12 if devices is not None or cells is not None else 64,
         )
 
     single = jax.jit(lambda t: solve(t, None))
@@ -98,3 +100,32 @@ if __name__ == "__main__":
     np.testing.assert_allclose(values, expected, rtol=1e-9 if double else 2e-5)
     fd2 = (single(second+h*warm_first).fractions - single(second-h*warm_first).fractions)[1, 0, 0, 1]/(2*h)
     np.testing.assert_allclose(derivative, (fd + 3*fd2)/4, rtol=2e-5 if double else .04)
+
+
+    # Resolve a small off-diagonal response with a tighter FP32 linear solve.
+    # Heat across an X cut. Slab-local incident backgrounds erase this derivative.
+    layout = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec("angle"))
+    grid = jnp.linspace(8., 12., 16).reshape(4, 4, 1)
+    sharded = jax.device_put(grid, layout)
+    spatial = jax.jit(lambda t: solve(t, None, mesh))
+    result = spatial(sharded)
+    reference = single(grid)
+    assert result.converged and reference.converged
+    assert result.fractions.addressable_shards[0].data.shape == (1, 4, 1, 2)
+    for key in ("fractions", "mean_photon_occupation"):
+        np.testing.assert_allclose(getattr(result, key), getattr(reference, key), rtol=1e-9 if double else 2e-5)
+
+    def across(t):
+        return spatial(t).fractions[1, 0, 0, 1]
+
+    heat = jnp.zeros_like(grid).at[0, 0, 0].set(1.)
+    slope = jax.jvp(across, (sharded,), (jax.device_put(heat, layout),))[1]
+    gradient = jax.grad(across)(sharded)
+    assert slope > 0
+    np.testing.assert_allclose(gradient[0, 0, 0], slope, rtol=1e-7 if double else .002)
+    diff = (single(grid+h*heat).fractions - single(grid-h*heat).fractions)[1, 0, 0, 1]/(2*h)
+    np.testing.assert_allclose(slope, diff, rtol=2e-5 if double else .04)
+    bad = spatial(sharded.at[0].set(-1.))
+    assert not bad.converged and jnp.isnan(bad.fractions).all()
+    with pytest.raises(ValueError, match="divide"):
+        solve(temperature, None, mesh)

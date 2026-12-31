@@ -1,5 +1,6 @@
 """Two receiver windows, one three-level population solve and one global loss."""
 import argparse
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -33,7 +34,7 @@ LADDER = """Demo
 """
 
 
-def prepare(catalog, density, restart=None, *, shard_basis=False, collider="1", channels=33, spectral_batch_size=64):
+def prepare(catalog, density, restart=None, *, shard_basis=False, collider="1", channels=33, spectral_batch_size=64, cell_mesh=None):
     """Prepare only static inputs. Supply the actual material at each step."""
     rule = dict(velocity_min_m_s=-800., velocity_max_m_s=800., channels=channels,
                 spectral_batch_size=spectral_batch_size,
@@ -57,34 +58,76 @@ def prepare(catalog, density, restart=None, *, shard_basis=False, collider="1", 
         "run": {"precision": "float64" if jax.config.x64_enabled else "float32"},
     })
     grid = {"density": density}
-    camera = prepare_forward_camera(config, grid)
+    camera = prepare_forward_camera(config, grid, column_mesh=cell_mesh)
     geometry = prepare_nonlocal_geometry(config, grid)
     catalogs = prepare_line_catalogs(config)
 
-    def predict(params, fields, mesh):
+    def predict(params, fields, mesh, plan=None):
         output = render_forward(
-            config, fields, camera=camera, line_catalogs=catalogs, nonlocal_geometry=geometry,
+            config, fields, camera=camera if plan is None else plan, line_catalogs=catalogs, nonlocal_geometry=geometry,
             parameters={"lines": {"demo": {"abundance_per_h2": 1e-5 * jnp.exp(params["log_abundance"])}}},
-            angle_mesh=mesh, ray_mesh=mesh, shard_krylov_basis=shard_basis,
+            angle_mesh=mesh, ray_mesh=mesh, shard_krylov_basis=shard_basis, column_mesh=cell_mesh,
         )
         # Transition, receiver, x, y. Scale before squaring in single precision.
-        return output["line_demo_receiver_iquv"][..., 0] * 1e17, output["line_demo_excitation_converged"]
+        image = output["line_demo_receiver_iquv"][..., 0] * 1e17
+        valid = output["line_demo_excitation_converged"]
+        if plan is not None:
+            return image, (valid, output["line_demo_population_fraction"], output["line_demo_excitation_relative_balance_error"])
+        return image, valid
 
-    return predict
+    return predict if cell_mesh is None else (predict, camera)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard-basis", action="store_true", help="use distributed row GMRES with restart 8")
-    shard = parser.parse_args().shard_basis
+    parser.add_argument("--cells", type=int, help="spatially shard an N cubed grid over a 1D mesh")
+    args = parser.parse_args()
+    shard = args.shard_basis
     mesh = Mesh(np.array(jax.devices()), ("rt",))
     replicated = NamedSharding(mesh, P())
-    fields = {"density": np.linspace(2e-18, 6e-18, 24).reshape(3, 2, 4),
+    if args.cells is not None:
+        n = args.cells
+        if n < 1 or n % mesh.size or shard:
+            parser.error("--cells requires a positive multiple of device count and includes basis sharding")
+        shape = (n,)*3
+    else:
+        shape = (3, 2, 4)
+    fields = {"density": np.linspace(2e-18, 6e-18, np.prod(shape)).reshape(shape),
               "gas_temperature_k": 10., "velocity": np.array([60., 0., 15.])}
     with TemporaryDirectory() as folder:
         catalog = Path(folder) / "demo.dat"
         catalog.write_text(LADDER, encoding="utf-8")
-        predict = prepare(catalog, fields["density"], restart=8 if shard else None, shard_basis=shard)
+        if args.cells:
+            predict, camera = prepare(catalog, fields["density"], restart=8, cell_mesh=mesh)
+        else:
+            predict = prepare(catalog, fields["density"], restart=8 if shard else None, shard_basis=shard)
+
+    if args.cells:
+        cells = NamedSharding(mesh, P("rt"))
+
+        def objective(log_abundance, density, plan):
+            inputs = {"density": density, "gas_temperature_k": 10., "velocity": np.array([60., 0., 15.])}
+            image, aux = predict({"log_abundance": log_abundance}, inputs, None, plan)
+            return jnp.mean(image**2), aux
+
+        inputs = (jax.device_put(0., replicated), jax.device_put(fields["density"], cells), camera)
+        layouts = ((replicated, (replicated, cells, cells)), (replicated, cells))
+        start = time.perf_counter()
+        step = jax.jit(jax.value_and_grad(objective, (0, 1), has_aux=True),
+                       out_shardings=layouts).lower(*inputs).compile()
+        print("compile_s", time.perf_counter()-start, step.memory_analysis())
+        hlo = step.as_text()
+        print("all_gather_sites", hlo.count(" all-gather("), "all_to_all_sites", hlo.count(" all-to-all("))
+        for _ in range(3):
+            start = time.perf_counter()
+            (value, (ok, levels, error)), (gradient, grad_rho) = jax.block_until_ready(step(*inputs))
+            print("seconds", time.perf_counter()-start)
+        if not ok or not jnp.isfinite(value+gradient) or not jnp.isfinite(grad_rho).all():
+            raise RuntimeError("reject invalid solution or gradient")
+        print("loss", value, "gradient", gradient, "balance", error.max())
+        print("local shapes", [x.addressable_shards[0].data.shape for x in (inputs[1], levels, error, grad_rho)])
+        return
 
     def loss(params, material, target):
         image, valid = predict(params, material, mesh)

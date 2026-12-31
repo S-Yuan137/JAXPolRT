@@ -17,6 +17,43 @@ The tests start fresh processes for FP32 and FP64. Four logical CPU
 devices exercise SPMD execution on one host. They share cores and memory.
 Use them for correctness, not as a GPU speed estimate.
 
+## Spatially distributed excitation
+
+For one large cloud, pass a **1D** mesh to
+`solve_nonlocal_cartesian(..., cell_mesh=mesh)` or use
+`render_forward(..., column_mesh=mesh, nonlocal_geometry=geometry, ...)`.
+Prepare the excitation geometry on the physical grid. Use fixed Cartesian
+axis directions (NumPy at the low level), cell spacing, compact geometry
+and an explicit `krylov_restart`. Row basis partitioning is automatic.
+Leave `angle_mesh`, `ray_mesh` and `shard_krylov_basis` unset.
+X, Y and the camera partition dimension must divide evenly across devices.
+Do not pad the cloud with repeated cells. These would change the radiation.
+
+Place XYZ material on X slabs with `NamedSharding(mesh, P("rt"))` for
+a mesh axis named rt. Pin large diagnostic outputs and gradients to the
+same layout with JIT output shardings. Y and Z sweeps already have whole
+columns. For ±X, JAX redistributes profile tiles and coefficients to Y
+slabs, then restores X ownership of the means. Each column sees the
+external bath once. Weighted rates, convergence and the implicit linear
+solve span the entire cloud. The camera takes the resulting populations
+in its own slab layout. Keep oblique routes as dynamic JIT inputs.
+
+The [two-transition example](../examples/nonlocal_mesh.py) differentiates
+a beam and receiver loss through an oblique camera with respect to both
+log abundance and the full density grid. It prints compiled memory estimates,
+collective site counts, first and repeated execution times and local shapes.
+
+```sh
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16
+# Hardware acceptance on four visible GPUs
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16
+```
+
+Check finite gradients, global balance, loss and gradient agreement with
+one device and local slab shapes. Redistribution adds communication per
+spectral tile and per iteration. Prefer angular parallelism if material
+fits and this traffic dominates. Host preparation still uses the full grid.
+
 ## Large axial clouds
 
 Use `render_forward(config, fields, column_mesh=mesh, column_count=width, ...)`
@@ -24,9 +61,8 @@ for a single axial LOS with independent columns. It runs the existing
 dust, LTE, prescribed population and local escape kernels on spatial
 slabs. No cell along a column is split. The photon order, magnetic signs,
 incident boundary and ordered segment updates are unchanged. For oblique cameras see below.
-Multiple views, nonlocal excitation and illumination require other
-layouts and are rejected here. Do not split a nonlocal solve into
-isolated slabs.
+Multiple views and illumination require other layouts. For nonlocal
+excitation see [spatially distributed excitation](#spatially-distributed-excitation).
 
 Partition the **second sky axis**, which is never reversed. For either
 sign of X, Y or Z the corresponding world dimension is Z, X or Y,
@@ -112,8 +148,7 @@ AD sends sensitivities back to cell owners and sums repeated visits.
 Only after native transfer and subpixel averaging are pixels reassembled
 for beam and channel response. Material and local excitation stay on
 slabs. The restrictions for independent columns apply here too.
-Conservative column-density projection, illumination and nonlocal
-excitation are unsupported. Use `ray_mesh` when replicated material fits
+Conservative column-density projection and illumination are unsupported. Use `ray_mesh` when replicated material fits
 and communication dominates.
 
 After generating the catalogs above, compare with `--auto` (replicated

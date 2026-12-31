@@ -410,7 +410,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
 
 
 def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry,
-                           angle_mesh, shard_krylov_basis):
+                           angle_mesh, shard_krylov_basis, cell_mesh=None):
     settings = line.nonlocal_excitation
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
@@ -431,7 +431,7 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
         linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
         krylov_restart=settings.krylov_restart,
         ray_batch_size=settings.ray_batch_size, spectral_batch_size=settings.spectral_batch_size,
-        minimum_profile_coverage=settings.minimum_profile_coverage, angle_mesh=angle_mesh,
+        minimum_profile_coverage=settings.minimum_profile_coverage, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
         shard_krylov_basis=shard_krylov_basis,
     )
     diagnostics = {
@@ -489,7 +489,7 @@ def _local_groups(lines, catalogs, fields):
 def prepare_cloud_line(
     line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
     nonlocal_geometry=None, angle_mesh=None, shard_krylov_basis=False,
-    velocity=None, variance=None, local_solutions=None, local_group=None,
+    velocity=None, variance=None, local_solutions=None, local_group=None, solved_populations=None,
 ):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
@@ -526,6 +526,8 @@ def prepare_cloud_line(
                 "excitation_transition_ids": jnp.asarray(properties.transition_ids),
                 "excitation_rest_frequency_hz": jnp.asarray(properties.frequency_hz, dtype=dtype),
             })
+    elif line.mode in _NONLOCAL_LINE_MODES and solved_populations is not None:
+        populations = solved_populations
     elif line.mode in _NONLOCAL_LINE_MODES:
         if nonlocal_geometry is None:
             raise ValueError(f"lines.{line.name}: non-local excitation geometry is required")

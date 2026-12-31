@@ -3,7 +3,8 @@
 from math import prod
 from typing import NamedTuple
 
-from jax import checkpoint, lax, tree, vmap
+from jax import checkpoint, lax, shard_map, tree, vmap
+from jax.sharding import NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
 
 from ._parallel import angular_sum
@@ -122,7 +123,7 @@ def _ray_tile_shape(n_cells, n_chords, ray_batch_size):
 def cartesian_excitation_transport(
     channels, directions, angular_weights, paths, width, velocity, variance, line_density, background,
     *, active_profiles, ray_batch_size, spectral_batch_size, grid_shape=None, cell_size_m=None,
-    axis_rule=False, angle_mesh=None,
+    axis_rule=False, angle_mesh=None, cell_mesh=None,
 ):
     """Build the line transport operator and unnormalized profile coverage.
 
@@ -253,7 +254,7 @@ def cartesian_excitation_transport(
             if axis_rule:
                 return _integrate_axis(
                     grid_shape, angle_geometry, batch, profile, quadrature, normalizer,
-                    extinction, emission, background, total_occupation=total_occupation,
+                    extinction, emission, background, total_occupation=total_occupation, cell_mesh=cell_mesh,
                 )
 
             def integrate_cells(ray_paths, target):
@@ -368,16 +369,18 @@ def cartesian_excitation_transport(
 
 
 def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, extinction, emission, background,
-                    *, total_occupation):
+                    *, total_occupation, cell_mesh=None):
     """Propagate each aligned column once, returning the exact cell means."""
-    n_cells, n_channels = profile.shape
+    n_cells = profile.shape[0]
     n_lines = background.size
     products = () if total_occupation else (2,)
-    index_dtype = jnp.int32 if n_cells <= jnp.iinfo(jnp.int32).max else jnp.int64
-    indices = jnp.arange(n_cells, dtype=index_dtype).reshape(shape)
-    half_length = template.length[0].astype(profile.dtype)
 
-    def along(axis):
+    def along(axis, shape, profile, normalizer, extinction, emission):
+        n_cells, n_channels = profile.shape
+        index_dtype = jnp.int32 if n_cells <= jnp.iinfo(jnp.int32).max else jnp.int64
+        indices = jnp.arange(n_cells, dtype=index_dtype).reshape(shape)
+        half_length = template.length[0].astype(profile.dtype)
+
         depth = shape[axis]
         columns = jnp.moveaxis(indices, axis, 0).reshape(depth, -1)
         n_columns = columns.shape[1]
@@ -419,4 +422,21 @@ def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, ext
             n_cells, n_lines, *products,
         )
 
-    return lax.switch(jnp.argmax(jnp.abs(template.direction)), tuple(lambda axis=axis: along(axis) for axis in range(3)))
+    def sweep(axis):
+        if cell_mesh is None:
+            return along(axis, shape, profile, normalizer, extinction, emission)
+        rt = cell_mesh.axis_names[0]
+        # Only the X sweep needs redistribution to complete columns.
+        spec = P(None, rt) if axis == 0 else P(rt)
+
+        def local(p, norm, alpha, source):
+            dims = p.shape[:3]
+            fields = (x.reshape(-1, x.shape[-1]) for x in (p, norm, alpha, source))
+            means = along(axis, dims, *fields)
+            return means.reshape(*dims, n_lines, *products)
+
+        fields = (x.reshape(*shape, -1) for x in (profile, normalizer, extinction, emission))
+        means = shard_map(local, mesh=cell_mesh, in_specs=spec, out_specs=spec, check_vma=False)(*fields)
+        return lax.with_sharding_constraint(means, NamedSharding(cell_mesh, P(rt))).reshape(n_cells, n_lines, *products)
+
+    return lax.switch(jnp.argmax(jnp.abs(template.direction)), tuple(lambda axis=axis: sweep(axis) for axis in range(3)))

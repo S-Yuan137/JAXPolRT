@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
-from jax.sharding import Mesh
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED
@@ -62,6 +62,7 @@ def solve_nonlocal_cartesian(
     spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
     angle_mesh: Mesh | None = None,
+    cell_mesh: Mesh | None = None,
     shard_krylov_basis: bool = False,
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
@@ -74,6 +75,11 @@ def solve_nonlocal_cartesian(
     krylov_restart and angle_mesh, shard_krylov_basis=True partitions
     each stored Arnoldi vector for implicit derivatives. This trades
     additional communication for lower per-device storage.
+
+    Alternatively, cell_mesh partitions the state and row basis over X.
+    Use a 1D mesh dividing X and Y, cell_size_m, static NumPy axial
+    directions and explicit krylov_restart. X sweeps redistribute to Y
+    slabs to retain the physical boundaries and all cross-slab rays.
 
     For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
     A&A 245, 171. The central-chord integration used here and the independent
@@ -209,6 +215,13 @@ def solve_nonlocal_cartesian(
         raise ValueError("batch sizes and iteration limits must be positive integers") from error
     if min(ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations) < 1:
         raise ValueError("batch sizes and iteration limits must be positive integers")
+    if cell_mesh is not None:
+        if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
+            raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
+        if not axis_rule or krylov_restart is None:
+            raise ValueError("cell_mesh requires fixed NumPy axial directions, cell_size_m and krylov_restart")
+        if any(n % cell_mesh.size for n in density.shape[:2]):
+            raise ValueError("cell_mesh must divide the X and Y dimensions")
     if shard_krylov_basis and (angle_mesh is None or krylov_restart is None):
         raise ValueError("shard_krylov_basis requires angle_mesh and an explicit krylov_restart")
     if krylov_restart is not None:
@@ -308,7 +321,7 @@ def solve_nonlocal_cartesian(
     exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
         channels, angles, angular, paths, width, velocity, variance, line_density, background,
         active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
-        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh,
+        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
@@ -354,11 +367,13 @@ def solve_nonlocal_cartesian(
             linear, rhs, linear_tolerance, linear_max_iterations,
             rate_blocks=_normalized_generator(transitions(1, background), empty),
             restart=32 if krylov_restart is None else krylov_restart, row_basis=krylov_restart is not None,
-            basis_mesh=angle_mesh if shard_krylov_basis else None,
+            basis_mesh=cell_mesh if cell_mesh is not None else (angle_mesh if shard_krylov_basis else None),
         )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
+    if cell_mesh is not None:
+        initial = lax.with_sharding_constraint(initial, NamedSharding(cell_mesh, P(cell_mesh.axis_names[0])))
     fractions, (iterations, error) = lax.custom_root(residual, initial, solve, tangent_solve, has_aux=True)
     upper_fraction, difference = populations(fractions)
     occupation = exchange(upper_fraction, difference, total_occupation=True)

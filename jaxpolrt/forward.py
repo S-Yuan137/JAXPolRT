@@ -29,7 +29,7 @@ from .coupled import _planck_boundary, _render_triplet_channel
 from .dust import _render_thermal_dust_pair, render_thermal_dust
 from .illumination_forward import _prepare_illumination, _render_illumination
 from .instrument import apply_spectral_channels, convolve_stokes_beam, gaussian_beam_kernel, spectral_channel_weights
-from .line_model import _line_spectrum, _local_groups, _render_line_images, prepare_cloud_line
+from .line_model import _line_spectrum, _local_groups, _nonlocal_populations, _render_line_images, prepare_cloud_line
 from .molecular import _map_channels, gaussian_doppler_offsets, lte_line_integrated_extinction, radio_frequency_offset
 from .oblique import ObliqueCamera, prepare_oblique_camera
 from .parameters import _bind_parameters
@@ -738,6 +738,11 @@ def render_forward(
     and spectral boundaries remain replicated. Use scalar parameter
     leaves as in forward_parameters. Keep spatial overrides in fields.
 
+    For nonlocal column_mesh solves, use an unpadded grid, fixed axial
+    excitation directions and explicit krylov_restart. The 1D mesh must
+    divide X, Y and the camera partition dimension. The global solver
+    redistributes complete columns before the camera map.
+
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
@@ -752,9 +757,9 @@ def render_forward(
     precedence when both provide a value.
     """
     if column_mesh is not None:
-        if any(v is not None for v in (ray_mesh, angle_mesh, illumination, nonlocal_geometry)) or shard_krylov_basis:
+        if any(v is not None for v in (ray_mesh, angle_mesh, illumination)) or shard_krylov_basis:
             raise ValueError("column_mesh requires independent rays without other meshes or illumination")
-        return _render_columns(config, fields, line_catalogs, parameters, column_mesh, column_count, camera)
+        return _render_columns(config, fields, line_catalogs, parameters, column_mesh, column_count, camera, nonlocal_geometry)
     if isinstance(camera, SlabCamera):
         raise ValueError("a slab camera requires column_mesh")
     if column_count is not None:
@@ -764,10 +769,54 @@ def render_forward(
                    angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis)
 
 
-def _render_columns(config, fields, catalogs, parameters, mesh, count, camera):
+def _kinematics(config, fields, shape, dtype):
+    velocity = variance = None
+    if config.zeeman is not None or config.lines:
+        velocity = _vector_field(fields, "velocity", shape, dtype)
+        if "velocity_covariance_m2_s2" in fields:
+            if "velocity_variance_m2_s2" in fields:
+                raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+            variance = covariance_field(fields["velocity_covariance_m2_s2"], shape, dtype)
+        elif "velocity_variance_m2_s2" in fields:
+            variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
+
+    return velocity, variance
+
+
+def _validated_geometry(static, fields, shape, nonlocal_geometry):
+    geometry = {} if nonlocal_geometry is None else nonlocal_geometry
+    expected_geometry = {line.name for line in static.lines if line.mode in _NONLOCAL_LINE_MODES}
+    if set(geometry) != expected_geometry:
+        raise ValueError("supply nonlocal_geometry=prepare_nonlocal_geometry(config, fields) for the configured line models")
+    if expected_geometry:
+        supplied_size = _cell_size_value(static, fields)
+        for line in static.lines:
+            if line.name not in expected_geometry:
+                continue
+            entry = geometry[line.name]
+            if (entry is None or entry.shape != shape or entry.settings != line.nonlocal_excitation or
+                    (not isinstance(supplied_size, Tracer) and not np.array_equal(
+                        np.broadcast_to(supplied_size, (3,)), entry.spacing,
+                    ))):
+                raise ValueError(f"lines.{line.name}: rebuild non-local geometry after changing the grid or settings")
+    return geometry
+
+
+def _line_inputs(line, fields, shape, dtype):
+    name = line.name
+    gas_temperature = fields.get("gas_temperature_k", fields.get("temperature_k", line.temperature_k))
+    temperature = _scalar_field(fields, f"{name}_temperature_k", gas_temperature, shape, dtype)
+    micro = _scalar_field(fields, f"{name}_micro_sigma_m_s", line.micro_sigma_m_s, shape, dtype)
+    abundance = (
+        None if line.mode in _PRESCRIBED_POPULATION_MODES
+        else _scalar_field(fields, f"{name}_abundance_per_h2", line.abundance_per_h2, shape, dtype)
+    )
+    return temperature, micro, abundance
+
+
+def _render_columns(config, fields, catalogs, parameters, mesh, count, camera, nonlocal_geometry):
     obs = config.observation
-    if (not transport_mesh(mesh) or obs.los_axes or config.illumination is not None
-            or any(line.mode in _NONLOCAL_LINE_MODES for line in config.lines)):
+    if not transport_mesh(mesh) or obs.los_axes or config.illumination is not None:
         raise ValueError("column_mesh requires a 1D or (data, rt) mesh and one independent view")
     routes = geometry = None
     if obs.oblique is not None:
@@ -831,10 +880,31 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count, camera):
         else:
             raise ValueError(f"column_mesh requires full XYZ leading dimensions for {name}")
 
-    def local(data, params, plan):
+    # Solve globally before entering the manual camera map. Only the
+    # resulting number densities cross into the per-slab line kernels.
+    groups = _validated_geometry(config, fields, shape, nonlocal_geometry)
+    populations, diagnostics = {}, {}
+    if groups:
+        if count != shape[axis]:
+            raise ValueError("nonlocal column_mesh requires an unpadded physical grid")
+        dtype = jnp.dtype(config.run.precision)
+        velocity, variance = _kinematics(config, fields, shape, dtype)
+        hydrogen = _real_array(fields["density"], dtype, "density") / _MASS_PER_H2_KG
+        for line, catalog in zip(_bind_parameters(config, parameters).lines, catalogs, strict=True):
+            if line.name not in groups:
+                continue
+            temperature, micro, abundance = _line_inputs(line, fields, shape, dtype)
+            properties = catalog.excitation if catalog.excitation is not None else catalog.catalog
+            populations[line.name], info = _nonlocal_populations(
+                line, properties, hydrogen, hydrogen * abundance, temperature, micro, velocity, variance,
+                dtype, groups[line.name], None, False, cell_mesh=mesh,
+            )
+            diagnostics.update({f"line_{line.name}_{key}": value for key, value in info.items()})
+
+    def local(data, params, plan, solved):
         images, pixel, spectra, diagnostics = _render(
             config, data, line_catalogs=catalogs, parameters=params, columns=True,
-            camera=geometry, ray_mesh=mesh if plan else None, routes=plan,
+            camera=geometry, ray_mesh=mesh if plan else None, routes=plan, solved=solved,
         )
         cells = {k: v for k, v in diagnostics.items() if v.ndim >= 3}
         metadata = {k: v for k, v in diagnostics.items() if v.ndim < 3}
@@ -845,9 +915,9 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count, camera):
     # Only pixel metadata, spectra, uniform boundaries and transition IDs are
     # replicated. Keep camera outputs partitioned until after transport.
     images, cells, (pixel, spectra, metadata) = shard_map(
-        local, mesh=mesh, axis_names={rt}, in_specs=(specs, P(), P(rt)),
+        local, mesh=mesh, axis_names={rt}, in_specs=(specs, P(), P(rt), slab),
         out_specs=(P(rt), slab, P()), check_vma=False,
-    )(dict(fields), parameters, routes)
+    )(dict(fields), parameters, routes, populations)
     if routes is None:
         images = tree.map(lambda x: jnp.moveaxis(x[:count], 0, -2), images)
     else:
@@ -870,11 +940,12 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count, camera):
     outputs = _apply_observation(_bind_parameters(config, parameters), images, pixel, spectra)
     outputs.update(tree.map(lambda x: lax.slice_in_dim(x, 0, count, axis=axis), cells))
     outputs.update(metadata)
+    outputs.update(diagnostics)
     return outputs
 
 
 def _render(config, fields, *, line_catalogs, parameters, camera=None, illumination=None, nonlocal_geometry=None,
-            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False, routes=None):
+            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False, routes=None, solved=None):
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
     dtype = jnp.dtype(config.run.precision)
@@ -978,31 +1049,8 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
         field = _vector_field(fields, "magnetic_field", shape, dtype)
     else:
         field = jnp.zeros(3, dtype=dtype)
-    velocity = variance = None
-    if config.zeeman is not None or config.lines:
-        velocity = _vector_field(fields, "velocity", shape, dtype)
-        if "velocity_covariance_m2_s2" in fields:
-            if "velocity_variance_m2_s2" in fields:
-                raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
-            variance = covariance_field(fields["velocity_covariance_m2_s2"], shape, dtype)
-        elif "velocity_variance_m2_s2" in fields:
-            variance = _vector_field(fields, "velocity_variance_m2_s2", shape, dtype)
-
-    geometry = {} if nonlocal_geometry is None else nonlocal_geometry
-    expected_geometry = {line.name for line in static.lines if line.mode in _NONLOCAL_LINE_MODES}
-    if set(geometry) != expected_geometry:
-        raise ValueError("supply nonlocal_geometry=prepare_nonlocal_geometry(config, fields) for the configured line models")
-    if expected_geometry:
-        supplied_size = _cell_size_value(static, fields)
-        for line in static.lines:
-            entry = geometry.get(line.name)
-            if entry is None:
-                continue
-            if (entry.shape != shape or entry.settings != line.nonlocal_excitation or
-                    (not isinstance(supplied_size, Tracer) and not np.array_equal(
-                        np.broadcast_to(supplied_size, (3,)), entry.spacing,
-                    ))):
-                raise ValueError(f"lines.{line.name}: rebuild non-local geometry after changing the grid or settings")
+    velocity, variance = _kinematics(config, fields, shape, dtype)
+    geometry = {} if solved else _validated_geometry(static, fields, shape, nonlocal_geometry)
 
     prepared = []
     local_groups = _local_groups(config.lines, line_catalogs, fields)
@@ -1010,18 +1058,13 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
     outputs = illumination_products
     for line, catalog in zip(config.lines, line_catalogs, strict=True):
         name = line.name
-        gas_temperature = fields.get("gas_temperature_k", fields.get("temperature_k", line.temperature_k))
-        temperature = _scalar_field(fields, f"{name}_temperature_k", gas_temperature, shape, dtype)
-        micro = _scalar_field(fields, f"{name}_micro_sigma_m_s", line.micro_sigma_m_s, shape, dtype)
-        abundance = (
-            None if line.mode in _PRESCRIBED_POPULATION_MODES
-            else _scalar_field(fields, f"{name}_abundance_per_h2", line.abundance_per_h2, shape, dtype)
-        )
+        temperature, micro, abundance = _line_inputs(line, fields, shape, dtype)
         state = prepare_cloud_line(
             line, catalog, fields, density, temperature, micro, abundance, dtype, illumination=pumping,
             nonlocal_geometry=geometry.get(name), angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis,
             velocity=velocity, variance=variance,
             local_solutions=local_solutions, local_group=local_groups.get(name),
+            solved_populations=solved.get(name) if solved else None,
         )
         prepared.append(state)
         outputs.update({f"line_{name}_{key}": value for key, value in state.diagnostics.items()})
