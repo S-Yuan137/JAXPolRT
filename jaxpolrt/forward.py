@@ -738,8 +738,8 @@ def render_forward(
     and spectral boundaries remain replicated. Use scalar parameter
     leaves as in forward_parameters. Keep spatial overrides in fields.
 
-    For nonlocal column_mesh solves, use an unpadded grid, fixed axial
-    excitation directions and explicit krylov_restart. The 1D mesh must
+    For nonlocal column_mesh solves, use an unpadded grid, compact
+    central excitation chords and explicit krylov_restart. The 1D mesh must
     divide X, Y and the camera partition dimension. The global solver
     redistributes complete columns before the camera map.
 

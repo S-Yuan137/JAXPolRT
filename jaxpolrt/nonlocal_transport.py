@@ -13,7 +13,7 @@ from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
     _ChordRayTemplate, _GroupedChordRayTemplate, chord_ray_block_from_template,
-    volume_ray_block_from_template, volume_ray_template,
+    map_sharded_chords, volume_ray_block_from_template, volume_ray_template,
 )
 
 
@@ -225,7 +225,7 @@ def cartesian_excitation_transport(
                 copies = n_cells // angle_geometry.length.shape[0]
                 shifts = jnp.arange(copies, dtype=angle_geometry.cell_index.dtype) * angle_geometry.stride
                 order = (angle_geometry.cell_index[:, :1] + shifts).reshape(-1)
-            elif (paths is None or chord_template or grouped) and not axis_rule and 1 < batch < n_cells:
+            elif cell_mesh is None and (paths is None or chord_template or grouped) and not axis_rule and 1 < batch < n_cells:
                 order = _upstream_order(grid_shape, angle_geometry)
 
             if n_tiles > 1:
@@ -257,7 +257,8 @@ def cartesian_excitation_transport(
                     extinction, emission, background, total_occupation=total_occupation, cell_mesh=cell_mesh,
                 )
 
-            def integrate_cells(ray_paths, target):
+            def integrate_cells(ray_paths, target, profile=profile, normalizer=normalizer,
+                                extinction=extinction, emission=emission):
                 cell, length = ray_paths
                 target_profile = profile[target]
                 chord = (2 * length[:, :1]) * target_profile
@@ -296,6 +297,10 @@ def cartesian_excitation_transport(
                                        weights, total_occupation)
 
                 return lax.map(checkpoint(integrate_line), (extinction.T, emission.T, background)).swapaxes(0, 1)
+
+            if cell_mesh is not None:
+                fields = (profile, normalizer, extinction, emission)
+                return map_sharded_chords(grid_shape, angle_geometry, batch, fields, integrate_cells, cell_mesh)
 
             if grouped:
                 # Pack a small group of chords into the ray axis. This

@@ -77,9 +77,9 @@ def solve_nonlocal_cartesian(
     additional communication for lower per-device storage.
 
     Alternatively, cell_mesh partitions the state and row basis over X.
-    Use a 1D mesh dividing X and Y, cell_size_m, static NumPy axial
-    directions and explicit krylov_restart. X sweeps redistribute to Y
-    slabs to retain the physical boundaries and all cross-slab rays.
+    Use a 1D mesh dividing X and Y, cell_size_m, central chords and an
+    explicit krylov_restart. Axial rules use complete columns. Oblique
+    directions exchange halo cells after grouping by ray intercept.
 
     For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
     A&A 245, 171. The central-chord integration used here and the independent
@@ -218,8 +218,8 @@ def solve_nonlocal_cartesian(
     if cell_mesh is not None:
         if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
             raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
-        if not axis_rule or krylov_restart is None:
-            raise ValueError("cell_mesh requires fixed NumPy axial directions, cell_size_m and krylov_restart")
+        if paths is not None or krylov_restart is None:
+            raise ValueError("cell_mesh requires compact cell_size_m geometry and krylov_restart")
         if any(n % cell_mesh.size for n in density.shape[:2]):
             raise ValueError("cell_mesh must divide the X and Y dimensions")
     if shard_krylov_basis and (angle_mesh is None or krylov_restart is None):

@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import jax
 from jax import lax
+from jax.sharding import NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
 import numpy as np
 
@@ -379,3 +380,84 @@ def volume_point_source_block(shape, cell_size, source_grid_position, start, bat
     distance = jnp.where(active, distance, 1)
     paths = _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=distance)
     return paths, unit.astype(dtype), distance.astype(dtype)
+
+
+def map_sharded_chords(shape, template, batch, fields, integrate, mesh):
+    """Group central chords by discrete intercept, without interpolation.
+
+    Each field has shape (cells, features). The callback receives local
+    RayPaths, local target IDs and the fields including their halo. It
+    returns a block with target axis first. Zero-length indices are
+    unspecified. Only the compact volume_ray_template rule is supported.
+    """
+    rt = mesh.axis_names[0]
+    speed = template.direction / template.spacing
+    dtype = template.offsets.dtype
+
+    def sweep(along):
+        across = 1 - along
+        depth, width, nz = shape[along], shape[across], shape[2]
+        slope = speed[across] / jnp.where(speed[along] == 0, 1, speed[along])
+        shift = jnp.floor(jnp.arange(depth, dtype=speed.dtype) * slope).astype(dtype)
+        rows, strips = P(rt), P(None, rt)
+
+        # Permute each complete row locally. Wrap storage only, never rays.
+        def shear(x, sign):
+            start = lax.axis_index(rt) * x.shape[0]
+            offsets = lax.dynamic_slice_in_dim(shift, start, x.shape[0])
+            cols = (jnp.arange(width)[None, :] + sign * offsets[:, None]) % width
+            return x[jnp.arange(x.shape[0])[:, None], cols]
+
+        def forward(x):
+            return shear(x, 1)
+
+        def backward(x):
+            return shear(x, -1)
+
+        def local(*arrays):
+            span = width // mesh.size
+            start = lax.axis_index(rt) * span
+            # A ray through a cell centre intersects cells whose transverse
+            # centre displacement differs from slope * axial displacement
+            # by at most (1 + abs(slope))/2. Flooring both row shifts thus
+            # leaves an integer intercept difference in {-1, 0, 1}.
+            def halo(x):
+                def neighbor(edge, step):
+                    pairs = [(i, (i + step) % mesh.size) for i in range(mesh.size)]
+                    return lax.ppermute(edge, rt, pairs)
+
+                x = jnp.concatenate((neighbor(x[:, -1:], 1), x, neighbor(x[:, :1], -1)), axis=1)
+                return x.reshape(-1, x.shape[-1])
+
+            padded = tuple(map(halo, arrays))
+            size = depth * span * nz
+            block = min(batch, size)
+
+            def tile(ids):
+                row, col, z = jnp.unravel_index(ids, (depth, span, nz))
+                transverse = (start + col + shift[row]) % width
+                x, y = (row, transverse) if along == 0 else (transverse, row)
+                target = (x * shape[1] + y) * nz + z
+                rays = volume_ray_block_from_template(shape, template, target, block, fields[0].dtype)
+                upstream = row[:, None] + template.offsets[:, along]
+                delta = template.offsets[:, across] + shift[row, None] - shift[upstream]
+                column = col[:, None] + 1 + delta
+                indices = ((upstream * (span + 2) + column) * nz + z[:, None] + template.offsets[:, 2])
+                # Fail closed on any active out-of-halo segment, including
+                # an unexpected floating point crossing tie.
+                missing = (rays.length > 0) & ((column < 0) | (column >= span + 2))
+                values = integrate(RayPaths(indices, rays.length), indices[:, 0], *padded)
+                return jnp.where(jnp.any(missing), jnp.nan, values)
+
+            ids = jnp.minimum(jnp.arange(size + (-size) % block, dtype=dtype), size - 1)
+            result = lax.map(jax.checkpoint(tile), ids.reshape(-1, block))
+            return result.reshape(-1, *result.shape[2:])[:size].reshape(depth, span, nz, *result.shape[2:])
+
+        order = jax.shard_map(forward, mesh=mesh, in_specs=rows, out_specs=rows)
+        inputs = [order(x.reshape(*shape, -1).swapaxes(0, along)) for x in fields]
+        means = jax.shard_map(local, mesh=mesh, in_specs=strips, out_specs=strips, check_vma=False)(*inputs)
+        restored = jax.shard_map(backward, mesh=mesh, in_specs=rows, out_specs=rows)(means).swapaxes(0, along)
+        restored = lax.with_sharding_constraint(restored, NamedSharding(mesh, rows))
+        return restored.reshape(prod(shape), *restored.shape[3:])
+
+    return lax.cond(jnp.abs(speed[0]) >= jnp.abs(speed[1]), lambda: sweep(0), lambda: sweep(1))

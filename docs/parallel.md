@@ -22,21 +22,31 @@ Use them for correctness, not as a GPU speed estimate.
 For one large cloud, pass a **1D** mesh to
 `solve_nonlocal_cartesian(..., cell_mesh=mesh)` or use
 `render_forward(..., column_mesh=mesh, nonlocal_geometry=geometry, ...)`.
-Prepare the excitation geometry on the physical grid. Use fixed Cartesian
-axis directions (NumPy at the low level), cell spacing, compact geometry
-and an explicit `krylov_restart`. Row basis partitioning is automatic.
+Prepare the excitation geometry on the physical grid. Use fixed directions, cell spacing, compact
+central chords (order 1) and an explicit `krylov_restart`. Row basis partitioning is automatic.
 Leave `angle_mesh`, `ray_mesh` and `shard_krylov_basis` unset.
 X, Y and the camera partition dimension must divide evenly across devices.
 Do not pad the cloud with repeated cells. These would change the radiation.
 
 Place XYZ material on X slabs with `NamedSharding(mesh, P("rt"))` for
 a mesh axis named rt. Pin large diagnostic outputs and gradients to the
-same layout with JIT output shardings. Y and Z sweeps already have whole
+same layout with JIT output shardings. For axial rules, Y and Z sweeps already have whole
 columns. For ±X, JAX redistributes profile tiles and coefficients to Y
 slabs, then restores X ownership of the means. Each column sees the
 external bath once. Weighted rates, convergence and the implicit linear
 solve span the entire cloud. The camera takes the resulting populations
 in its own slab layout. Keep oblique routes as dynamic JIT inputs.
+
+For oblique quadrature each direction uses a permutation of complete
+XY rows, with the larger absolute direction component in cell units as
+the row coordinate. Subtracting the floored transverse drift from the
+column index groups cells by ray intercept. Each device exchanges one
+neighboring strip on either side. Only storage wraps around. The original
+open-grid path template still sets segment lengths and terminates rays
+at the cloud surface. No interpolation or full path table is required.
+For a strip of width W the two extra columns add 2/W to its field
+storage. Narrow strips can eliminate the capacity advantage. Explicit
+path tables and off-centre chord quadratures require other layouts.
 
 The [two-transition example](../examples/nonlocal_mesh.py) differentiates
 a beam and receiver loss through an oblique camera with respect to both
@@ -44,9 +54,9 @@ log abundance and the full density grid. It prints compiled memory estimates,
 collective site counts, first and repeated execution times and local shapes.
 
 ```sh
-JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16 --oblique-rule
 # Hardware acceptance on four visible GPUs
-JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16 --oblique-rule
 ```
 
 Check finite gradients, global balance, loss and gradient agreement with
