@@ -357,7 +357,7 @@ def _illumination_products(frequency, results):
 
 def _render_illumination(
     model, fields, density, prepared, *, include_mean_intensity=False, angle_mesh=None, ray_mesh=None,
-    shard_krylov_basis=False,
+    shard_krylov_basis=False, cell_mesh=None,
 ):
     model._validate_camera_only(len(prepared.views), include_mean_intensity)
     inputs, dtype = prepared.inputs, density.dtype
@@ -410,7 +410,16 @@ def _render_illumination(
     if open_rays and dtype != jnp.float64:
         raise ValueError(f"illumination.volume_geometry={model.volume_geometry!r} requires float64 for path geometry")
 
+    if cell_mesh is not None:
+        if model.volume_geometry not in ("auto", "streamed") or model.linear_solver != "gmres":
+            raise ValueError("column_mesh Rayleigh requires auto or streamed geometry and GMRES")
+        if dtype != jnp.float64 and (count or not is_cartesian_axis_rule(prepared.directions)):
+            raise ValueError("column_mesh Rayleigh requires float64 for stars or oblique volume directions")
+
     def stream_volume(n_rays, *, axes=False):
+        if cell_mesh is not None:
+            # Axial half-cell lengths require no oblique crossing decisions.
+            return True
         # Small oblique tables are faster to reuse in the repeated solves.
         # The estimate bounds indices and FP64 lengths before ray tracing.
         if dtype != jnp.float64 or model.volume_geometry == "explicit":
@@ -447,6 +456,7 @@ def _render_illumination(
         if streamed_stars and matrix is None:
             direct_moments, direct_mean = point_source_rayleigh_blocked(
                 power, extinction, prepared.positions_grid, prepared.spacing, ray_batch_size=model.ray_batch_size,
+                cell_mesh=cell_mesh,
             )
         elif streamed_stars:
             flux, star_directions = point_source_flux_blocked(
@@ -463,7 +473,7 @@ def _render_illumination(
         mean_intensity = angular_error = None
         if matrix is None:
             solution = solve_rayleigh_cartesian(
-                alpha, sigma, thermal, solve_directions, weights, paths, angle_mesh=angle_mesh,
+                alpha, sigma, thermal, solve_directions, weights, paths, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
                 shard_krylov_basis=shard_krylov_basis,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",

@@ -1,10 +1,17 @@
 """Discrete Rayleigh multiple scattering with a star and a resolved diffuse field."""
 
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import jax
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 import numpy as np
+import pytest
 
-from jaxpolrt import load_config, prepare_forward_camera, prepare_forward_illumination, render_forward
+from jaxpolrt import config_from_mapping, load_config, prepare_forward_camera, prepare_forward_illumination, render_forward
 from jaxpolrt.workflow import main
 
 
@@ -189,3 +196,127 @@ output = "result.npz"
         assert np.isnan(image[:3]).all()
         assert np.isnan(tangent(p, np.eye(6)[index])[:3]).all()
         assert np.isnan(adjoint(p)[index])
+
+
+@pytest.mark.parametrize("double", [False, True])
+def test_spatial_illumination(double):
+    subprocess.run(
+        [sys.executable, "-c", "import runpy; runpy.run_path('tests/test_rayleigh_workflow.py')['_spatial']()"],
+        cwd=Path(__file__).resolve().parents[1], check=True,
+        env=dict(os.environ, JAX_PLATFORMS="cpu", JAX_NUM_CPU_DEVICES="4", JAX_ENABLE_X64=str(int(double))),
+    )
+
+
+def _spatial():
+    double = os.environ["JAX_ENABLE_X64"] == "1"
+    assert jax.default_backend() == "cpu" and jax.device_count() == 4 and jax.config.x64_enabled == double
+    mesh = Mesh(np.array(jax.devices()), ("ray",))
+
+    shape = (4, 4, 3)
+    dx = 1e14
+    density = np.linspace(.2, 1., np.prod(shape)).reshape(shape)
+    inputs = dict(density=density/dx, illumination_boundary_intensity=np.arange(6.).reshape(1,6,1,1)*1e-17)
+    model = dict(frequencies_hz=[1e12], temperature_k=14., kappa_abs_m2_kg=.16, kappa_sca_m2_kg=.14,
+                 krylov_restart=8, ray_batch_size=13)
+    if double:
+        directions = (2*np.indices((2, 2, 2)).reshape(3, -1).T-1)/np.sqrt(3.)
+        model.update(directions=directions.tolist(), weights_sr=[np.pi/2]*8)
+        inputs.update(illumination_source_positions_m=np.array([[.9, 1.45, 1.21]])*dx,
+                      illumination_source_luminosity_w_hz=np.array([[1.e14]]))
+    cfg = config_from_mapping(dict(
+        input=dict(cell_size_m=dx), illumination=model,
+        observation=dict(oblique=dict(image_shape=[5, 4], los_direction=[1, -2, 3], ray_batch_size=4),
+                         output_contrast=True, beam_fwhm_arcsec=7., beam_half_width=1, distance_m=4e18),
+        run=dict(precision="float64" if double else "float32"),
+    ))
+    cam = prepare_forward_camera(cfg, inputs)
+    plan = prepare_forward_illumination(cfg, inputs, camera=cam)
+
+    def render(x, **options):
+        scene = dict(inputs, density=x/dx)
+        if double:
+            # Tie luminosity to density to exercise both stellar derivatives.
+            scene["illumination_source_luminosity_w_hz"] = inputs["illumination_source_luminosity_w_hz"] * x.mean()
+        output = render_forward(cfg, scene, camera=cam, illumination=plan, **options)
+        bands = jnp.stack([output["illumination_" + k] for k in (
+            "iquv", "beam_iquv", "direct_iquv", "diffuse_iquv", "contrast_iquv",
+        )]) * 1e15
+        return jnp.mean(bands[1]**2), bands
+
+    sharding = NamedSharding(mesh, P("ray"))
+    x = jax.device_put(density, sharding)
+    dx_rho = jax.device_put(np.cos(density * 3), sharding)
+    reference = jax.jit(render)
+    spatial = jax.jit(lambda y: render(y, column_mesh=mesh))
+    loss, bands = spatial(x)
+    expected = reference(jnp.asarray(density))[1]
+    tol = 2e-8 if double else 1e-4
+    assert jnp.isfinite(loss)
+    for actual, target in zip(bands, expected):
+        for a, b in zip(jnp.moveaxis(actual, -1, 0), jnp.moveaxis(target, -1, 0)):
+            np.testing.assert_allclose(a, b, atol=tol * float(jnp.abs(b).max()))
+    np.testing.assert_allclose(bands[0], bands[2] + bands[3], rtol=tol)
+    if double:
+        assert bands[2].max() > 0
+
+    def objective(y):
+        return spatial(y)[0]
+
+    tangent = jax.jvp(objective, (x,), (dx_rho,))[1]
+    gradient = jax.grad(objective)(x)
+    assert gradient.addressable_shards[0].data.shape == (1, 4, 3)
+    np.testing.assert_allclose(jnp.vdot(gradient, dx_rho), tangent, rtol=tol)
+    h = 1e-4 if double else .005
+    step = h*np.asarray(dx_rho)
+    fd = (reference(density+step)[0] - reference(density-step)[0])/(2*h)
+    np.testing.assert_allclose(tangent, fd, rtol=2e-6 if double else .003)
+    if double:
+        # Singleton-band FFT on a pixel mesh must see complete planes
+        # during both the primal and transpose.
+        old = jax.jit(jax.value_and_grad(
+            lambda y: render(y, ray_mesh=mesh, angle_mesh=mesh, shard_krylov_basis=True)[0]
+        ))
+        value, grad = old(jnp.asarray(density))
+        np.testing.assert_allclose(value, loss, rtol=tol)
+        np.testing.assert_allclose(grad, gradient, atol=tol * float(jnp.abs(gradient).max()))
+    else:
+        with pytest.raises(ValueError, match="float64"):
+            scene = dict(inputs, illumination_source_positions_m=np.array([[dx, dx, dx]]),
+                         illumination_source_luminosity_w_hz=np.array([[1e14]]))
+            prepared = prepare_forward_illumination(cfg, scene, camera=cam)
+            render_forward(cfg, scene, camera=cam, illumination=prepared, column_mesh=mesh)
+    assert jnp.isnan(spatial(x.at[0].set(-1.))[0])
+
+    # Each edge pixel has two hits with different face intensities and
+    # optical depths, plus two misses. All four have equal area.
+    from jaxpolrt import planck_nu
+
+    edge = config_from_mapping(dict(
+        input=dict(cell_size_m=1.),
+        illumination=dict(frequencies_hz=[1e12], temperature_k=14., kappa_abs_m2_kg=1., kappa_sca_m2_kg=0.),
+        observation=dict(output_contrast=True, oblique=dict(
+            image_shape=[2, 1], pixel_size_m=4., subpixels=2, los_direction=[0., 0., -1.], sky_up=[0., 1., 0.],
+        )),
+        run=dict(precision="float64" if double else "float32"),
+    ))
+    unit = float(planck_nu(1e12, 14.)) / 2
+    faces = np.zeros((1, 6, 1, 2))
+    faces[0, 4, 0, 1] = 4 * unit
+    rho = np.broadcast_to(np.array([.2, .2, .7, .7])[None, :, None], (4, 4, 1))
+    fields = dict(density=rho, illumination_boundary_intensity=faces)
+    camera = prepare_forward_camera(edge, fields)
+    lighting = prepare_forward_illumination(edge, fields, camera=camera)
+
+    def pixel(scale):
+        out = render_forward(edge, dict(fields, density=rho*scale), camera=camera,
+                             illumination=lighting, column_mesh=mesh)
+        return jnp.stack([out[key][0, :, 0, 0] for key in (
+            "illumination_boundary_iquv", "illumination_iquv", "illumination_contrast_iquv",
+        )]) / unit
+
+    values, slopes = jax.jvp(jax.jit(pixel), (1.,), (1.,))
+    contrast = (np.exp(-.7) - np.exp(-.2)) / 4
+    slope = (.2*np.exp(-.2) - .7*np.exp(-.7)) / 4
+    for col in range(2):
+        np.testing.assert_allclose(values[:, col], [1., 1.+contrast, contrast], rtol=tol)
+        np.testing.assert_allclose(slopes[:, col], [0., slope, slope], rtol=tol)

@@ -3,8 +3,7 @@
 from math import prod
 from typing import NamedTuple
 
-from jax import checkpoint, lax, shard_map, tree, vmap
-from jax.sharding import NamedSharding, PartitionSpec as P
+from jax import checkpoint, lax, tree, vmap
 import jax.numpy as jnp
 
 from ._parallel import angular_sum
@@ -13,7 +12,7 @@ from .cartesian_rays import RayPaths
 from .rayleigh_slab import _exponential_integrals
 from .streamed_cartesian import (
     _ChordRayTemplate, _GroupedChordRayTemplate, chord_ray_block_from_template,
-    map_sharded_chords, volume_ray_block_from_template, volume_ray_template,
+    map_axis_columns, map_sharded_chords, volume_ray_block_from_template, volume_ray_template,
 )
 
 
@@ -376,7 +375,6 @@ def cartesian_excitation_transport(
 def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, extinction, emission, background,
                     *, total_occupation, cell_mesh=None):
     """Propagate each aligned column once, returning the exact cell means."""
-    n_cells = profile.shape[0]
     n_lines = background.size
     products = () if total_occupation else (2,)
 
@@ -427,21 +425,7 @@ def _integrate_axis(shape, template, batch, profile, quadrature, normalizer, ext
             n_cells, n_lines, *products,
         )
 
-    def sweep(axis):
-        if cell_mesh is None:
-            return along(axis, shape, profile, normalizer, extinction, emission)
-        rt = cell_mesh.axis_names[0]
-        # Only the X sweep needs redistribution to complete columns.
-        spec = P(None, rt) if axis == 0 else P(rt)
-
-        def local(p, norm, alpha, source):
-            dims = p.shape[:3]
-            fields = (x.reshape(-1, x.shape[-1]) for x in (p, norm, alpha, source))
-            means = along(axis, dims, *fields)
-            return means.reshape(*dims, n_lines, *products)
-
-        fields = (x.reshape(*shape, -1) for x in (profile, normalizer, extinction, emission))
-        means = shard_map(local, mesh=cell_mesh, in_specs=spec, out_specs=spec, check_vma=False)(*fields)
-        return lax.with_sharding_constraint(means, NamedSharding(cell_mesh, P(rt))).reshape(n_cells, n_lines, *products)
-
-    return lax.switch(jnp.argmax(jnp.abs(template.direction)), tuple(lambda axis=axis: sweep(axis) for axis in range(3)))
+    fields = (profile, normalizer, extinction, emission)
+    return lax.switch(jnp.argmax(jnp.abs(template.direction)), tuple(
+        lambda axis=axis: map_axis_columns(shape, axis, fields, along, cell_mesh) for axis in range(3)
+    ))

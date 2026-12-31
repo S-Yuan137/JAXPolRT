@@ -142,7 +142,7 @@ def _compact_volume_transport(
 
     def integrate(template, source, incident=None):
         if axis_rule:
-            return scalar_sweep_axis(shape, template, extinction, source, incident)
+            return scalar_sweep_axis(shape, template, extinction, source, incident, cell_mesh=cell_mesh)
         if oblique_sweep:
             return scalar_sweep_oblique(shape, template, extinction, source, incident)
         fields = (extinction[:, None], source)
@@ -216,7 +216,7 @@ def solve_rayleigh_cartesian(
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
 
-    For compact non-axial central chords, cell_mesh distributes material,
+    For compact central chords, cell_mesh distributes material,
     moments and the GMRES basis on X slabs. Supply a 1D mesh dividing
     both X and Y. Keep angle_mesh and oblique_sweep off in this mode.
 
@@ -292,8 +292,8 @@ def solve_rayleigh_cartesian(
     if cell_mesh is not None:
         if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
             raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
-        if paths is not None or axis_rule or oblique_sweep or linear_solver != "gmres":
-            raise ValueError("cell_mesh requires non-axial compact Rayleigh transport and GMRES")
+        if paths is not None or oblique_sweep or linear_solver != "gmres":
+            raise ValueError("cell_mesh requires compact Rayleigh transport and GMRES")
         if any(n % cell_mesh.size for n in shape[:2]):
             raise ValueError("cell_mesh must divide X and Y")
     _angular_rule(directions, angular_weights)

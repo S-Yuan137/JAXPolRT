@@ -743,6 +743,11 @@ def render_forward(
     divide X, Y and the camera partition dimension. The global solver
     redistributes complete columns before the camera map.
 
+    For standalone Rayleigh illumination use column_mesh with X slabs
+    and the ordinary camera and illumination plans. Both X and Y must
+    divide evenly across devices. Use FP64 for stars or oblique ordinates.
+    This mode supports auto or streamed volume geometry and GMRES.
+
     For an oblique view, pass the result of prepare_forward_camera as
     camera. This freezes geometry and allows material fields to be traced.
     Rebuild the camera when the grid spacing, shape or view changes.
@@ -756,6 +761,15 @@ def render_forward(
     model and instrument parameters. Scene-field overrides still take
     precedence when both provide a value.
     """
+    if column_mesh is not None and config.illumination is not None:
+        if not isinstance(column_mesh, Mesh) or len(column_mesh.axis_names) != 1:
+            raise ValueError("column_mesh illumination requires a 1D mesh")
+        if (config.lines or config.dust or config.zeeman or config.illumination.phase_function != "rayleigh"
+                or any(v is not None for v in (column_count, ray_mesh, angle_mesh)) or shard_krylov_basis
+                or isinstance(camera, SlabCamera)):
+            raise ValueError("column_mesh illumination requires Rayleigh alone with an ordinary camera")
+        return _render(config, fields, line_catalogs=line_catalogs, camera=camera, illumination=illumination,
+                       nonlocal_geometry=nonlocal_geometry, parameters=parameters, cell_mesh=column_mesh)
     if column_mesh is not None:
         if any(v is not None for v in (ray_mesh, angle_mesh, illumination)) or shard_krylov_basis:
             raise ValueError("column_mesh requires independent rays without other meshes or illumination")
@@ -945,7 +959,7 @@ def _render_columns(config, fields, catalogs, parameters, mesh, count, camera, n
 
 
 def _render(config, fields, *, line_catalogs, parameters, camera=None, illumination=None, nonlocal_geometry=None,
-            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False, routes=None, solved=None):
+            ray_mesh=None, angle_mesh=None, shard_krylov_basis=False, columns=False, routes=None, solved=None, cell_mesh=None):
     if config.run.precision == "float64" and not jax_config.x64_enabled:
         raise ValueError("float64 requires JAX_ENABLE_X64=1 before rendering")
     dtype = jnp.dtype(config.run.precision)
@@ -1012,7 +1026,7 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
         include_mean = any(line.excitation_radiation == "illumination" for line in config.lines)
         illumination_products, illuminated_views = _render_illumination(
             config.illumination, fields, density, illumination, include_mean_intensity=include_mean,
-            angle_mesh=angle_mesh if full_volume else None, ray_mesh=ray_mesh,
+            angle_mesh=angle_mesh if full_volume else None, ray_mesh=ray_mesh, cell_mesh=cell_mesh,
             shard_krylov_basis=shard_krylov_basis,
         )
         # Traced geometry cannot raise the host errors above. Invalidate
@@ -1039,8 +1053,16 @@ def _render(config, fields, *, line_catalogs, parameters, camera=None, illuminat
         beam = _beam(config.observation, products["pixel_size_m"])
         if beam is not None:
             if ray_mesh is not None:
-                contrast = _beam_planes(contrast, ray_mesh)
-            view["illumination_beam_iquv"] = convolve_stokes_beam(contrast, beam)
+                # Keep the spatial FFT local. Auto-partitioning a singleton
+                # band can otherwise leave the CPU FFT with a tiled layout.
+                rt = ray_mesh.axis_names[-1]
+                spec = P(rt) if contrast.shape[0] % ray_mesh.devices.shape[-1] == 0 else P()
+                view["illumination_beam_iquv"] = shard_map(
+                    convolve_stokes_beam, mesh=ray_mesh, axis_names={rt},
+                    in_specs=(spec, P()), out_specs=spec, check_vma=False,
+                )(contrast, beam)
+            else:
+                view["illumination_beam_iquv"] = convolve_stokes_beam(contrast, beam)
         if not config.observation.output_contrast:
             del view["illumination_contrast_iquv"]
         products.update(view)

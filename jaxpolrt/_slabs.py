@@ -43,8 +43,12 @@ def prepare_slabs(geometry, mesh, dtype):
         raise ValueError("local slab exceeds 32-bit cell indexing")
     layout = NamedSharding(mesh, P(mesh.axis_names[-1]))
 
-    def place(a):
-        return make_array_from_callback(a.shape, layout, a.__getitem__)
+    # A process may own a non-contiguous subset of RT ranks. Data
+    # replicas share the same routing table for a given rank.
+    def rank(index):
+        return index[0].start or 0
+
+    local_ranks = {rank(i) for i in layout.addressable_devices_indices_map((devices,)).values()}
 
     def group(paths):
         nsub, depth = paths.length.shape[-2:]
@@ -53,41 +57,61 @@ def prepare_slabs(geometry, mesh, dtype):
         steps = (size + padding) // (devices*batch)
         dims = (devices, steps, batch, nsub, depth)
 
-        def tiles(x, dtype):
-            value = np.zeros(dims, dtype=dtype)
-            value.reshape(-1, nsub, depth)[:size] = x.reshape(size, nsub, depth)[..., ::-1]
-            return value
+        # Retain the original zero-length slots, but never expand a
+        # full camera to a padded int64 copy just to sort a single tile.
+        def chunk(array, start, count, dtype):
+            flat = array.reshape(size, nsub, depth)
+            part = flat[start:start + count, :, ::-1]
+            if len(part) == count:
+                return part.astype(dtype, copy=False)
+            result = np.zeros((count, nsub, depth), dtype=dtype)
+            result[:len(part)] = part
+            return result
 
-        # Requests include the original zero-length slots, so the same
-        # padding cells are checked as in the unpartitioned camera.
-        ids = tiles(paths.cell_index, np.int64)
+        def ids():
+            for start in range(0, size + padding, batch):
+                yield chunk(paths.cell_index, start, batch, np.int64)
 
         def owner(cells):
             return cells // stride % shape[axis] // width
 
         # Bound the size of each source/destination pair separately from
         # the physical path depth. Repeated cells are sent once per tile.
-        cap = max(np.bincount(owner(np.unique(tile))).max() for row in ids for tile in row)
+        cap = max(np.bincount(owner(np.unique(tile))).max() for tile in ids())
         if devices * cap > np.iinfo(np.int32).max:
             raise ValueError("reduce ray_batch_size for 32-bit tile indexing")
-        send = np.zeros((devices, steps, devices, cap), dtype=np.int32)
-        lookup = np.empty(dims, dtype=np.int32)
-        for dst, row in enumerate(ids):
-            for step, tile in enumerate(row):
-                cells, inverse = np.unique(tile.ravel(), return_inverse=True)
-                owners = owner(cells)
-                # Remove the slab offset and replace the global stride
-                # in dimensions preceding the partitioned axis.
-                prefix, suffix = np.divmod(cells, stride*shape[axis])
-                local = (prefix - owners)*width*stride + suffix
-                order = np.argsort(owners, kind="stable")
-                counts = np.bincount(owners)
-                offsets = np.cumsum(counts) - counts
+        send_shape = (devices, steps, devices, cap)
+        send = {r: np.zeros(send_shape[1:], dtype=np.int32) for r in local_ranks}
+        lookup = {r: np.empty(dims[1:], dtype=np.int32) for r in local_ranks}
+        for i, tile in enumerate(ids()):
+            dst, step = divmod(i, steps)
+            cells, inverse = np.unique(tile.ravel(), return_inverse=True)
+            owners = owner(cells)
+            # Remove the slab offset and replace the global stride
+            # in dimensions preceding the partitioned axis.
+            prefix, suffix = np.divmod(cells, stride*shape[axis])
+            local = (prefix - owners)*width*stride + suffix
+            order = np.argsort(owners, kind="stable")
+            counts = np.bincount(owners)
+            offsets = np.cumsum(counts) - counts
+            for r in local_ranks:
+                if r < len(counts) and counts[r]:
+                    start = offsets[r]
+                    send[r][step, dst, :counts[r]] = local[order[start:start + counts[r]]]
+            if dst in lookup:
                 slot = np.empty_like(order)
                 slot[order] = np.arange(len(order)) - offsets[owners[order]]
-                send[owners, step, dst, slot] = local
-                lookup[dst, step] = (owners*cap + slot)[inverse].reshape(tile.shape)
-        return place(send), place(lookup), place(tiles(paths.length, dtype))
+                lookup[dst][step] = (owners*cap + slot)[inverse].reshape(tile.shape)
+
+        def lengths(index):
+            count = steps * batch
+            return chunk(paths.length, rank(index) * count, count, dtype).reshape(1, *dims[1:])
+
+        return (
+            make_array_from_callback(send_shape, layout, lambda i: send[rank(i)][None]),
+            make_array_from_callback(dims, layout, lambda i: lookup[rank(i)][None]),
+            make_array_from_callback(dims, layout, lengths),
+        )
 
     groups = (camera.paths,) if geometry.depth_groups is None else geometry.depth_groups[:2]
     split, inverse = (0, None) if geometry.depth_groups is None else (

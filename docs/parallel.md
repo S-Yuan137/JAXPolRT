@@ -82,13 +82,63 @@ fits and this traffic dominates. Host preparation still uses the full grid.
 ### Rayleigh moments on spatial slabs
 
 The low-level `solve_rayleigh_cartesian(..., cell_size_m=spacing, cell_mesh=mesh)`
-uses the same centre-chord exchange for open, oblique angular rules.
+uses the same centre-chord exchange for open, oblique angular rules
+and the same complete-column redistribution for signed axial rules.
 Use GMRES with the default tiled transport. Omit explicit paths,
 `angle_mesh`, `shard_krylov_basis` and `oblique_sweep`. All six coherency
 components, the incident term and the implicit transpose use the full
 cloud. The returned moments and material gradients can use the same X
-layout as the material. This option does not distribute the high-level
-illumination camera or change the specialised axial sweep.
+layout as the material.
+
+For a standalone Rayleigh illumination model, supply `column_mesh` to
+**rendering only**. Prepare the ordinary camera and lighting geometry on
+the physical grid. In this mode material is partitioned on X for any
+view. Use a 1D mesh dividing X and Y, without padding. Keep any fixed
+source positions and grid spacing consistent with the prepared scene.
+
+```python
+import jax
+import jax.numpy as jnp
+import numpy as np
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
+from jaxpolrt import prepare_forward_camera, prepare_forward_illumination, render_forward
+
+# cfg has a single oblique camera, a beam and standalone Rayleigh illumination.
+mesh = Mesh(np.asarray(jax.devices()), ("rt",))
+slabs = NamedSharding(mesh, P("rt"))
+camera = prepare_forward_camera(cfg, fields)
+lighting = prepare_forward_illumination(cfg, fields, camera=camera)
+
+def loss(density, scene):
+    out = render_forward(cfg, dict(scene, density=density), camera=camera, illumination=lighting, column_mesh=mesh)
+    scaled = out["illumination_beam_iquv"] * 1e15  # choose a scale for the SI data
+    ok = out["illumination_converged"].all() & out["illumination_camera_valid"].all()
+    return jnp.mean(scaled**2), ok
+
+scene = dict(fields)
+rho = jax.device_put(scene.pop("density"), slabs)
+(value, valid), density_grad = jax.jit(jax.value_and_grad(loss, has_aux=True))(rho, scene)
+```
+
+Use floating material inputs. Place other large XYZ fields on the same
+slabs and use `P(None, "rt")` for band-first volumes. Freeze geometry
+when updating the model. Reject invalid images, solves or nonfinite
+gradients before an update. Only the continuum bands enter this beam
+loss. Velocity receivers belong to spectral lines.
+
+Use GMRES with `volume_geometry="auto"` or FP64 `"streamed"`. Spatial
+placement selects compact paths even for small clouds. FP32 supports
+axial **volume** directions without stars, including oblique cameras.
+Use FP64 for oblique volume directions and point sources. Each slab
+sums its own stellar optical depths. A reduce-scatter delivers the
+total to each target owner before attenuation and direct moment
+injection. Direct detector light is added separately once. Set
+`illumination.ray_batch_size` at least as large as the device count
+when using stars. Material, moment and Krylov fields can stay sharded.
+Camera paths and images can still be replicated, and host preparation
+of spatial boundary stencils scales with angles times cells. Check
+the compiled layout when retaining volume outputs. Mixed line or dust
+models, aligned and Mueller illumination use other layouts.
 
 On four logical CPU devices (JAX 0.12.1, FP64), a 16³ eight-direction
 Rayleigh loss and material gradient with restart 8 used 1.97 MB of
@@ -104,7 +154,7 @@ for a single axial LOS with independent columns. It runs the existing
 dust, LTE, prescribed population and local escape kernels on spatial
 slabs. No cell along a column is split. The photon order, magnetic signs,
 incident boundary and ordered segment updates are unchanged. For oblique cameras see below.
-Multiple views and illumination require other layouts. For nonlocal
+For standalone illumination see [Rayleigh slabs](#rayleigh-moments-on-spatial-slabs). Multiple independent column views require another layout. For nonlocal
 excitation see [spatially distributed excitation](#spatially-distributed-excitation).
 
 Partition the **second sky axis**, which is never reversed. For either
@@ -177,9 +227,32 @@ def observe(padded_fields, camera):
 Pass the prepared camera as a dynamic PyTree argument so its path arrays
 stay sharded. Keep it fixed under differentiation. Rebuild after changing
 the physical grid, camera, precision or mesh. The host still constructs
-the original ray table during preparation. The returned camera retains
+the original ray table during preparation. Routing visits one tile
+at a time for sizing and packing. Each process builds only its owned
+send and lookup shards and supplies lengths by destination through
+JAX callbacks. The returned camera retains
 sharded routes and small static geometry, including the pixel permutation
 when depth grouping is used.
+
+For a fixed 48³ cloud on four logical CPU devices, a 128² FP64 camera
+with nine subrays, depth 96 and 64 pixels per tile used 435 MiB peak
+process RSS versus 663 MiB with full host staging. All three routing
+arrays matched byte for byte. This concerns the slab camera, not the
+ordinary illumination camera. The original path table still costs
+pixels × subrays × depth × (index bytes + length bytes) per host.
+
+For hardware acceptance, first compare a small scene and gradients
+against one device. Scale the solver alone with the fixed 5×3 camera
+in `nonlocal_mesh.py`, then hold the grid fixed and vary image shape
+and subpixels. Record path sizes, preparation RSS, compiled memory,
+allocator peak and collective costs before increasing both dimensions.
+Check available memory before attempting 512³. For multiple hosts
+initialize JAX before device discovery on each rank, as in
+`nonlocal_batch.py --distributed`. The solver example does not initialize
+a cluster. Use a shared, job-private `JAX_COMPILATION_CACHE_DIR` trusted
+by all ranks. Separate cold compilation, a verified cache hit in fresh
+processes, and synchronized in-process warm calls. Check every rank
+and report the slowest.
 
 Each tile requests unique cell indices from each slab. A JAX all-to-all
 exchanges the requested coefficients in fixed-size buffers padded to
@@ -191,7 +264,7 @@ AD sends sensitivities back to cell owners and sums repeated visits.
 Only after native transfer and subpixel averaging are pixels reassembled
 for beam and channel response. Material and local excitation stay on
 slabs. The restrictions for independent columns apply here too.
-Conservative column-density projection and illumination are unsupported. Use `ray_mesh` when replicated material fits
+Conservative column-density projection and illumination are unsupported with this slab camera. Use `ray_mesh` when replicated material fits
 and communication dominates.
 
 After generating the catalogs above, compare with `--auto` (replicated

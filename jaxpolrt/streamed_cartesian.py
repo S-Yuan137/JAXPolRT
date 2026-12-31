@@ -58,12 +58,32 @@ def is_cartesian_axis_rule(directions):
     return bool(np.all(np.isin(directions, (-1, 0, 1))) and np.all(np.count_nonzero(directions, axis=1) == 1))
 
 
-def scalar_sweep_axis(shape, template, extinction, source, incident=None):
+def map_axis_columns(shape, axis, fields, along, mesh):
+    """Apply a whole-column sweep to flattened spatial fields on X slabs."""
+    if mesh is None:
+        return along(axis, shape, *fields)
+    rt = mesh.axis_names[0]
+    # Only the X sweep needs redistribution to complete columns.
+    spec = P(None, rt) if axis == 0 else P(rt)
+
+    def local(*arrays):
+        dims = arrays[0].shape[:3]
+        values = (x.reshape(prod(dims), *x.shape[3:]) for x in arrays)
+        result = along(axis, dims, *values)
+        return result.reshape(*dims, *result.shape[1:])
+
+    arrays = (x.reshape(*shape, *x.shape[1:]) for x in fields)
+    result = jax.shard_map(local, mesh=mesh, in_specs=spec, out_specs=spec, check_vma=False)(*arrays)
+    result = lax.with_sharding_constraint(result, NamedSharding(mesh, P(rt)))
+    return result.reshape(prod(shape), *result.shape[3:])
+
+
+def scalar_sweep_axis(shape, template, extinction, source, incident=None, *, cell_mesh=None):
     """Integrate a scalar-extinction source along each axial column once."""
     half_length = template.length[0].astype(extinction.dtype)
     boundary = None if incident is None else jnp.broadcast_to(incident, source.shape)
 
-    def along(axis):
+    def along(axis, shape, extinction, source, boundary=None):
         reverse = template.direction[axis] < 0
 
         def orient(values):
@@ -100,7 +120,10 @@ def scalar_sweep_axis(shape, template, extinction, source, incident=None):
         return jnp.moveaxis(orient(centres), 0, axis).reshape(source.shape)
 
     axis = jnp.argmax(jnp.abs(template.direction))
-    return lax.switch(axis, tuple(lambda dim=dim: along(dim) for dim in range(3)))
+    fields = (extinction, source) if boundary is None else (extinction, source, boundary)
+    return lax.switch(axis, tuple(
+        lambda dim=dim: map_axis_columns(shape, dim, fields, along, cell_mesh) for dim in range(3)
+    ))
 
 
 def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
