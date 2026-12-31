@@ -300,7 +300,7 @@ def cartesian_excitation_transport(
 
             if cell_mesh is not None:
                 fields = (profile, normalizer, extinction, emission)
-                return map_sharded_chords(grid_shape, angle_geometry, batch, fields, integrate_cells, cell_mesh)
+                return map_sharded_chords(grid_shape, angle_geometry, ray_batch_size, fields, integrate_cells, cell_mesh)
 
             if grouped:
                 # Pack a small group of chords into the ray axis. This

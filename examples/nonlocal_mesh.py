@@ -35,13 +35,14 @@ LADDER = """Demo
 
 
 def prepare(catalog, density, restart=None, *, shard_basis=False, collider="1", channels=33, spectral_batch_size=64,
-            cell_mesh=None, oblique_rule=False):
+            cell_mesh=None, oblique_rule=False, chord_order=1):
     """Prepare only static inputs. Supply the actual material at each step."""
     axes = np.eye(3)
     if oblique_rule:
         axes = np.array([[1., .4, -.6], [.8, -1., .3], [.2, .1, 1.]])
         axes /= np.linalg.norm(axes, axis=1, keepdims=True)
-    rule = dict(velocity_min_m_s=-800., velocity_max_m_s=800., channels=channels,
+    rule = dict(chord_order=chord_order, chord_layout="grouped" if chord_order > 1 else "compact",
+                velocity_min_m_s=-800., velocity_max_m_s=800., channels=channels,
                 spectral_batch_size=spectral_batch_size,
                 directions=np.concatenate((axes, -axes)).tolist(),
                 weights_sr=[4 * np.pi / 6] * 6, ray_batch_size=16)
@@ -88,6 +89,7 @@ def main():
     parser.add_argument("--shard-basis", action="store_true", help="use distributed row GMRES with restart 8")
     parser.add_argument("--cells", type=int, help="spatially shard an N cubed grid over a 1D mesh")
     parser.add_argument("--oblique-rule", action="store_true", help="use six non-axial excitation directions")
+    parser.add_argument("--chord-order", type=int, default=1, help="within-cell quadrature order (1 to 6)")
     args = parser.parse_args()
     shard = args.shard_basis
     mesh = Mesh(np.array(jax.devices()), ("rt",))
@@ -104,10 +106,11 @@ def main():
     with TemporaryDirectory() as folder:
         catalog = Path(folder) / "demo.dat"
         catalog.write_text(LADDER, encoding="utf-8")
+        options = dict(oblique_rule=args.oblique_rule, chord_order=args.chord_order)
         if args.cells:
-            predict, camera = prepare(catalog, fields["density"], restart=8, cell_mesh=mesh, oblique_rule=args.oblique_rule)
+            predict, camera = prepare(catalog, fields["density"], restart=8, cell_mesh=mesh, **options)
         else:
-            predict = prepare(catalog, fields["density"], restart=8 if shard else None, shard_basis=shard, oblique_rule=args.oblique_rule)
+            predict = prepare(catalog, fields["density"], restart=8 if shard else None, shard_basis=shard, **options)
 
     if args.cells:
         cells = NamedSharding(mesh, P("rt"))

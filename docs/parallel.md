@@ -22,8 +22,10 @@ Use them for correctness, not as a GPU speed estimate.
 For one large cloud, pass a **1D** mesh to
 `solve_nonlocal_cartesian(..., cell_mesh=mesh)` or use
 `render_forward(..., column_mesh=mesh, nonlocal_geometry=geometry, ...)`.
-Prepare the excitation geometry on the physical grid. Use fixed directions, cell spacing, compact
-central chords (order 1) and an explicit `krylov_restart`. Row basis partitioning is automatic.
+Prepare excitation geometry on the physical grid. Use fixed directions,
+regular scalar or XYZ spacing, and an explicit `krylov_restart`. Row basis
+partitioning is automatic. Cell properties can vary freely. Different
+widths within one coordinate axis are unsupported.
 Leave `angle_mesh`, `ray_mesh` and `shard_krylov_basis` unset.
 X, Y and the camera partition dimension must divide evenly across devices.
 Do not pad the cloud with repeated cells. These would change the radiation.
@@ -40,13 +42,26 @@ in its own slab layout. Keep oblique routes as dynamic JIT inputs.
 For oblique quadrature each direction uses a permutation of complete
 XY rows, with the larger absolute direction component in cell units as
 the row coordinate. Subtracting the floored transverse drift from the
-column index groups cells by ray intercept. Each device exchanges one
-neighboring strip on either side. Only storage wraps around. The original
-open-grid path template still sets segment lengths and terminates rays
-at the cloud surface. No interpolation or full path table is required.
-For a strip of width W the two extra columns add 2/W to its field
-storage. Narrow strips can eliminate the capacity advantage. Explicit
-path tables and off-centre chord quadratures require other layouts.
+column index groups cells by ray intercept. Only storage wraps around.
+The original open-grid path template still sets segment lengths and
+terminates rays at the cloud surface. No interpolation or full path
+table is required.
+
+For a centre chord the transverse displacement from an upstream cell
+centre is bounded by (1 + |slope|)/2 in cell units. An off-centre chord
+adds at most the same displacement in the target. Since |slope| ≤ 1,
+subtracting the two floored row shifts leaves an integer difference
+of at most one or two columns respectively. A strip of width W thus
+needs 2/W or 4/W extra field storage. Off-centre rules require at least
+two cells per device in both X and Y.
+
+For `chord_order > 1`, use `chord_layout="grouped"` to exchange halos once
+per direction and spectral tile. Each chord keeps its own entry point,
+half length, upstream segments and volume weight. The original
+`"compact"` layout also works but repeats exchanges per chord. At the
+low level pass the three outputs of `prepare_chord_quadrature` as
+`directions`, `angle_weights`, `paths` and omit `cell_size_m`. Explicit
+per-cell path tables remain unsupported with `cell_mesh`.
 
 The [two-transition example](../examples/nonlocal_mesh.py) differentiates
 a beam and receiver loss through an oblique camera with respect to both
@@ -54,15 +69,33 @@ log abundance and the full density grid. It prints compiled memory estimates,
 collective site counts, first and repeated execution times and local shapes.
 
 ```sh
-JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16 --oblique-rule
+JAX_NUM_CPU_DEVICES=4 JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 8 --oblique-rule --chord-order 2
 # Hardware acceptance on four visible GPUs
-JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 16 --oblique-rule
+JAX_PLATFORMS=cuda JAX_ENABLE_X64=1 python examples/nonlocal_mesh.py --cells 8 --oblique-rule --chord-order 2
 ```
 
 Check finite gradients, global balance, loss and gradient agreement with
 one device and local slab shapes. Redistribution adds communication per
 spectral tile and per iteration. Prefer angular parallelism if material
 fits and this traffic dominates. Host preparation still uses the full grid.
+
+### Rayleigh moments on spatial slabs
+
+The low-level `solve_rayleigh_cartesian(..., cell_size_m=spacing, cell_mesh=mesh)`
+uses the same centre-chord exchange for open, oblique angular rules.
+Use GMRES with the default tiled transport. Omit explicit paths,
+`angle_mesh`, `shard_krylov_basis` and `oblique_sweep`. All six coherency
+components, the incident term and the implicit transpose use the full
+cloud. The returned moments and material gradients can use the same X
+layout as the material. This option does not distribute the high-level
+illumination camera or change the specialised axial sweep.
+
+On four logical CPU devices (JAX 0.12.1, FP64), a 16³ eight-direction
+Rayleigh loss and material gradient with restart 8 used 1.97 MB of
+compiler-estimated temporary storage per device versus 2.93 MB with
+angular and basis sharding. Warm calls took 3.05–3.80 s versus
+1.26–1.56 s. Use this layout for capacity. Measure compilation,
+collective costs and peak memory on the intended hardware.
 
 ## Large axial clouds
 

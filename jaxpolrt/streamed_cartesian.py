@@ -383,16 +383,26 @@ def volume_point_source_block(shape, cell_size, source_grid_position, start, bat
 
 
 def map_sharded_chords(shape, template, batch, fields, integrate, mesh):
-    """Group central chords by discrete intercept, without interpolation.
+    """Group compact chords by discrete intercept, without interpolation.
 
     Each field has shape (cells, features). The callback receives local
     RayPaths, local target IDs and the fields including their halo. It
     returns a block with target axis first. Zero-length indices are
-    unspecified. Only the compact volume_ray_template rule is supported.
+    unspecified. Chords sharing a direction exchange their fields once.
     """
     rt = mesh.axis_names[0]
-    speed = template.direction / template.spacing
-    dtype = template.offsets.dtype
+    grouped = isinstance(template, _GroupedChordRayTemplate)
+    geometry = template.chords if grouped else template
+    if isinstance(geometry, _ChordRayTemplate):
+        representative = jax.tree.map(lambda x: x[0], geometry) if grouped else geometry
+        speed = jnp.where(representative.forward, representative.advance, -representative.advance)
+        trace = chord_ray_block_from_template
+        radius = 2
+    else:
+        speed = template.direction / template.spacing
+        trace = volume_ray_block_from_template
+        radius = 1
+    dtype = geometry.offsets.dtype
 
     def sweep(along):
         across = 1 - along
@@ -421,12 +431,14 @@ def map_sharded_chords(shape, template, batch, fields, integrate, mesh):
             # centre displacement differs from slope * axial displacement
             # by at most (1 + abs(slope))/2. Flooring both row shifts thus
             # leaves an integer intercept difference in {-1, 0, 1}.
+            # Off-centre rays can also shift within the target by half a
+            # cell in each coordinate. The bound doubles before flooring.
             def halo(x):
                 def neighbor(edge, step):
                     pairs = [(i, (i + step) % mesh.size) for i in range(mesh.size)]
                     return lax.ppermute(edge, rt, pairs)
 
-                x = jnp.concatenate((neighbor(x[:, -1:], 1), x, neighbor(x[:, :1], -1)), axis=1)
+                x = jnp.concatenate((neighbor(x[:, -radius:], 1), x, neighbor(x[:, :radius], -1)), axis=1)
                 return x.reshape(-1, x.shape[-1])
 
             padded = tuple(map(halo, arrays))
@@ -438,16 +450,30 @@ def map_sharded_chords(shape, template, batch, fields, integrate, mesh):
                 transverse = (start + col + shift[row]) % width
                 x, y = (row, transverse) if along == 0 else (transverse, row)
                 target = (x * shape[1] + y) * nz + z
-                rays = volume_ray_block_from_template(shape, template, target, block, fields[0].dtype)
-                upstream = row[:, None] + template.offsets[:, along]
-                delta = template.offsets[:, across] + shift[row, None] - shift[upstream]
-                column = col[:, None] + 1 + delta
-                indices = ((upstream * (span + 2) + column) * nz + z[:, None] + template.offsets[:, 2])
-                # Fail closed on any active out-of-halo segment, including
-                # an unexpected floating point crossing tie.
-                missing = (rays.length > 0) & ((column < 0) | (column >= span + 2))
-                values = integrate(RayPaths(indices, rays.length), indices[:, 0], *padded)
-                return jnp.where(jnp.any(missing), jnp.nan, values)
+
+                def one(chord):
+                    offsets = chord.offsets
+                    if isinstance(chord, _ChordRayTemplate):
+                        offsets = jnp.where(chord.forward, -offsets, offsets)
+                        offsets = jnp.pad(offsets, ((1, 0), (0, 0)))  # target half chord
+                    rays = trace(shape, chord, target, block, fields[0].dtype)
+                    upstream = row[:, None] + offsets[:, along]
+                    delta = offsets[:, across] + shift[row, None] - shift[upstream]
+                    column = col[:, None] + radius + delta
+                    indices = ((upstream * (span + 2 * radius) + column) * nz + z[:, None] + offsets[:, 2])
+                    # Fail closed on any active out-of-halo segment, including
+                    # an unexpected floating point crossing tie.
+                    missing = (rays.length > 0) & ((column < 0) | (column >= span + 2 * radius))
+                    values = integrate(RayPaths(indices, rays.length), indices[:, 0], *padded)
+                    return jnp.where(jnp.any(missing), jnp.nan, values)
+
+                if not grouped:
+                    return one(geometry)
+                # Keep only the per-target products for this tile. The
+                # varying entrance points and segment lengths stay distinct.
+                means = lax.map(jax.checkpoint(one), geometry)
+                return jnp.tensordot(template.probabilities.astype(means.dtype), means, axes=1,
+                                     precision=lax.Precision.HIGHEST)
 
             ids = jnp.minimum(jnp.arange(size + (-size) % block, dtype=dtype), size - 1)
             result = lax.map(jax.checkpoint(tile), ids.reshape(-1, block))

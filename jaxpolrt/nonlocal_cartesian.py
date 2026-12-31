@@ -77,7 +77,7 @@ def solve_nonlocal_cartesian(
     additional communication for lower per-device storage.
 
     Alternatively, cell_mesh partitions the state and row basis over X.
-    Use a 1D mesh dividing X and Y, cell_size_m, central chords and an
+    Use a 1D mesh dividing X and Y, compact chords and an
     explicit krylov_restart. Axial rules use complete columns. Oblique
     directions exchange halo cells after grouping by ray intercept.
 
@@ -218,8 +218,10 @@ def solve_nonlocal_cartesian(
     if cell_mesh is not None:
         if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
             raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
-        if paths is not None or krylov_restart is None:
-            raise ValueError("cell_mesh requires compact cell_size_m geometry and krylov_restart")
+        if (paths is not None and not chord_template) or krylov_restart is None:
+            raise ValueError("cell_mesh requires compact chords and krylov_restart")
+        if chord_template and min(density.shape[:2]) < 2 * cell_mesh.size:
+            raise ValueError("cell_mesh off-centre chords require two X and Y cells per device")
         if any(n % cell_mesh.size for n in density.shape[:2]):
             raise ValueError("cell_mesh must divide the X and Y dimensions")
     if shard_krylov_basis and (angle_mesh is None or krylov_restart is None):
