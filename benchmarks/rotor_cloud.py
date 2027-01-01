@@ -1,0 +1,82 @@
+"""CO polarization through an oblique chord of a moving rectangular cloud."""
+
+from pathlib import Path
+import sys
+
+import jax
+import numpy as np
+from scipy.constants import c, h, k
+from scipy.linalg import expm
+
+from benchmarks.rotor_co import TEMP, WIDTH, catalog, mixing
+from jaxpolrt import (SharedSpectrum, cell_center_ray_paths, formal_solve, rotor_line_coefficients,
+                      rotor_rate_table, shared_frequency_grid, solve_nonlocal_cartesian, trace_cartesian_rays)
+
+
+def unit(x):
+    return x/np.linalg.norm(x)
+
+
+def cloud(data, order):
+    f, a, rates = data
+    shape = (2, 2, 2)
+    spacing = np.array([1., 1.5, 2.])*2e13
+    x, y, z = np.indices(shape)-.5
+    hydrogen = 2.1e9*(1+.5*x+.3*y-.4*z)
+    co = 1e-4*hydrogen
+    velocity = np.stack([120*y, -120*x, 350*z], -1)
+    field = unit([1., 2., -.5])
+    mu, w = np.polynomial.legendre.leggauss(order)
+    phi = np.arange(2*order)*np.pi/order
+    rays = np.array([[np.sqrt(1-t*t)*np.cos(p), np.sqrt(1-t*t)*np.sin(p), t]
+                     for t in mu for p in phi])
+    paths = cell_center_ray_paths(shape, spacing, rays)
+    spectrum = SharedSpectrum(*shared_frequency_grid(f, 10*WIDTH, .4*WIDTH))
+
+    @jax.jit
+    def solve(down):
+        return solve_nonlocal_cartesian(
+            *rotor_rate_table(f, a, down, mixing(down, 1.)), co, WIDTH, TEMP,
+            velocity_m_s=velocity, dipole_axis=field, shared_spectrum=spectrum, lines_per_node=8,
+            directions=rays, angle_weights=np.repeat(w, len(phi)), paths=paths,
+            background_temperature_k=2.73, tolerance=1e-10)
+
+    result = solve(hydrogen[..., None, None]*rates)
+    assert result.converged
+    # Build a right-handed sky basis, then traverse from the CMB to the observer.
+    n = unit([.35, -.22, 1.])
+    ey = unit(np.cross(n, [1., 0., 0.]))
+    axis = np.array([np.cross(ey, n), ey, n])@field
+    idx, ds = trace_cartesian_rays(shape, spacing, spacing*[1.6, .7, 2.], n)
+    idx, ds = idx[ds > 0][::-1], ds[ds > 0][::-1]
+    densities = (result.fractions*co[..., None]).reshape(-1, 10)[idx]
+    matrix, emission = rotor_line_coefficients(densities, f, a, axis)
+    shift = velocity.reshape(-1, 3)[idx]@n
+    nodes = (f[:, None]*(1+np.linspace(-4., 4., 33)*WIDTH/c)).ravel()
+    dv = (nodes[:, None]-f)*c/f
+    profile = np.exp(-.5*((dv[:, None, :]-shift[:, None])/WIDTH)**2)*c/(f*WIDTH*np.sqrt(2*np.pi))
+    K = np.einsum('vdl,dlij->vdij', profile, matrix)
+    j = np.einsum('vdl,dli->vdi', profile, emission)
+    sky = np.zeros((len(nodes), 4))
+    sky[:, 0] = 2*h*nodes**3/c**2/np.expm1(h*nodes/(k*2.73))
+    stokes = np.asarray(jax.vmap(formal_solve, in_axes=(0, 0, None, 0))(K, j, ds, sky))
+    # Independent affine matrix exponential on the frozen coefficients.
+    expected = sky.copy()
+    for i, length in enumerate(ds):
+        op = np.zeros((len(nodes), 5, 5))
+        op[:, :4, :4] = -K[:, i]
+        op[:, :4, 4] = j[:, i]
+        step = expm(length*op)
+        expected = np.einsum('vij,vj->vi', step[:, :4, :4], expected)+step[:, :4, 4]
+    error = np.max(abs(stokes-expected)/expected[:, :1])
+    assert error < 1e-11
+    linear = (stokes[:, 1:3]/stokes[:, :1]).reshape(3, -1, 2)
+    print(order, len(ds), error, linear[:, 16])
+    return linear
+
+
+if __name__ == "__main__":
+    jax.config.update("jax_enable_x64", True)
+    data = catalog(Path(sys.argv[1]))
+    coarse, medium, fine = [cloud(data, n) for n in (16, 24, 32)]
+    print("maximum angular changes", np.max(abs(coarse-medium)), np.max(abs(medium-fine)))

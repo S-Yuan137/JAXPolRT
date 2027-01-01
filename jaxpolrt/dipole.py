@@ -1,6 +1,7 @@
-"""Unresolved J=1 -> 0 electric dipole in the rapid precession limit."""
+"""Unresolved electric dipole ladders in the rapid precession limit."""
 
 import jax.numpy as jnp
+import numpy as np
 
 from ._constants import _BOLTZMANN_CONSTANT, _PLANCK_CONSTANT
 from .molecular import population_line_coefficients
@@ -28,6 +29,77 @@ def dipole_rate_table(frequency_hz, einstein_a_s, collision_down_s, redistributi
             jnp.stack([a, a]), matrix.reshape(*down.shape, 3, 3))
 
 
+def _rotor_layout(count):
+    """Static |m| indices and grouped squared dipole matrix elements."""
+    if count < 1:
+        raise ValueError("require at least J=1")
+    j, m = np.tril_indices(count+1)
+    weight = np.where(m == 0, 1., 2.)
+    upper, lower = np.where((j[:, None] == j+1) & (abs(m[:, None]-m) <= 1))
+    ju, mu, ml = j[upper], m[upper], m[lower]
+    q = mu-ml
+    # (2J+1) times the squared Wigner 3j symbol, per initial m.
+    strength = np.where(q == 0, ju**2-mu**2, (ju+q*mu)*(ju+q*mu-1)/2)/(ju*(2*ju-1))
+    # From m=0 the two signed sigma branches end in the same group.
+    strength *= np.where((mu == 0) & (ml == 1), 2, 1)
+    return j, m, weight, upper, lower, strength, ju-1, abs(q)
+
+
+def rotor_rate_table(frequency_hz, einstein_a_s, collision_down_s, redistribution_s):
+    """Expand a contiguous J=0..L linear rotor into grouped |m| states.
+
+    Pass the unpacked result to solve_nonlocal_cartesian with dipole_axis.
+    The two length-L vectors start with 1 -> 0. Energies are cumulative
+    photon energies. Downward rates end in (L+1,L+1), indexed by J, J'.
+    A transition into J' redistributes uniformly over its signed m' states.
+    Specify a rate per distinct ordered m,m' pair within J, either scalar
+    or ending in a length-L axis (J=1..L). All rates are in s^-1.
+    """
+    f, a, down, mix = map(jnp.asarray, (frequency_hz, einstein_a_s, collision_down_s, redistribution_s))
+    if f.ndim != 1 or a.shape != f.shape or down.shape[-2:] != (f.size+1, f.size+1):
+        raise ValueError("expected one frequency and A per adjacent pair and a square rotational rate table")
+    if mix.ndim and mix.shape[-1] not in (1, f.size):
+        raise ValueError("redistribution_s must broadcast to a final axis for J=1..L")
+    if any(jnp.iscomplexobj(x) for x in (f, a, down, mix)):
+        raise ValueError("rotor data must be real")
+    j, m, g, u, l, strength, line, _ = _rotor_layout(f.size)
+    energies = jnp.pad(jnp.cumsum(f*(_PLANCK_CONSTANT/_BOLTZMANN_CONSTANT)), (1, 0))
+    mix = jnp.broadcast_to(mix, (*mix.shape[:-1], f.size))
+    # Each final group has g signed states. Store one triangle of the
+    # symmetric mixing terms so detailed balance creates the reverse once.
+    target = (j[:, None] == j) & (m[:, None] > m)
+    transfer = down[..., j[:, None], j]*(g/(2*j+1))
+    mixing = mix[..., np.maximum(j-1, 0)]*g
+    rates = jnp.where(target, mixing[..., None, :], transfer)
+    valid = jnp.all(jnp.triu(down) == 0) & jnp.all(jnp.diff(f) > 0)
+    valid &= jnp.all(jnp.isfinite(mix) & (mix >= 0))
+    return (energies[j], jnp.asarray(g), jnp.asarray(u), jnp.asarray(l), f[line],
+            a[line]*strength, jnp.where(valid, rates, jnp.nan))
+
+
+def rotor_line_coefficients(level_density_m3, frequency_hz, einstein_a_s, field_axis):
+    """Integrated K and j for a grouped linear rotor in the observer frame.
+
+    Use the same inputs and basis as dipole_line_coefficients, with number
+    densities in increasing (J, |m|) order. The axis preceding Stokes axes
+    indexes lines in increasing J. Multiply each line by its own Hz^-1
+    profile before summing over the line axis.
+    """
+    x, f, a, axis = map(jnp.asarray, (level_density_m3, frequency_hz, einstein_a_s, field_axis))
+    if f.ndim != 1 or a.shape != f.shape or axis.shape != (3,):
+        raise ValueError("expected matching line vectors and a single observer-frame field axis")
+    j, _, g, u, l, strength, line, polarization = _rotor_layout(f.size)
+    if x.shape[-1:] != j.shape:
+        raise ValueError("wrong grouped population count")
+    alpha, source = population_line_coefficients(x[..., l], x[..., u], g[u]/g[l], f[line], a[line]*strength)
+
+    def group(values):
+        grouped = jnp.zeros((*values.shape[:-1], f.size, 2), values.dtype)
+        return grouped.at[..., line, polarization].add(values)
+
+    return _mode_coefficients(group(alpha), group(source), axis)
+
+
 def _dipole_modes(mu2):
     """Rows parallel/perpendicular, columns pi/combined sigma."""
     parallel = jnp.stack([3*(1-mu2), 1.5*mu2], -1)
@@ -48,6 +120,10 @@ def dipole_line_coefficients(level_density_m3, frequency_hz, einstein_a_s, field
         raise ValueError("expected three grouped populations and one unit field vector")
     alpha, source = population_line_coefficients(
         density[..., :1], density[..., 1:], jnp.array([1., 2.]), frequency_hz, einstein_a_s)
+    return _mode_coefficients(alpha, source, axis)
+
+
+def _mode_coefficients(alpha, source, axis):
     x, y, z = axis
     modes = _dipole_modes(z*z)
     valid = jnp.abs(axis@axis - 1) <= 1e-10

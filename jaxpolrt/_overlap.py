@@ -59,7 +59,7 @@ def shared_frequency_grid(frequency_hz, half_width_m_s, spacing_m_s):
 
 
 def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, variance,
-                     frequency, line_density, bath, active, external, capacity, dipole_axis=None):
+                     frequency, line_density, bath, active, external, capacity, dipole_axis=None, polarization=None):
     nodes, weights, dust, temperature = spectrum
     dust = jnp.broadcast_to(dust, (*shape, nodes.size)).reshape(-1, nodes.size)
     temperature = jnp.broadcast_to(temperature, shape).reshape(-1, 1)
@@ -128,7 +128,11 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
         mu2 = (angles @ axis)**2
         # An isotropic incident field must pump all three m states equally.
         valid &= jnp.abs((angular / angular.sum()) @ mu2 - 1/3) <= 1e-10
-        modes = _dipole_modes(mu2).reshape(-1, 1, 2, 1)
+        if frequency.size > 2:
+            # Quadrupolar incidence times dipole projection is quartic.
+            valid &= jnp.abs((angular / angular.sum()) @ (mu2**2) - 1/5) <= 1e-10
+        modes = _dipole_modes(mu2)[..., polarization].reshape(-1, 1, frequency.size)
+        modes = gather(modes)
         coefficients = jnp.repeat(coefficients, 2, axis=0) * modes
         projection = jnp.repeat(projection, 2, axis=0) * (modes / 2)
         paths = tuple(jnp.repeat(x, 2, axis=0) for x in paths)

@@ -1,5 +1,7 @@
 # Magnetic alignment of an isolated J = 1 → 0 line
 
+See [rotational alignment](rotor.md) for multiple rotational levels and the four-level PyRaTE comparison.
+
 This opt-in Python model solves non-LTE populations and polarized transfer
 together for one electric dipole. Use it when Larmor precession is much
 faster than radiative, stimulated and collisional relaxation, and magnetic
@@ -120,6 +122,6 @@ provide a published scale check. Their p has the opposite sign to Q/I
 for x parallel to projected B. Reading the log plot near mean depth
 1.35 gives roughly 11%, 4.5%, 0.67% absolute polarization versus
 9.86%, 4.37%, 0.66% in the independent infinite-flow calculation.
-This is a visual comparison to published markers. No PyRaTE or PORTAL
+This is a visual comparison to published markers. For this two-level test no PyRaTE or PORTAL
 executable was run. The tight numerical checks above use the stated
 two-level parameters and independently implemented equations.

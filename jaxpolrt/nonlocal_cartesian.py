@@ -1,5 +1,6 @@
 """Steady scalar molecular excitation with non-local Cartesian transport."""
 
+from math import isqrt
 from operator import index
 from typing import NamedTuple
 
@@ -12,6 +13,7 @@ from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from ._overlap import SharedSpectrum, shared_transport
 from ._velocity import covariance_field
 from .cartesian_rays import RayPaths
+from .dipole import _rotor_layout
 from .excitation import (
     _collision_rates, _convergence_multiplier, _level_indices, _normalized_generator, _population_balance_error,
     _rate_scale, _solve_implicit_krylov, _valid_material,
@@ -126,8 +128,8 @@ def solve_nonlocal_cartesian(
     Alternatively to velocity channels, pass a SharedSpectrum with explicit
     centre paths for full line overlap and thermal dust pumping. This
     float64 mode uses ordinary Lambda iteration without batching or meshes.
-    With dipole_rate_table, specify a uniform unit dipole_axis to solve
-    the two linear modes of an unresolved strong-field J=1 -> 0 line.
+    With dipole_rate_table or rotor_rate_table, specify a uniform unit dipole_axis to solve
+    the two linear modes of an unresolved strong-field ladder.
     See docs/dipole.md for the required symmetry and rate assumptions.
     Optional external_intensity adds unpolarized incident intensity in
     W m^-2 Hz^-1 sr^-1 per shared node or (direction, node). Set static lines_per_node to bound
@@ -179,8 +181,6 @@ def solve_nonlocal_cartesian(
         dipole_axis = jnp.asarray(dipole_axis)
         if shared_spectrum is None or dipole_axis.shape != (3,) or jnp.iscomplexobj(dipole_axis):
             raise ValueError("dipole_axis requires a real unit vector and shared_spectrum")
-        if lines_per_node is not None:
-            raise ValueError("omit lines_per_node for the isolated dipole")
     if shared_spectrum is None and (external_intensity is not None or lines_per_node is not None):
         raise ValueError("external_intensity and lines_per_node require shared_spectrum")
     if shared_spectrum is not None:
@@ -380,21 +380,36 @@ def solve_nonlocal_cartesian(
     collision = collision / scale[:, None, None]
     a_rate = einstein_a / scale[:, None]
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
+    polarization = None
     if dipole_axis is not None:
-        if n_levels != 3 or frequency.size != 2:
-            raise ValueError("dipole_axis requires dipole_rate_table")
-        material_valid &= jnp.all(weights == jnp.array([1., 1., 2.]))
-        material_valid &= jnp.all(upper == jnp.array([1, 2])) & jnp.all(lower == 0)
-        material_valid &= (frequency[0] == frequency[1]) & (einstein_a[0] == einstein_a[1])
-        gap = frequency[0]*(_PLANCK_CONSTANT/_BOLTZMANN_CONSTANT)
-        material_valid &= (energies[1] == energies[2]) & (einstein_a[0] > 0)
-        material_valid &= jnp.abs((energies[1]-energies[0])-gap) <= 1e-10*gap
-        material_valid &= jnp.all(down[:, 1, 0] == down[:, 2, 0])
+        count = (isqrt(8*n_levels+1)-3)//2
+        j, m, g, u, l, strength, _, polarization = _rotor_layout(count)
+        if n_levels != len(j) or frequency.size != len(u):
+            raise ValueError("dipole_axis requires dipole_rate_table or rotor_rate_table")
+        material_valid &= jnp.all(weights == g) & jnp.all(upper == u) & jnp.all(lower == l)
+        gap = frequency*(_PLANCK_CONSTANT/_BOLTZMANN_CONSTANT)
+        material_valid &= jnp.all(jnp.abs((energies[u]-energies[l])-gap) <= 1e-10*gap)
+        # Within each J, every upper |m| group must have the same total A.
+        total = jnp.zeros(n_levels, dtype=dtype).at[u].add(einstein_a)
+        expected = total[u-m[u]]*strength
+        material_valid &= jnp.all((expected > 0) & (jnp.abs(einstein_a-expected) <= 1e-10*expected))
+        first = j*(j+1)//2
+        material_valid &= jnp.all(energies == energies[first])
+        # Interlevel collisions populate each signed target equally.
+        by_state = down/g
+        reference = down[:, first[:, None], first]
+        material_valid &= jnp.all((j[:, None] <= j) | (by_state == reference))
+        if count > 1:
+            # For each J the (|m|=1 -> 0) rate is the per-pair mixing rate.
+            mix = down[:, first+1, first]
+            same = j[:, None] == j
+            expected_mix = jnp.where(m[:, None] > m, mix[:, :, None], 0)
+            material_valid &= jnp.all(~same | (by_state == expected_mix))
     if shared_spectrum is not None:
         exchange, coverage_min, coverage_max, resolved_geometry = shared_transport(
             SharedSpectrum(*(x.astype(dtype) for x in shared_spectrum)), shape, paths, angles, angular,
             width, velocity, variance, frequency, line_density, bath, ~empty, external.astype(dtype), lines_per_node,
-            dipole_axis,
+            dipole_axis, polarization,
         )
     else:
         exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(

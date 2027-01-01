@@ -16,6 +16,7 @@ Use the forward workflow for a complete scene calculation. Use the array APIs to
 | [Three-dimensional molecular excitation](nonlocal_cartesian.md) | Statistical equilibrium, angular and spectral quadrature, convergence, differentiation and solver configuration. |
 | [Overlapping lines and FIR pumping](oh_fir.md) | Shared-frequency excitation, HCN and OH benchmarks. |
 | [Magnetic alignment of a J = 1 → 0 line](dipole.md) | Rapid precession, polarized feedback and angular tests. |
+| [CO rotational alignment](rotor.md) | Multiple J levels, magnetic sublevels, PyRaTE comparison and oblique spectra. |
 | [Tabulated Mueller scattering](mueller_cartesian.md) | Optical table conventions, angular conservation, the transport equation and the Python API. |
 | [Aligned electric-dipole transport](aligned_dipole.md) | Grain-frame optics, anisotropic absorption, retardance and multiple scattering. |
 | [Scattering numerical design](scattering_scalability.md) | Residuals, weak physical responses, cell-scale trapping and path storage. |
