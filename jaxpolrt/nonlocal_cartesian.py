@@ -5,17 +5,19 @@ from typing import NamedTuple
 
 from jax import Array, lax
 import jax.numpy as jnp
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED
+from ._velocity import covariance_field
 from .cartesian_rays import RayPaths
 from .excitation import (
     _collision_rates, _convergence_multiplier, _level_indices, _normalized_generator, _population_balance_error,
     _rate_scale, _solve_implicit_krylov, _valid_material,
 )
 from .nonlocal_excitation import _photon_background
-from .nonlocal_transport import cartesian_excitation_transport
-from .streamed_cartesian import is_cartesian_axis_rule
+from .nonlocal_transport import _TranslatedRayPaths, cartesian_excitation_transport
+from .streamed_cartesian import _ChordRayTemplate, _GroupedChordRayTemplate, is_cartesian_axis_rule
 
 
 class NonlocalCartesianSolution(NamedTuple):
@@ -44,21 +46,40 @@ def solve_nonlocal_cartesian(
     *,
     velocity_m_s: ArrayLike = 0.0,
     velocity_variance_m2_s2: ArrayLike | None = None,
+    velocity_covariance_m2_s2: ArrayLike | None = None,
     channel_velocity_m_s: ArrayLike,
     directions: ArrayLike,
     angle_weights: ArrayLike,
-    paths: RayPaths | None = None,
+    paths: RayPaths | _TranslatedRayPaths | _ChordRayTemplate | _GroupedChordRayTemplate | None = None,
     cell_size_m: ArrayLike | None = None,
     background_temperature_k: ArrayLike = 2.725,
     tolerance: float | None = None,
     max_iterations: int = 500,
     linear_tolerance: float | None = None,
     linear_max_iterations: int = 16,
+    krylov_restart: int | None = None,
     ray_batch_size: int = 64,
     spectral_batch_size: int = 64,
     minimum_profile_coverage: float = 0.995,
+    angle_mesh: Mesh | None = None,
+    cell_mesh: Mesh | None = None,
+    shard_krylov_basis: bool = False,
 ) -> NonlocalCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
+
+    With a static 1D or (data, rt) JAX angle_mesh, each device transports
+    a subset of directions through the entire cloud. Their weighted sums
+    are combined inside each residual evaluation and its derivatives.
+    Pass replicated material arrays. Geometry validation, profile coverage
+    and the population and Krylov vectors remain global. With an explicit
+    krylov_restart and angle_mesh, shard_krylov_basis=True partitions
+    each stored Arnoldi vector for implicit derivatives. This trades
+    additional communication for lower per-device storage.
+
+    Alternatively, cell_mesh partitions the state and row basis over X.
+    Use a 1D mesh dividing X and Y, compact chords and an
+    explicit krylov_restart. Axial rules use complete columns. Oblique
+    directions exchange halo cells after grouping by ray intercept.
 
     For diagonal accelerated Lambda iteration see Rybicki & Hummer (1991),
     A&A 245, 171. The central-chord integration used here and the independent
@@ -70,21 +91,28 @@ def solve_nonlocal_cartesian(
     using the level energies in K. ``sigma_velocity_m_s`` is the thermal
     plus microturbulent Gaussian standard deviation. An optional diagonal
     velocity variance, in m^2/s^2 with final XYZ axis, adds a directionally
-    projected contribution to the squared width. A scalar ``velocity_m_s``
+    projected contribution to the squared width. Alternatively pass a
+    symmetric positive semidefinite world XYZ tensor in m^2/s^2 as
+    ``velocity_covariance_m2_s2``, ending in (3, 3). Each unit direction
+    n adds n.T @ covariance @ n once. A scalar ``velocity_m_s``
     denotes a uniform +z component. Otherwise it has a final XYZ axis.
 
     Supply ``cell_size_m`` as a scalar or XYZ vector for streamed open paths.
     Alternatively pass explicit ``paths`` from ``cell_center_ray_paths`` in
     the unit photon direction order. The first segment of each explicit path
     is the upstream half chord of its target voxel. Angle weights are
-    positive and normalized internally. The strictly increasing spectral
+    positive and normalized internally. For volume quadrature supply the
+    directions, angle_weights and paths returned together by
+    prepare_chord_quadrature, omitting cell_size_m.
+    The strictly increasing spectral
     samples have frequency detuning ``frequency_hz * channel_velocity_m_s/c``
     for each line. The line centre is shifted by the material velocity
     projected along the photon propagation direction. Every incoming face
     receives the same blackbody spectrum, evaluated at each rest frequency.
 
-    The solver averages the angular intensity along each central voxel chord
-    and over the local absorption profile, with complete redistribution.
+    The solver averages the angular intensity along each target chord and
+    over the local absorption profile, with complete redistribution. The
+    default open-grid geometry uses one centre chord per direction and cell.
     Lines share the rate balance and use separate transport windows. The
     radiation is scalar and the excitation omits Zeeman splitting, continuum
     coupling, line overlap and population inversion. Accuracy also depends
@@ -106,7 +134,16 @@ def solve_nonlocal_cartesian(
     limits and batch sizes are static when tracing. The spectral batch size
     bounds the working profiles and transport spectra. Every sample remains
     in the normalization and transfer quadrature.
+
+    Setting a positive static ``krylov_restart`` selects row-stored GMRES
+    for implicit derivatives. It limits the basis vectors per cycle.
+    ``linear_max_iterations`` bounds the number of cycles. Smaller bases
+    can require more cycles or fail the unchanged residual checks. Omit
+    this option to retain JAX incremental GMRES with restart 32.
     """
+    translated = isinstance(paths, _TranslatedRayPaths)
+    grouped = isinstance(paths, _GroupedChordRayTemplate)
+    chord_template = isinstance(paths, (_ChordRayTemplate, _GroupedChordRayTemplate))
     axis_rule = paths is None and is_cartesian_axis_rule(directions)
     energies, weights, upper, lower, frequency, einstein_a, down = map(jnp.asarray, (
         level_energies_k, level_weights, upper_level, lower_level, frequency_hz, einstein_a_s, collision_down_s,
@@ -122,6 +159,14 @@ def solve_nonlocal_cartesian(
         if spacing.shape not in ((), (3,)):
             raise ValueError("cell_size_m must be a scalar or XYZ vector")
         geometry_values = (spacing,)
+    elif chord_template:
+        chord_paths = _ChordRayTemplate(*map(jnp.asarray, paths.chords if grouped else paths))
+        if grouped:
+            paths = _GroupedChordRayTemplate(chord_paths, jnp.asarray(paths.probabilities))
+            geometry_values = (*chord_paths[1:-1], paths.probabilities)
+        else:
+            paths = chord_paths
+            geometry_values = chord_paths[1:-1]
     else:
         indices, lengths = map(jnp.asarray, (paths.cell_index, paths.length))
         geometry_values = (lengths,)
@@ -139,10 +184,24 @@ def solve_nonlocal_cartesian(
         raise ValueError("channel_velocity_m_s must be a vector with at least two samples")
     if angles.ndim != 2 or not angles.size or angles.shape[1] != 3 or angular.shape != (angles.shape[0],):
         raise ValueError("expected one vector with three components and one weight per angle")
-    if paths is not None:
+    if chord_template:
+        prefix = chord_paths.offsets.shape[:-2]
+        if (len(prefix) != 1 + grouped or prefix[0] != angles.shape[0]
+                or (grouped and (prefix[-1] < 1 or paths.probabilities.shape != prefix))
+                or chord_paths.offsets.shape[-1] != 3 or not chord_paths.offsets.shape[-2]
+                or not jnp.issubdtype(chord_paths.offsets.dtype, jnp.integer)
+                or chord_paths.near.shape != chord_paths.offsets.shape[:-1] or chord_paths.far.shape != chord_paths.near.shape
+                or chord_paths.entry.shape != (*prefix, 3) or chord_paths.advance.shape != chord_paths.entry.shape
+                or chord_paths.scale.shape != prefix or chord_paths.half_length.shape != prefix
+                or chord_paths.forward.shape != chord_paths.entry.shape or chord_paths.forward.dtype != jnp.bool_):
+            raise ValueError("invalid within-cell chord template shapes or index dtype")
+    elif paths is not None:
         if not jnp.issubdtype(indices.dtype, jnp.integer):
             raise ValueError("level and ray cell indices must be integers")
-        if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], density.size) or not indices.shape[2]:
+        if translated and (indices.ndim != 3 or not indices.shape[1] or density.size % indices.shape[1]):
+            raise ValueError("translated paths must tile the grid")
+        rows = indices.shape[1] if translated else density.size
+        if indices.ndim != 3 or indices.shape[:2] != (angles.shape[0], rows) or not indices.shape[2]:
             raise ValueError("paths must have axes (angle, flattened XYZ cell, segment)")
         if lengths.shape != indices.shape:
             raise ValueError("path indices and lengths must have identical shapes")
@@ -156,13 +215,36 @@ def solve_nonlocal_cartesian(
         raise ValueError("batch sizes and iteration limits must be positive integers") from error
     if min(ray_batch_size, spectral_batch_size, max_iterations, linear_max_iterations) < 1:
         raise ValueError("batch sizes and iteration limits must be positive integers")
+    if cell_mesh is not None:
+        if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
+            raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
+        if (paths is not None and not chord_template) or krylov_restart is None:
+            raise ValueError("cell_mesh requires compact chords and krylov_restart")
+        if chord_template and min(density.shape[:2]) < 2 * cell_mesh.size:
+            raise ValueError("cell_mesh off-centre chords require two X and Y cells per device")
+        if any(n % cell_mesh.size for n in density.shape[:2]):
+            raise ValueError("cell_mesh must divide the X and Y dimensions")
+    if shard_krylov_basis and (angle_mesh is None or krylov_restart is None):
+        raise ValueError("shard_krylov_basis requires angle_mesh and an explicit krylov_restart")
+    if krylov_restart is not None:
+        try:
+            restart = index(krylov_restart)
+        except TypeError as error:
+            raise ValueError("krylov_restart must be a positive integer") from error
+        if isinstance(krylov_restart, bool) or restart < 1:
+            raise ValueError("krylov_restart must be a positive integer")
+        krylov_restart = restart
     if not 0 <= minimum_profile_coverage <= 1:
         raise ValueError("minimum_profile_coverage must be between zero and one")
 
     # Prepared geometry is commonly stored in host FP64. Material precision
     # controls the calculation, so cast the path lengths after choosing it.
     shape = density.shape
-    variance = None if velocity_variance_m2_s2 is None else jnp.asarray(velocity_variance_m2_s2)
+    full = velocity_covariance_m2_s2 is not None
+    if full and velocity_variance_m2_s2 is not None:
+        raise ValueError("Specify only one of velocity_variance_m2_s2 and velocity_covariance_m2_s2")
+    variance = velocity_covariance_m2_s2 if full else velocity_variance_m2_s2
+    variance = None if variance is None else jnp.asarray(variance)
     inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
               einstein_a, *((variance,) if variance is not None else ()))
     if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
@@ -183,7 +265,9 @@ def solve_nonlocal_cartesian(
     elif velocity.shape[-1] != 3:
         raise ValueError("velocity_m_s must be scalar or end in an XYZ axis")
     velocity = jnp.broadcast_to(velocity.astype(dtype), (*shape, 3)).reshape(-1, 3)
-    if variance is not None:
+    if full:
+        variance = covariance_field(variance, shape, dtype).reshape(-1, 3, 3)
+    elif variance is not None:
         if variance.ndim and variance.shape[-1] != 3:
             raise ValueError("velocity_variance_m2_s2 must be scalar or end in an XYZ axis")
         variance = jnp.broadcast_to(variance.astype(dtype), (*shape, 3)).reshape(-1, 3)
@@ -195,17 +279,37 @@ def solve_nonlocal_cartesian(
     material_valid = valid_indices & _valid_material(
         energies, weights, upper, lower, frequency, einstein_a, down, density, width, kinetic, bath,
     )
-    material_valid &= jnp.all(jnp.isfinite(velocity)) & (True if variance is None else nonnegative(variance))
+    material_valid &= jnp.all(jnp.isfinite(velocity))
+    if variance is not None:
+        material_valid &= jnp.all(jnp.isfinite(variance)) if full else nonnegative(variance)
     geometry_valid = jnp.all(jnp.abs(jnp.sum(angles**2, axis=-1) - 1) <= max(1e-10, 32 * eps))
     geometry_valid &= jnp.all(jnp.isfinite(angular) & (angular > 0)) & jnp.isfinite(angular.sum())
     if paths is None:
         geometry_valid &= nonnegative(spacing) & jnp.all(spacing > 0)
+    elif chord_template:
+        unit_entry = jnp.all((chord_paths.entry >= 0) & (chord_paths.entry <= 1))
+        unit_advance = jnp.all(chord_paths.advance >= 0) & jnp.all(chord_paths.advance.max(axis=-1) == 1)
+        half = chord_paths.half_length.astype(dtype)
+        geometry_valid &= nonnegative(half) & jnp.all(half > 0) & unit_entry & unit_advance
+        geometry_valid &= nonnegative(chord_paths.scale) & jnp.all(chord_paths.scale > 0)
+        geometry_valid &= nonnegative(chord_paths.near) & jnp.all(chord_paths.far >= chord_paths.near)
+        geometry_valid &= jnp.all(jnp.isfinite((chord_paths.far * chord_paths.scale[..., None]).astype(dtype)))
+        geometry_valid &= jnp.all((chord_paths.offsets >= 0) & (chord_paths.offsets < jnp.asarray(shape)))
+        if grouped:
+            probabilities = paths.probabilities.astype(dtype)
+            geometry_valid &= nonnegative(probabilities)
+            geometry_valid &= jnp.all(jnp.abs(probabilities.sum(axis=-1) - 1) <= max(1e-10, 32 * eps))
+            paths = paths._replace(probabilities=probabilities)
     else:
         lengths = lengths.astype(dtype)
         geometry_valid &= nonnegative(lengths) & jnp.all(lengths[..., 0] > 0)
         geometry_valid &= jnp.all((lengths == 0) | ((indices >= 0) & (indices < density.size)))
-        geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
-        paths = RayPaths(indices, lengths)
+        if translated:
+            paths = _TranslatedRayPaths(indices, lengths, jnp.asarray(paths.stride))
+            geometry_valid &= paths.valid(shape, angles)
+        else:
+            geometry_valid &= jnp.all(indices[..., 0] == jnp.arange(density.size))
+            paths = RayPaths(indices, lengths)
     channels_valid = jnp.all(jnp.isfinite(channels)) & jnp.all(jnp.diff(channels) > 0)
 
     empty = (density == 0) & jnp.all(down == 0, axis=(-2, -1))
@@ -219,7 +323,7 @@ def solve_nonlocal_cartesian(
     exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
         channels, angles, angular, paths, width, velocity, variance, line_density, background,
         active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
-        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule,
+        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
     )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
@@ -264,10 +368,14 @@ def solve_nonlocal_cartesian(
         return _solve_implicit_krylov(
             linear, rhs, linear_tolerance, linear_max_iterations,
             rate_blocks=_normalized_generator(transitions(1, background), empty),
+            restart=32 if krylov_restart is None else krylov_restart, row_basis=krylov_restart is not None,
+            basis_mesh=cell_mesh if cell_mesh is not None else (angle_mesh if shard_krylov_basis else None),
         )
 
     initial = weights * jnp.exp(-(energies - energies.min()) / kinetic[:, None])
     initial = jnp.where(empty[:, None], 0, initial / initial.sum(axis=-1, keepdims=True))
+    if cell_mesh is not None:
+        initial = lax.with_sharding_constraint(initial, NamedSharding(cell_mesh, P(cell_mesh.axis_names[0])))
     fractions, (iterations, error) = lax.custom_root(residual, initial, solve, tangent_solve, has_aux=True)
     upper_fraction, difference = populations(fractions)
     occupation = exchange(upper_fraction, difference, total_occupation=True)

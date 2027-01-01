@@ -2,7 +2,7 @@
 
 [English](nonlocal_cartesian.md) · 简体中文
 
-M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md) · [速率方程与碰撞数据](references/excitation.zh-CN.md)
+M20 在规则笛卡尔网格上求解稳态多能级分子布居。每个体素沿球面采样方向发射和吸收谱线辐射。到达其他体素的辐射进入其速率方程，因此收敛后的布居场也依赖于相机视线之外的材料和速度。共享相机使用这些布居，以 `nonlocal` 模式生成标量谱线，或以 `zeeman_nonlocal` 模式生成含重叠跃迁的 Zeeman IQUV 光谱。教程提供完整场景、运行命令和结果检查示例。[三维非 LTE 教程](tutorials/nonlocal-3d.zh-CN.md) · [非局域 OH 和 Zeeman 光谱](tutorials/oh-nonlocal.zh-CN.md) · [速率方程与碰撞数据](references/excitation.zh-CN.md)
 
 ## 模型假设
 
@@ -25,7 +25,26 @@ $$
 
 `cell_center_ray_paths(shape, cell_size, directions)` 从每个体素中心逆光追踪到来光侧边界，提供由近及远的路径。返回数组 `cell_index` 和 `length` 的形状均为 `(angle, nx*ny*nz, segment)`。长度以 m 为单位，零长度填充不贡献光学深度和发射。首段从目标体素中心到来光侧体素面，长度为中央弦长的一半，因为射线经过长方体体素的中心。
 
-对每个目标和方向，求解器先从边界穿过远端线段传播辐射，直至目标体素中央弦的入口。随后在系数恒定的传输方程下，**精确积分整条中央弦上的平均强度**。每个体素、每个方向使用一条穿过中心的特征线。完整体积平均还需对平行射线的横向位置积分。对一般三维场，两种平均的差异属于空间离散误差。在横向足够宽的平行平面层中，如果所有采样射线只穿过 $z$ 向边界，中央弦和一维平行平面求解器覆盖相同的层内线段。比较两种离散时应使用一致的方向和谱求积。
+默认情况下，对每个目标和方向，求解器先从边界穿过远端线段传播辐射，直至目标体素中央弦的入口。随后在系数恒定的传输方程下，**精确积分整条中央弦上的平均强度**。每个体素、每个方向使用一条穿过中心的特征线。完整体积平均还需对平行射线的横向位置积分。对一般三维场，两种平均的差异属于空间离散误差。在横向足够宽的平行平面层中，如果所有采样射线只穿过 $z$ 向边界，中央弦和一维平行平面求解器覆盖相同的层内线段。比较两种离散时应使用一致的方向和谱求积。
+
+### 可选体积求积
+
+2–6 阶在入射面与出射面配对的区域上用正权 Gauss–Legendre 求积采样平行弦。体积权重按投影面积乘弦长分配，每个方向的总立体角保持不变。同一方向的弦使用相同的光子传播方向计算多普勒频移和投影方差 $n^T\Sigma n$。该选项仅改变标量激发求积，相机射线、孔径、边界温度和分片常数气体场保持不变。提高阶数无法恢复未分辨结构。空间、角度、弦阶数和谱采样需分别检验。
+
+底层求解时，在 JIT 外的主机上构建几何，三个返回值一起传入，求解时省略 `cell_size_m`。网格、方向、权重、阶数或布局改变后需重建。
+
+```python
+from jaxpolrt import prepare_chord_quadrature, solve_nonlocal_cartesian
+
+rays, weights, paths = prepare_chord_quadrature(
+    shape, cell_size_m, directions, weights_sr, order=2, layout="grouped",
+)
+solution = solve_nonlocal_cartesian(
+    **material_and_spectrum, directions=rays, angle_weights=weights, paths=paths,
+)
+```
+
+阶数 $q$ 下每方向至多有 $7q^2$ 条弦。紧凑格式每弦只存一条上游序列，长度至多 $n_x+n_y+n_z$ 段，无需逐目标复制。分组格式按最大弦数补零权重。每个目标与弦的组合占用 `ray_batch_size` 的一个名额，每块至多并排计算四条弦。该上限不约束主机模板、全网格线型或求导工作区内存。建议先用二阶和少量方向。[几何验证](../benchmarks/cats_co_oblique.zh-CN.md)
 
 ## 线型与频率覆盖
 
@@ -107,6 +126,12 @@ Python、TOML 和 CLI 均自动启用该方法。对 $N$ 个体素、$L$ 个能�
 
 对微弱响应，请单独细化 `linear_tolerance`，保持非线性容差不变。右预条件会改变 GMRES 的中间迭代结果，与旧近似解的差别可能超过残差目标，尤其当观测量取决于病态模态时。应在两次计算中同时收紧线性容差，比较同一物理量的变化。[残差与梯度对照](../benchmarks/results/extreme_multiline_report.json)
 
+### 隐式微分的内存控制
+
+三维谱线模型可在 `[lines.co.nonlocal_excitation]` 下写入 `krylov_restart = 16`，或使用 `--set lines.co.nonlocal_excitation.krylov_restart=16`。将 `co` 替换为实际谱线名。Python 调用 `solve_nonlocal_cartesian` 时也可传入静态正整数 `krylov_restart=16`。省略时沿用 JAX 增量 GMRES，每个重启周期至多 32 步。
+
+指定该值会启用与散射共用的[按行存储基向量的 GMRES](../jaxpolrt/_krylov.py)。每周期至多 $m$ 步，保存至多 $m$ 行基向量和下一个方向。投影使用两遍经典 Gram–Schmidt 正交化，周期内用 Givens 旋转估计残差，切向与伴随求解均在更新后核验原方程残差。减小 $m$ 可降低 $O(mNL)$ 的基向量开销，也可能增加辐射传播次数，甚至耗尽重启周期。预条件和传输仍需内存。若导数非有限，应检查收敛性，增大基向量数或周期预算后复核同一观测量。此选项不改变单独正演的迭代。见 [M23 实测](../benchmarks/cats_co_depth.zh-CN.md)。
+
 ## 底层 Python API
 
 用 `cell_size_m` 指定固定的开放笛卡尔几何，求解器在设备上逐块生成路径。自定义射线路径也可以通过 `paths=RayPaths(...)` 传入。TOML 工作流自动采用分块路径。正向和反向计算通过 JAX 数组传入材料属性、系数和辐射场。
@@ -156,6 +181,8 @@ print(solution.fractions.shape)
 
 这个两能级示例用给定速率和粗六轴规则演示 API。实际应用应选用有物理依据的碰撞谱表和达到收敛的角度规则。在底层求解器中，`level_energies_k` 是以 K 表示的 $E/k_B$，而 `upper_level` 和 `lower_level` 是从 0 起算的数组索引。TOML 中的谱表编号从 1 起算。`collision_down_s` 的末两轴为能级 `(from, to)`，只需给定非对角的向下速率。`molecule_density_m3` 提供三维网格，其他材料字段可广播到这个网格。一般流场在 `velocity_m_s` 中提供世界 XYZ 分量。标量表示均匀的世界 $+z$ 速度分量。`velocity_variance_m2_s2` 可选，接收对角方差的 XYZ 向量。标量方差对各方向的贡献相同。`background_temperature_k` 是非负标量，默认为 2.725 K。
 
+也可以改传世界 XYZ 坐标系下形状为 `(..., 3, 3)` 的 `velocity_covariance_m2_s2=Sigma`（m²/s²），此时省略对角方差参数。矩阵须有限、对称、半正定且对角元非负。每个单位光子方向 n 的 nᵀΣn 只加到 `sigma_velocity_m_s**2` 一次。主机输入在输运前检查，跟踪执行时无效值会使求解失效。对称性和特征值检查允许每个矩阵最大绝对元素乘以 32 倍机器精度的舍入误差。求导时在正定内部同步改变对称元素，或用 L Lᵀ 参数化。投影方差为零时位于边界。
+
 | 结果 | 形状和用途 |
 | --- | --- |
 | `fractions` | `(nx, ny, nz, level)`。含分子体素中归一化的布居分数。乘以分子数密度后用于计算相机系数。 |
@@ -178,12 +205,15 @@ print(solution.fractions.shape)
 | `polar_order`、`azimuth_count` | `4`、`8` | 球面上的 Gauss–Legendre 方向余弦节点数和均匀方位角数。 |
 | `directions`、`weights_sr` | 自动生成规则 | 可选的一对数组，含单位 XYZ 方向与严格为正、总和为 $4\pi$ 的立体角权重。两者一起提供时覆盖自动生成规则。 |
 | `ray_batch_size` | `64` | 一次谱传输块中的目标射线数上限。 |
+| `chord_order` | `1` | 整数 1–6。1 沿中央弦分块传输，更高阶在每个目标体素内对横向位置求积。 |
+| `chord_layout` | `"compact"` | 默认把弦展开到角度轴。阶数 ≥ 2 时可选 `"grouped"`，同方向的弦共享线型。 |
 | `spectral_batch_size` | `64` | 一次线型与传输块使用的最多激发通道数。保留完整求积网格和积分权重。 |
 | `minimum_profile_coverage` | `0.995` | 线型面积允许区间的下端点。上端点为 `2 - minimum_profile_coverage`。 |
 | `max_iterations` | `500` | 全局布居迭代次数上限。 |
 | `tolerance` | FP64 为 `2e-10`，FP32 为 `2e-5` | 布居更新的相对收敛目标。 |
 | `linear_tolerance` | `tolerance` | 隐式切向方程和转置方程求解的相对残差目标。 |
-| `linear_max_iterations` | `16` | GMRES 重启周期数上限，每个周期至多 32 步。 |
+| `linear_max_iterations` | `16` | GMRES 重启周期数上限。 |
+| `krylov_restart` | 省略 | 按行存储的 GMRES 每周期步数上限，取正整数。 |
 
 如 `--set lines.co.nonlocal_excitation.channels=161` 这样的命令行覆盖项只改变布居求解器。要改变观测通道，则在对应的谱线表或观测表中另设 `line_channels`。做局部对照时，把谱线 `mode` 设为 `"escape_probability"`，通过 `--set lines.co.nonlocal_excitation=false` 清除非局域表，并提供 `escape_length_m`。[完整 TOML 示例](tutorials/nonlocal-3d.zh-CN.md)
 

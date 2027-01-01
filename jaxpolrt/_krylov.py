@@ -1,8 +1,9 @@
-"""Checked implicit linear solvers for the scattering equations."""
+"""Checked implicit linear solvers for scattering and molecular excitation."""
 
 from operator import index
 
 from jax import lax, linear_transpose
+from jax.sharding import NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
 from jax.scipy.linalg import solve_triangular
 from jax.scipy.sparse.linalg import bicgstab
@@ -25,7 +26,7 @@ def _rotate_column(column, rotations, k):
     return lax.fori_loop(0, k, rotate, column)
 
 
-def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart):
+def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart, basis_mesh=None):
     """One right-preconditioned Arnoldi cycle for a nonzero residual."""
     m = min(residual.size, restart)
     dtype = residual.dtype
@@ -33,6 +34,11 @@ def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart):
     def arnoldi(state):
         k, direction, basis, triangular_t, rotations, g = state
         basis = lax.dynamic_update_index_in_dim(basis, direction, k, axis=0)
+        # Partition each vector, keeping every Arnoldi row on each device.
+        # The dot products below remain global, including uneven tails.
+        if basis_mesh is not None:
+            layout = NamedSharding(basis_mesh, P(None, basis_mesh.axis_names[-1]))
+            basis = lax.with_sharding_constraint(basis, layout)
         image = matvec(apply_inverse(direction.reshape(residual.shape))).ravel()
 
         # Two classical Gram-Schmidt passes. Unused rows are exactly zero.
@@ -70,7 +76,7 @@ def _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart):
     return apply_inverse(_dot(y, basis).reshape(residual.shape))
 
 
-def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
+def row_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, basis_mesh=None):
     """Solve A x = b by right preconditioning, returning the true relative residual.
 
     Called inside custom_linear_solve for real, nonzero, scaled right-hand
@@ -83,7 +89,7 @@ def scattering_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter):
 
     def cycle(state):
         count, x, residual, magnitude = state
-        x = x + _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart)
+        x = x + _gmres_update(matvec, residual, magnitude, apply_inverse, target, restart, basis_mesh)
         # A restart and final acceptance use the physical equation, never
         # the rotated least-squares estimate or a preconditioned residual.
         residual = rhs - matvec(x)
@@ -120,7 +126,7 @@ def _source_iteration(matvec, rhs, tol, steps, correction=None):
     return x, error
 
 
-def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose):
+def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restriction, transpose, basis_mesh):
     """Eliminate the complement of an orthonormal subspace.
 
     For A = I - T and P = expand @ pack, solve (I - T P) z = r
@@ -142,12 +148,12 @@ def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restric
             # A full sweep checks the residual after the angular update.
             # Avoid a redundant transport just to check its projection.
             return scale * _gmres_update(
-                projected[transpose], unit, jnp.linalg.norm(unit), inverse, tol * norm / scale, restart,
+                projected[transpose], unit, jnp.linalg.norm(unit), inverse, tol * norm / scale, restart, basis_mesh,
             )
         # A large transpose RHS can require a tighter inner solve.
         target = tol * ((norm / scale) / jnp.linalg.norm(unit))
-        x, _ = scattering_gmres(
-            lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter,
+        x, _ = row_gmres(
+            lambda y: pack(matvec(expand(y))), unit, inverse, jnp.minimum(tol, target), restart, maxiter, basis_mesh,
         )
         return x * scale
 
@@ -174,7 +180,7 @@ def _restricted_gmres(matvec, rhs, apply_inverse, tol, restart, maxiter, restric
 
 def _solve_scattering_linear(
     operator, rhs, inverse, tol, maxiter, *, krylov_restart=24, linear_solver="gmres", restriction=None,
-    eliminated_feedback=None,
+    eliminated_feedback=None, basis_mesh=None,
 ):
     """Check the actual linear equations in primal, JVP and VJP solves.
 
@@ -208,11 +214,11 @@ def _solve_scattering_linear(
 
             if restriction is not None:
                 physical, residual = _restricted_gmres(
-                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose,
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, restriction, transpose, basis_mesh,
                 )
             elif linear_solver == "gmres":
-                physical, residual = scattering_gmres(
-                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter,
+                physical, residual = row_gmres(
+                    matvec, normalized, apply_inverse, tol, krylov_restart, maxiter, basis_mesh,
                 )
             elif linear_solver == "source_iteration":
                 physical, residual = _source_iteration(

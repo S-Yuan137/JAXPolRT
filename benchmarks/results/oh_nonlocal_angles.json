@@ -1,0 +1,212 @@
+{
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "precision": "float64",
+  "fixture": "examples/oh_nonlocal.toml",
+  "camera_pixel": [
+    0,
+    0
+  ],
+  "perturbed_world_cell": [
+    0,
+    0,
+    1
+  ],
+  "normalization": "max absolute spectral difference divided by peak magnitude of finer spectrum",
+  "scope": "angular sensitivity only, fixed cells and frequency grids",
+  "rules": [
+    {
+      "polar_order": 2,
+      "azimuth_count": 6,
+      "directions": 12,
+      "max_relative_balance_error": 1.8119310201033512e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018716715540416677,
+      "peaks_si": {
+        "v": 2.3109687340587916e-23,
+        "delta_v": 4.325374441817524e-27,
+        "dv_ds": 4.32023579615887e-25
+      },
+      "relative_to_finest": {
+        "v": 0.01145331370651314,
+        "delta_v": 0.3895706874343516,
+        "dv_ds": 0.39010129142328204
+      }
+    },
+    {
+      "polar_order": 4,
+      "azimuth_count": 12,
+      "directions": 48,
+      "max_relative_balance_error": 2.8732298580724263e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00020115540161047018,
+      "peaks_si": {
+        "v": 2.328521438912078e-23,
+        "delta_v": 4.6839466520294894e-27,
+        "dv_ds": 4.676495774875315e-25
+      },
+      "relative_to_finest": {
+        "v": 0.002705596555878651,
+        "delta_v": 0.13554033031779014,
+        "dv_ds": 0.13562637359517354
+      },
+      "change_from_previous": {
+        "v": 0.010031022004370829,
+        "delta_v": 0.48564675129345913,
+        "dv_ds": 0.48630547153253406
+      }
+    },
+    {
+      "polar_order": 8,
+      "azimuth_count": 12,
+      "directions": 96,
+      "max_relative_balance_error": 1.9866616832219653e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018287628510644613,
+      "peaks_si": {
+        "v": 2.3242303287157807e-23,
+        "delta_v": 4.250466082472761e-27,
+        "dv_ds": 4.24328671881234e-25
+      },
+      "relative_to_finest": {
+        "v": 0.004004793608541096,
+        "delta_v": 0.021329285909766876,
+        "dv_ds": 0.021518550432362813
+      },
+      "change_from_previous": {
+        "v": 0.002129431614161218,
+        "delta_v": 0.13417541293733515,
+        "dv_ds": 0.13434165295210376
+      }
+    },
+    {
+      "polar_order": 8,
+      "azimuth_count": 24,
+      "directions": 192,
+      "max_relative_balance_error": 2.1821319648795456e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018118886092027841,
+      "peaks_si": {
+        "v": 2.3330977966651272e-23,
+        "delta_v": 4.227313321933657e-27,
+        "dv_ds": 4.221274293753109e-25
+      },
+      "relative_to_finest": {
+        "v": 0.0002518501983334517,
+        "delta_v": 0.024149832524433507,
+        "dv_ds": 0.02416879454217236
+      },
+      "change_from_previous": {
+        "v": 0.004065355761277793,
+        "delta_v": 0.010743862213520262,
+        "dv_ds": 0.010689141164172834
+      }
+    },
+    {
+      "polar_order": 12,
+      "azimuth_count": 32,
+      "directions": 384,
+      "max_relative_balance_error": 2.125447732910751e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018354774025129773,
+      "peaks_si": {
+        "v": 2.3325476707265801e-23,
+        "delta_v": 4.281338539902919e-27,
+        "dv_ds": 4.275177849686661e-25
+      },
+      "relative_to_finest": {
+        "v": 0.00020501757572610188,
+        "delta_v": 0.01194733105149396,
+        "dv_ds": 0.01197755031732182
+      },
+      "change_from_previous": {
+        "v": 0.00038745843515389694,
+        "delta_v": 0.012618768047828046,
+        "dv_ds": 0.01260849438988886
+      }
+    },
+    {
+      "polar_order": 16,
+      "azimuth_count": 48,
+      "directions": 768,
+      "max_relative_balance_error": 2.2200483964742778e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018474079989783495,
+      "peaks_si": {
+        "v": 2.33333714670008e-23,
+        "delta_v": 4.310625709127046e-27,
+        "dv_ds": 4.304607892624172e-25
+      },
+      "relative_to_finest": {
+        "v": 0.0001338035753625007,
+        "delta_v": 0.007569193082787006,
+        "dv_ds": 0.0075645560014840985
+      },
+      "change_from_previous": {
+        "v": 0.00033834629282624036,
+        "delta_v": 0.006794180520502209,
+        "dv_ds": 0.006836869622419974
+      }
+    },
+    {
+      "polar_order": 24,
+      "azimuth_count": 64,
+      "directions": 1536,
+      "max_relative_balance_error": 2.1441015159676972e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018586741481031523,
+      "peaks_si": {
+        "v": 2.3333010940837736e-23,
+        "delta_v": 4.336846423314311e-27,
+        "dv_ds": 4.330815406257025e-25
+      },
+      "relative_to_finest": {
+        "v": 0.00012786760184353731,
+        "delta_v": 0.004136900847512757,
+        "dv_ds": 0.004144337550989111
+      },
+      "change_from_previous": {
+        "v": 4.9677890804881715e-05,
+        "delta_v": 0.006046032445674355,
+        "dv_ds": 0.006051403990802579
+      }
+    },
+    {
+      "polar_order": 32,
+      "azimuth_count": 96,
+      "directions": 3072,
+      "max_relative_balance_error": 2.1061960591849856e-14,
+      "delta_v_over_peak_v_at_1pct": 0.00018583114892829436,
+      "peaks_si": {
+        "v": 2.3331766719770347e-23,
+        "delta_v": 4.335769016061865e-27,
+        "dv_ds": 4.329672622261431e-25
+      },
+      "relative_to_finest": {
+        "v": 6.918151954192204e-05,
+        "delta_v": 0.0008865201702087306,
+        "dv_ds": 0.0008896272084411852
+      },
+      "change_from_previous": {
+        "v": 6.0951121798733364e-05,
+        "delta_v": 0.00394542769461976,
+        "dv_ds": 0.00395093051145337
+      }
+    },
+    {
+      "polar_order": 48,
+      "azimuth_count": 128,
+      "directions": 6144,
+      "max_relative_balance_error": 2.134774463345345e-14,
+      "delta_v_over_peak_v_at_1pct": 0.0001856785439695852,
+      "peaks_si": {
+        "v": 2.3330259820575276e-23,
+        "delta_v": 4.331928673916533e-27,
+        "dv_ds": 4.325824251308532e-25
+      },
+      "relative_to_finest": {
+        "v": 0.0,
+        "delta_v": 0.0,
+        "dv_ds": 0.0
+      },
+      "change_from_previous": {
+        "v": 6.918151954192204e-05,
+        "delta_v": 0.0008865201702087306,
+        "dv_ds": 0.0008896272084411852
+      }
+    }
+  ]
+}

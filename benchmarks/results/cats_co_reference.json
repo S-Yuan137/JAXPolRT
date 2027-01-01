@@ -1,0 +1,132 @@
+{
+  "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+  "catalog_source": {
+    "repository": "https://github.com/dullemond/radmc3d-2.0",
+    "revision": "669afb6063f8052c9d0f8a95e590a96afc3563a5",
+    "path": "examples/run_lines_lte_3d_1/molecule_co.inp"
+  },
+  "input_sha256": "a52311353e779093d1ed658453e545db25aab70f1d6ffb70c23ba48eade4358c",
+  "scipy": "1.18.1",
+  "jax": "0.12.1",
+  "backend": "cpu",
+  "grid": [
+    4,
+    4,
+    4
+  ],
+  "levels": 3,
+  "directions": 16,
+  "excitation_channels": 65,
+  "camera_channels": 129,
+  "transitions": [
+    "CO(1-0)",
+    "CO(2-1)"
+  ],
+  "independent_rate_residual_over_max_A": 5.822202317889884e-13,
+  "max_relative_balance_error": 8.666305161356234e-12,
+  "profile_area_range": [
+    0.9999999996839408,
+    1.0000000000000004
+  ],
+  "max_absolute_fraction_error": 1.7378820604818657e-11,
+  "peak_relative_occupation_error": [
+    7.01063189748298e-11,
+    1.0702018981526684e-10
+  ],
+  "peak_relative_errors_and_depth_by_view": {
+    "-x": {
+      "peak_optical_depth": [
+        26.522386740367132,
+        47.568330786319706
+      ],
+      "boundary": [
+        7.897722681514372e-16,
+        1.3364745237075843e-15
+      ],
+      "absolute": [
+        5.439629612228737e-11,
+        8.307189461029317e-11
+      ],
+      "contrast": [
+        6.153958723506277e-11,
+        8.730197321011559e-11
+      ]
+    },
+    "-y": {
+      "peak_optical_depth": [
+        19.811486783619248,
+        35.78221986217454
+      ],
+      "boundary": [
+        7.897722681514372e-16,
+        1.3364745237075843e-15
+      ],
+      "absolute": [
+        7.091352280456709e-11,
+        1.0765950504889718e-10
+      ],
+      "contrast": [
+        8.065418588619046e-11,
+        1.135836127775215e-10
+      ]
+    },
+    "-z": {
+      "peak_optical_depth": [
+        20.846397711130983,
+        39.394321232147874
+      ],
+      "boundary": [
+        7.897722681514372e-16,
+        1.3364745237075843e-15
+      ],
+      "absolute": [
+        5.467368115164739e-11,
+        7.626031713684026e-11
+      ],
+      "contrast": [
+        6.184819239671083e-11,
+        8.014102316866224e-11
+      ]
+    }
+  },
+  "checks": {
+    "balance_and_coverage": true,
+    "populations_and_radiation": true,
+    "finite_depth_and_spectra": true,
+    "abundance_response": true
+  },
+  "abundance_response": {
+    "steps": [
+      0.002,
+      0.001
+    ],
+    "peak_relative_difference_between_steps": [
+      [
+        1.276811012518884e-06,
+        8.384490715066346e-07
+      ],
+      [
+        1.5072787517387248e-06,
+        9.144549434936776e-07
+      ],
+      [
+        1.113974435073079e-06,
+        8.182568444414795e-07
+      ]
+    ],
+    "peak_relative_jvp_error": [
+      [
+        4.256322363772208e-07,
+        2.794202137525059e-07
+      ],
+      [
+        5.025520227016308e-07,
+        3.047104032843823e-07
+      ],
+      [
+        3.7133049699882875e-07,
+        2.7270928140433647e-07
+      ]
+    ]
+  }
+}

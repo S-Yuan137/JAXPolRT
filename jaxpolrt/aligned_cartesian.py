@@ -23,6 +23,7 @@ from .dispersive import _dispersive_step
 from .mueller_cartesian import _positive_stokes
 from .rayleigh_cartesian import _angular_rule, _direction_valid, _escape_or_absorption, _resolved_local_loss
 from .rayleigh_slab import _nonnegative, _normalized_weights
+from ._parallel import angular_sum
 from ._krylov import _solve_scattering_linear
 from .stokes import (
     _SEGMENT_MAX_DOUBLINGS,
@@ -262,9 +263,13 @@ def solve_aligned_cartesian(
     maxiter: int = 32,
     krylov_restart: int = 24,
     linear_solver: str = "gmres",
+    angle_mesh=None,
+    shard_krylov_basis: bool = False,
 ) -> AlignedCartesianResult:
     """Solve polarized scattering from aligned electric-dipole material.
 
+    With angle_mesh the thermal and feedback sweeps sum weighted world
+    coherencies across RT devices. Direct moments enter only once.
     The independent variables are the nine real components of the total
     global mean coherency per voxel, including any direct beams. No angular
     radiation field or volume path table is retained. Supply unit photon
@@ -284,6 +289,8 @@ def solve_aligned_cartesian(
     invalid moments. Refine the spatial grid for these optically thick,
     near-conservative cells.
     """
+    if shard_krylov_basis and (angle_mesh is None or linear_solver != "gmres"):
+        raise ValueError("shard_krylov_basis requires angle_mesh and aligned GMRES")
     shape = material.density.shape
     if len(shape) != 3 or not material.density.size:
         raise ValueError("aligned material must define a nonempty XYZ grid")
@@ -312,7 +319,7 @@ def solve_aligned_cartesian(
 
     def sweep(world_source, *, include_thermal):
         def ordinate(carry, data):
-            direction, weight, boundary, template = data
+            weight, (direction, boundary, template) = data
             basis = aligned_sky_basis(direction)
             eta, rho, absorption = propagation_coefficients(material, basis)
             matrices = propagation_matrix(eta, rho).reshape(n_cells, 4, 4)
@@ -347,7 +354,7 @@ def solve_aligned_cartesian(
             return carry + weight * contribution, None
 
         boundaries = incident if include_thermal else None
-        return lax.scan(checkpoint(ordinate), zeros, (directions, weights, boundaries, templates))[0]
+        return angular_sum(ordinate, zeros, weights, (directions, boundaries, templates), angle_mesh)
 
     rhs = sweep(None, include_thermal=True)
     if direct_moments is not None:
@@ -377,6 +384,7 @@ def solve_aligned_cartesian(
     rhs *= jnp.where(valid & resolved, 1, jnp.nan)
     solution, residual = _solve_scattering_linear(
         operator, rhs.reshape(-1, 1), None, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        basis_mesh=angle_mesh if shard_krylov_basis else None,
     )
     moments = unpack_coherency(solution.reshape(*shape, 9))
     return AlignedCartesianResult(

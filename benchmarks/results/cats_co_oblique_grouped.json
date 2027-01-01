@@ -1,0 +1,462 @@
+{
+  "scope": "Fixed CATS aperture 0.125 pc, matched chord quadrature and six CO levels, one pinned CPU core per case. Single first synchronized execution measurements exclude preparation and compilation, and other workload can run on separate cores. The grouped layouts ran with concurrent benchmarks and cgroup CPU throttling.",
+  "cpu": "Intel Xeon Platinum 8573C",
+  "baseline_commit": "156d3058c1955561228fb2ae702fd0383118d47c",
+  "parity_products": [
+    "W",
+    "dW/ds",
+    "population fractions",
+    "population fraction tangent"
+  ],
+  "cases": [
+    {
+      "baseline": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 1.5621349850000001,
+          "compile_s": 10.91487084900001,
+          "argument_bytes": 152696,
+          "temp_bytes": 971208,
+          "first_s": 26.686168751000025,
+          "warm_s": []
+        },
+        "size": 4,
+        "angles": 16,
+        "compact": true,
+        "geometry_s": 0.029534418000025653,
+        "geometry_bytes": 145232,
+        "path_bytes": 130368,
+        "explicit_path_bytes": 3096576,
+        "ray_count": 448,
+        "input_upload_s": 0.013913691000027484,
+        "process_rss_bytes": 712421376,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "iterations": 38,
+        "balance": 1.6223238269998558e-11,
+        "coverage": [
+          0.999999999999589,
+          1.0000000000000004
+        ],
+        "replay_error_w_dw": [
+          5.612293088109612e-16,
+          1.0175647088855522e-15
+        ]
+      },
+      "grouped": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 2.027971994999916,
+          "compile_s": 14.296720542000003,
+          "argument_bytes": 142456,
+          "temp_bytes": 2202704,
+          "first_s": 39.385531809999975,
+          "warm_s": []
+        },
+        "size": 4,
+        "angles": 16,
+        "compact": true,
+        "geometry_s": 0.04784631699999409,
+        "geometry_bytes": 134992,
+        "path_bytes": 133952,
+        "explicit_path_bytes": 3096576,
+        "ray_count": 448,
+        "grouped": true,
+        "chord_slots": 448,
+        "input_upload_s": 0.01174058200001582,
+        "process_rss_bytes": 1034244096,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "iterations": 38,
+        "balance": 1.622332355671009e-11,
+        "coverage": [
+          0.999999999999589,
+          1.0000000000000004
+        ],
+        "replay_error_w_dw": [
+          4.595618371073478e-16,
+          1.3991514747176432e-15
+        ]
+      },
+      "parity": {
+        "archive_sha256": "8c698976c92b5dff7603e62d91be0e79de6107383082d579377789c629ec654e",
+        "peak_errors_w_dw_f_df": [
+          2.606089326826297e-15,
+          6.359779430534701e-15,
+          8.877263876684501e-16,
+          5.7543959994503885e-15
+        ]
+      },
+      "first_execution_speedup": 0.6775627374980479
+    },
+    {
+      "baseline": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 1.7316120279999723,
+          "compile_s": 12.303653525000016,
+          "argument_bytes": 89816,
+          "temp_bytes": 4654304,
+          "first_s": 131.053320026,
+          "warm_s": []
+        },
+        "size": 8,
+        "angles": 4,
+        "compact": true,
+        "geometry_s": 0.013694926000027863,
+        "geometry_bytes": 53680,
+        "path_bytes": 48272,
+        "explicit_path_bytes": 9633792,
+        "ray_count": 112,
+        "input_upload_s": 0.010469031000013729,
+        "process_rss_bytes": 762077184,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "iterations": 66,
+        "balance": 3.81741841341864e-11,
+        "coverage": [
+          0.9999999999999999,
+          1.0000000000000004
+        ],
+        "replay_error_w_dw": [
+          6.117904723667569e-16,
+          1.2417694653269828e-15
+        ]
+      },
+      "grouped": {
+        "model": "cats",
+        "order": 2,
+        "jax": "0.12.1",
+        "backend": "cpu",
+        "device": "cpu",
+        "case_seconds": {
+          "lower_s": 4.2743981849999955,
+          "compile_s": 26.50306690499997,
+          "argument_bytes": 87256,
+          "temp_bytes": 5915496,
+          "first_s": 205.64394197600006,
+          "warm_s": []
+        },
+        "size": 8,
+        "angles": 4,
+        "compact": true,
+        "geometry_s": 0.03705118599998514,
+        "geometry_bytes": 51120,
+        "path_bytes": 49168,
+        "explicit_path_bytes": 9633792,
+        "ray_count": 112,
+        "grouped": true,
+        "chord_slots": 112,
+        "input_upload_s": 0.02172362900000735,
+        "process_rss_bytes": 1664847872,
+        "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+        "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+        "iterations": 66,
+        "balance": 3.817408611896548e-11,
+        "coverage": [
+          0.9999999999999999,
+          1.0000000000000004
+        ],
+        "replay_error_w_dw": [
+          6.504719629328854e-16,
+          1.0214181235089043e-15
+        ]
+      },
+      "parity": {
+        "archive_sha256": "d3ddd957da018ad7ad79afa77dabcf4d842f13c21cf98fabd9a6d5d7fc1a46eb",
+        "peak_errors_w_dw_f_df": [
+          1.478556283127085e-15,
+          4.784372784206388e-15,
+          9.906022423158114e-16,
+          3.737978471131335e-15
+        ]
+      },
+      "first_execution_speedup": 0.6372826681239885
+    }
+  ],
+  "compile_only_16": {
+    "model": "cats",
+    "order": 6,
+    "jax": "0.12.1",
+    "backend": "cpu",
+    "device": "cpu",
+    "case_seconds": {
+      "lower_s": 2.73101879699999,
+      "compile_s": 18.573464421999972,
+      "argument_bytes": 62161512,
+      "temp_bytes": 32467304
+    },
+    "size": 16,
+    "angles": 192,
+    "compact": true,
+    "geometry_s": 18.685057041999983,
+    "geometry_bytes": 61896000,
+    "path_bytes": 61883136,
+    "explicit_path_bytes": 104639496192,
+    "ray_count": 48384,
+    "grouped": true,
+    "chord_slots": 48384,
+    "input_upload_s": 0.08928729899997734,
+    "process_rss_bytes": 813875200,
+    "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+    "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8"
+  },
+  "grouped_order_six_4cube": {
+    "model": "cats",
+    "order": 6,
+    "jax": "0.12.1",
+    "backend": "cpu",
+    "device": "cpu",
+    "case_seconds": {
+      "lower_s": 2.6561921989999746,
+      "compile_s": 16.934029475999978,
+      "argument_bytes": 1214072,
+      "temp_bytes": 2269648,
+      "first_s": 311.384176477,
+      "warm_s": []
+    },
+    "size": 4,
+    "angles": 16,
+    "compact": true,
+    "geometry_s": 0.3210441300000184,
+    "geometry_bytes": 1206608,
+    "path_bytes": 1205568,
+    "explicit_path_bytes": 27869184,
+    "ray_count": 4032,
+    "grouped": true,
+    "chord_slots": 4032,
+    "input_upload_s": 0.021444073999987268,
+    "process_rss_bytes": 3376140288,
+    "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+    "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+    "iterations": 37,
+    "balance": 1.830277846453902e-11,
+    "coverage": [
+      0.999999999999589,
+      1.0000000000000004
+    ],
+    "replay_error_w_dw": [
+      5.485797983389901e-16,
+      8.184319751589982e-16
+    ],
+    "matched_reference": {
+      "archive_sha256": "aaad1c65603304ec5349efe0ca8860aa43726b528d87947fcd809122bf3243a5",
+      "peak_errors_w_dw_f_df": [
+        4.220374959476376e-15,
+        1.473177555286201e-14,
+        2.1088441322155953e-15,
+        1.8632531473505788e-14
+      ]
+    }
+  },
+  "fp32_x64_disabled": {
+    "escape_and_remote": [
+      4.172325134277344e-07,
+      5.173887416276557e-07
+    ],
+    "total_occupation": [
+      3.040649971808307e-07,
+      3.8204527186280757e-07
+    ]
+  },
+  "layout": "Separate physical directions and chord probabilities. CPU cases used tiles of up to four chords.",
+  "screened_layouts_4cube_order_two": {
+    "single_chord_per_tile": {
+      "model": "cats",
+      "order": 2,
+      "jax": "0.12.1",
+      "backend": "cpu",
+      "device": "cpu",
+      "case_seconds": {
+        "lower_s": 4.022986784999944,
+        "compile_s": 23.872461402,
+        "argument_bytes": 142456,
+        "temp_bytes": 1022096,
+        "first_s": 47.425371547000054,
+        "warm_s": []
+      },
+      "size": 4,
+      "angles": 16,
+      "compact": true,
+      "geometry_s": 0.07971609300000182,
+      "geometry_bytes": 134992,
+      "path_bytes": 133952,
+      "explicit_path_bytes": 3096576,
+      "ray_count": 448,
+      "grouped": true,
+      "chord_slots": 448,
+      "input_upload_s": 0.02284694299999046,
+      "process_rss_bytes": 739545088,
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "iterations": 38,
+      "balance": 1.6223152983287e-11,
+      "coverage": [
+        0.999999999999589,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        4.595618371073477e-16,
+        1.3991514747176418e-15
+      ],
+      "matched_reference": {
+        "archive_sha256": "8c698976c92b5dff7603e62d91be0e79de6107383082d579377789c629ec654e",
+        "peak_errors_w_dw_f_df": [
+          2.1046099080411043e-15,
+          7.88612649386303e-15,
+          7.767605892098938e-16,
+          5.826778339066117e-15
+        ]
+      }
+    },
+    "precomputed_profile_coefficients": {
+      "model": "cats",
+      "order": 2,
+      "jax": "0.12.1",
+      "backend": "cpu",
+      "device": "cpu",
+      "case_seconds": {
+        "lower_s": 4.480995622999899,
+        "compile_s": 19.5179253230001,
+        "argument_bytes": 142456,
+        "temp_bytes": 1169232,
+        "first_s": 57.09964822300003,
+        "warm_s": []
+      },
+      "size": 4,
+      "angles": 16,
+      "compact": true,
+      "geometry_s": 0.06284395499994844,
+      "geometry_bytes": 134992,
+      "path_bytes": 133952,
+      "explicit_path_bytes": 3096576,
+      "ray_count": 448,
+      "grouped": true,
+      "chord_slots": 448,
+      "input_upload_s": 0.017905401999996684,
+      "process_rss_bytes": 684269568,
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "iterations": 38,
+      "balance": 1.622323826999854e-11,
+      "coverage": [
+        0.999999999999589,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        4.595618371073477e-16,
+        1.2317781406664224e-15
+      ],
+      "matched_reference": {
+        "archive_sha256": "8c698976c92b5dff7603e62d91be0e79de6107383082d579377789c629ec654e",
+        "peak_errors_w_dw_f_df": [
+          2.1946015383800397e-15,
+          8.394908848305805e-15,
+          1.1096579845855626e-15,
+          6.1163076975290295e-15
+        ]
+      }
+    },
+    "parallel_optical_prefix": {
+      "status": "stopped",
+      "wall_s_at_stop": 145,
+      "cpu_s_at_stop": 126,
+      "reason": "Still running past the comparison budget. No conformance conclusion."
+    }
+  },
+  "extrapolation_scratch_probe": {
+    "description": "Two-history safeguarded ALI trial on compact 4\u00b3/16/q2. Sequential, same pinned core.",
+    "baseline": {
+      "model": "cats",
+      "order": 2,
+      "jax": "0.12.1",
+      "backend": "cpu",
+      "device": "cpu",
+      "case_seconds": {
+        "lower_s": 2.6792440750000424,
+        "compile_s": 20.716781136999998,
+        "argument_bytes": 152696,
+        "temp_bytes": 971208,
+        "first_s": 33.26655529100003,
+        "warm_s": []
+      },
+      "size": 4,
+      "angles": 16,
+      "compact": true,
+      "geometry_s": 0.05331402000001617,
+      "geometry_bytes": 145232,
+      "path_bytes": 130368,
+      "explicit_path_bytes": 3096576,
+      "ray_count": 448,
+      "input_upload_s": 0.0238446710000062,
+      "process_rss_bytes": 729661440,
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "iterations": 38,
+      "balance": 1.6223238269998558e-11,
+      "coverage": [
+        0.999999999999589,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        5.612293088109612e-16,
+        1.0175647088855522e-15
+      ]
+    },
+    "extrapolated": {
+      "model": "cats",
+      "order": 2,
+      "jax": "0.12.1",
+      "backend": "cpu",
+      "device": "cpu",
+      "case_seconds": {
+        "lower_s": 1.6916785750000827,
+        "compile_s": 16.099523528999953,
+        "argument_bytes": 152696,
+        "temp_bytes": 971272,
+        "first_s": 27.283897172000025,
+        "warm_s": []
+      },
+      "size": 4,
+      "angles": 16,
+      "compact": true,
+      "geometry_s": 0.03093658900002083,
+      "geometry_bytes": 145232,
+      "path_bytes": 130368,
+      "explicit_path_bytes": 3096576,
+      "ray_count": 448,
+      "input_upload_s": 0.011065701000006811,
+      "process_rss_bytes": 711155712,
+      "catalog_sha256": "dff14afbae7ec8cff5b9ba144519d3ef45075a4e2fc32fac3394683c7a2068c9",
+      "crop_sha256": "b3c8aeac52580f10adf88be3a766fbffa3988efae6954237a212c7e1d13ffca8",
+      "iterations": 27,
+      "balance": 2.5224824239332316e-11,
+      "coverage": [
+        0.999999999999589,
+        1.0000000000000004
+      ],
+      "replay_error_w_dw": [
+        5.486503845968756e-16,
+        6.843211892615653e-16
+      ]
+    },
+    "global_peak_relative_errors": [
+      1.9839171987308558e-11,
+      3.3908102577833465e-11,
+      9.576126475376488e-12,
+      3.075489419102482e-11
+    ]
+  }
+}

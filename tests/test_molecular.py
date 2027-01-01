@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import (
     config_from_mapping, prepare_line_catalogs, render_forward, render_gaussian_spectrum, solve_escape_probability,
@@ -50,6 +51,7 @@ def test_blocked_gaussian_transfer_keeps_wings_in_working_precision():
     np.testing.assert_allclose(actual, expected, rtol=5e-14, atol=0)
 
 
+@pytest.mark.smoke
 def test_two_windows_padded_channels_preserve_polarized_incidence_and_adjoint(tmp_path):
     """Compare every physical channel against independent constant-cell transfer."""
     catalog = tmp_path / "two_lines.dat"

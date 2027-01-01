@@ -3,7 +3,8 @@
 from operator import index
 from typing import NamedTuple
 
-from jax import Array, checkpoint, lax, vmap
+from jax import Array, checkpoint, lax, shard_map, vmap
+from jax.sharding import Mesh, PartitionSpec as P
 import jax.numpy as jnp
 from jax.typing import ArrayLike
 import numpy as np
@@ -127,6 +128,7 @@ def point_source_rayleigh_blocked(
     cell_size_m: ArrayLike,
     *,
     ray_batch_size: int = 64,
+    cell_mesh=None,
 ) -> tuple[Array, Array]:
     """Accumulate one band's Rayleigh moments and mean intensity in the XYZ grid.
 
@@ -134,9 +136,10 @@ def point_source_rayleigh_blocked(
     sums each star's attenuated direct beam without stacking source fields.
     Checkpointing recomputes the geometry and attenuation during the adjoint
     to avoid retaining source-by-voxel fields. Geometry is fixed during AD.
+    A 1D cell_mesh partitions X and sums optical depths over all slabs.
     """
     evaluate, sources, shape = _blocked_point_source_evaluator(
-        spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size,
+        spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size, cell_mesh,
     )
     dtype = sources[0].dtype
     initial = jnp.zeros((*shape, 6), dtype=dtype), jnp.zeros(shape, dtype=dtype)
@@ -152,7 +155,7 @@ def point_source_rayleigh_blocked(
 
 
 def _blocked_point_source_evaluator(
-    spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size,
+    spectral_luminosity_w_hz, extinction_m_inv, source_grid_positions_m, cell_size_m, ray_batch_size, cell_mesh=None,
 ):
     extinction, luminosity = map(jnp.asarray, (extinction_m_inv, spectral_luminosity_w_hz))
     positions = jnp.asarray(source_grid_positions_m)
@@ -166,20 +169,55 @@ def _blocked_point_source_evaluator(
         raise ValueError("ray_batch_size must be positive")
     dtype = jnp.promote_types(jnp.result_type(extinction, luminosity, 0.0), jnp.float32)
     field = extinction.reshape(-1).astype(dtype)
-    starts = jnp.arange(0, cells, batch)
+    if cell_mesh is not None and (
+        not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or shape[0] % cell_mesh.size
+    ):
+        raise ValueError("cell_mesh must be one-dimensional and divide X")
+    devices = 1 if cell_mesh is None else cell_mesh.size
+    if batch < devices:
+        raise ValueError("stellar ray_batch_size must cover at least one target per device")
+    span = cells // devices
+    tile = batch // devices
+    starts = jnp.arange(0, span, tile)
 
-    def star(data):
-        power, position = data
-
+    def sweep(field, power, position):
         def block(start):
-            paths, direction, distance = volume_point_source_block(shape, cell_size_m, position, start, batch, dtype)
-            local = jnp.where(paths.length != 0, field[paths.cell_index], 0)
-            optical_depth = jnp.sum(local * paths.length, axis=-1)
+            if cell_mesh is not None:
+                # One contiguous group of destinations per X owner. Trace
+                # the same small tile on all devices, never the whole grid.
+                targets = start + jnp.arange(tile)
+                ids = jnp.arange(devices)[:, None] * span + targets
+                start = jnp.where(targets < span, ids, cells).reshape(-1)
+            paths, direction, distance = volume_point_source_block(
+                shape, cell_size_m, position, start, tile * devices, dtype,
+            )
+            indices = paths.cell_index
+            active = paths.length != 0
+            if cell_mesh is not None:
+                rt = cell_mesh.axis_names[0]
+                owner = lax.axis_index(rt)
+                indices = indices - owner * span
+                active &= (indices >= 0) & (indices < span)
+                indices = jnp.where(active, indices, 0)
+            local = jnp.where(active, field[indices], 0)
+            depth = jnp.sum(local * paths.length, axis=-1)
+            if cell_mesh is not None:
+                depth = lax.psum_scatter(depth.reshape(devices, tile), rt)
+                direction = direction.reshape(devices, tile, 3)[owner]
+                distance = distance.reshape(devices, tile)[owner]
             diluted = ((power / distance) / distance) / (4 * jnp.pi)
-            return diluted * jnp.exp(-optical_depth), direction
+            return diluted * jnp.exp(-depth), direction
 
         flux, direction = lax.map(checkpoint(block), starts)
-        return flux.reshape(-1)[:cells].reshape(shape), direction.reshape(-1, 3)[:cells].reshape(*shape, 3)
+        return flux.reshape(-1)[:span], direction.reshape(-1, 3)[:span]
+
+    if cell_mesh is not None:
+        slab = P(cell_mesh.axis_names[0])
+        sweep = shard_map(sweep, mesh=cell_mesh, in_specs=(slab, P(), P()), out_specs=slab, check_vma=False)
+
+    def star(data):
+        flux, direction = sweep(field, *data)
+        return flux.reshape(shape), direction.reshape(*shape, 3)
 
     return star, (luminosity.astype(dtype), positions), shape
 

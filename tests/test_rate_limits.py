@@ -8,6 +8,7 @@ import pytest
 from jaxpolrt import downward_collision_rates, solve_escape_probability, solve_nonlocal_slab
 
 
+@pytest.mark.smoke
 def test_collision_table_refuses_wrapped_or_dropped_levels():
     def rates(upper, lower, count=2):
         return downward_collision_rates(15., 2., [10., 20.], upper, lower, [[1., 2.]], n_levels=count)
@@ -62,6 +63,7 @@ def test_invalid_slab_rejects_physical_outputs_under_jit():
         assert jnp.isnan(failed.fractions).all() and jnp.isnan(failed.emergent_intensity).all()
 
 
+@pytest.mark.smoke
 def test_slab_optical_depth_slope_at_zero_population_difference():
     # Synthetic infinite-temperature limit. With equal weights, collision
     # rates C=1 in both directions and A/C below roundoff, f0=f1=1/2.

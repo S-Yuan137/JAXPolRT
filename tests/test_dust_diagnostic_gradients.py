@@ -3,10 +3,12 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from jaxpolrt import cell_center_ray_paths, linear_polarization, solve_dust_equilibrium, weak_zeeman_fit
 
 
+@pytest.mark.smoke
 def test_nonuniform_heated_sheet_implicit_response_across_wien_tail():
     # A one-cell-thick sheet with normal ordinates has no lateral exchange.
     # Each centre loses 4π Δν κ exp(-τ/2) Bν(T) to its two dark boundaries.
@@ -35,6 +37,7 @@ def test_nonuniform_heated_sheet_implicit_response_across_wien_tail():
     np.testing.assert_allclose(adjoint, response, rtol=1e-8)
 
 
+@pytest.mark.smoke
 def test_masked_polarization_and_exact_fit_pullbacks():
     stokes = jnp.array([[5., 3., 4., 0.], [1., 0., 0., 0.], [0., 0., 0., 0.], [2., jnp.nan, 1., 0.]])
     fraction, angle = linear_polarization(stokes)

@@ -60,3 +60,13 @@ CATS 子块的选取、双层混合线、设定光深和入射谱均为项目自
 **CN 分支强度。** 独立角动量投影核对了七条谱线的归一化权重。固定版本 CN 谱表中，13、16、17 号跃迁的 π 组总权重为预期的两倍。固定版本 POLARIS 相机在横场下给出的这三条线的原始积分光深是标量值的三倍，另外四条线为两倍。JAXPolRT 对所有谱线统一采用组内归一化。[偶极推导与有限光深导数检查](../../benchmarks/polaris_normalization.zh-CN.md) · [结果](../../benchmarks/results/polaris_branch_report.json)
 
 **CN 速度零点。** 固定版本谱表采用 113.488142 和 113.490985 GHz，Vlemmings 等列出 113.4881202 和 113.4909702 GHz。频差为 21.8 和 14.8 kHz，对应速度差的绝对值约为 57.6 和 39.1 m/s。比较速度质心前需统一静止频率。文献分裂系数与二阶矩校验无法约束该零点差异。[谱表跃迁 14 和 15](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/cn.dat#L440-L441) · [Vlemmings 等 2019，表 A.1](https://arxiv.org/pdf/1904.01632)
+
+## 斜视 OH 相机的物理场导数
+
+[原生 OH 测试](../../tests/test_nonlte_zeeman.py)使用非均匀 2 × 2 × 3 云和示例双能级碰撞数据，逐项核对 CLI 输出与 JIT 正演的 17 × 3 × 3 × 4 原生比强度，单位为 W m⁻² Hz⁻¹ sr⁻¹，未经接收机处理。视线沿 (2, −1, 3)，光子轴反向。入射场无偏振，标量激发忽略磁分裂，因此所有磁矢量同时绕光子轴主动旋转时，按 IQUV 顺序，每弧度的解析导数为 $(0,-2U,2Q,0)$。此检验独立于差分。
+
+按 $X+s\,\Delta X$ 分别扰动世界坐标下的密度（kg m⁻³）、气体温度（K）、速度（m s⁻¹）和磁场（T）。密度同时改变碰撞伙伴与 OH 数密度，温度改变碰撞率与热展宽，速度同时改变激发和相机线型，磁场只影响偏振传输。固定几何、丰度、谱网格与角度权重，中心差分两侧分别重新求解布居。
+
+CPU FP64 下，按各 Stokes 分量自身的导数绝对峰值归一化，最小峰值为每单位 s 的 1.49e-24（SI）。步长从 0.004 减半到 0.002，四种分布式扰动和单体素密度扰动中的最大相对误差从 3.18e-6 降至 7.95e-7。中心像素加权投影的正反向导数相对差小于 4e-12。中心像素的所有子射线都不经过 (0, 0, 2)，该体素非零的密度响应来自非局域耦合，磁场伴随导数为零。详见[逐项误差](zeeman.md#material-derivatives-in-an-oblique-oh-camera)。这些方向导数检验无法证明空间收敛。
+
+需分别检查正演收敛标志和导数是否有限。[失败测试](../../tests/test_nonlocal_cartesian_workflow.py)分别耗尽非线性迭代和正演收敛后的单向量线性求解，两者均返回无效的切向和伴随导数。复现命令为 `python -m pytest -q tests/test_nonlte_zeeman.py tests/test_nonlocal_cartesian_workflow.py -k "oblique_oh or exhausted"`。

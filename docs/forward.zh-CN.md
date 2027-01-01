@@ -64,6 +64,13 @@ jaxpolrt forward \
 | `zeeman_escape_probability` | 使用气体目录中的碰撞速率计算有限柱长的局域激发，再把得到的布居用于重叠谱线偏振传输。激发设置与 `escape_probability` 相同，另需提供 Zeeman 目录。 |
 | `zeeman_nonlocal` | 使用与 `nonlocal` 相同的三维标量激发，将所得各能级数密度传给重叠谱线 Zeeman 相机。提供对应的 Zeeman 目录和磁场。 |
 
+在开发分支中，`zeeman_nonlocal` 的相机可以使用固定的 `receiver_gauss_order` 与
+`receiver_velocity_edges_m_s`。每个节点先完成偏振传输，再做波束和有限通道积分。
+布居仍由独立的 `nonlocal_excitation` 速度网格求解。Python 调用
+`render_forward(..., angle_mesh=mesh, ray_mesh=mesh)` 可在同一组设备上先分摊非局域激发和
+Rayleigh 漫射的方向求和，再并行处理斜视相机像素。详见[并行配置和适用范围](parallel.md)。
+
+
 标量 LAMDA 模型和 `zeeman_escape_probability` 可用 `levels` 保留目录最前面若干能级，省略时使用全部能级。所有模型都需要在场景中提供气体温度，或用模型的 `temperature_k` 设置。各谱线组独立计算传输，可在谱线频率加入热尘埃。反常 Zeeman 组内重叠的跃迁共用一个传输矩阵。[多谱线示例](../examples/multiline_forward.toml)
 
 下面的命令查看仅开启 OH 的示例配置。具名模型的 `--set` 覆盖项也使用 TOML 字面量。将输入和谱线目录路径换成自己的文件后，省略 `--print-config` 即可计算。
@@ -407,6 +414,16 @@ image = jax.jit(predict)(parameters, fields)
 | `dust_alignment` | 标量或可广播到密度形状 | 可选颗粒取向程度，范围 $[0,1]$。 |
 
 对 `[lines.co]` 等具名模型，数组 `co_temperature_k`、`co_abundance_per_h2`、`co_micro_sigma_m_s` 和 `co_escape_length_m` 可覆盖对应的模型值。模型专用温度数组优先于 `gas_temperature_k` 和 `temperature_k`。`populations` 或 `zeeman_populations` 模式需要形状为 `(..., nlevel)` 的 `<name>_populations_m3`，其前置维度可广播到网格。可选的 `velocity_variance_m2_s2` 最后一个轴为世界 XYZ 分量，表示速度协方差矩阵的对角元素。具名谱线的线型会加入视线方向方差，按各分量对应的方向余弦平方加权。局域激发使用这三个分量的平均值。可选的 `<name>_boundary_iquv` 给出相机偏振基下的入射 Stokes，可广播到模型的频谱轴。速率平衡采用 `excitation_radiation` 选择的辐射场。[非 LTE 配置](#non-lte-polarized-spectra)
+
+若未解析速度各分量相关，可在 NPZ 或 Python 字段映射中用 `velocity_covariance_m2_s2` 替代 `velocity_variance_m2_s2`，二者互斥。提供单位为 m²/s² 的实对称半正定矩阵，末两轴为世界 XYZ 的 `(3, 3)`。可以全网格共用一个矩阵，也可用前置维度能广播至密度网格的数组。非对角元可为负。例如
+
+```python
+fields["velocity_covariance_m2_s2"] = [[6400., -1800., 800.],
+                                      [-1800., 3600., 600.],
+                                      [800., 600., 4900.]]
+```
+
+具名谱线（含偏振模式）沿单位方向 n 将 nᵀΣn 加到热运动和微湍流的方差之和。Σ 应排除这两项。反转视向不改变投影方差。轴向相机使用对应对角元，局域逃逸概率使用 trace(Σ)/3，笛卡尔非局域激发对每个光子方向单独投影。独立的 `[zeeman]` 模型沿用自身线宽设置。协方差只能匹配二阶矩，无法恢复多峰速度分布或其空间顺序。
 
 用 `load_config` 读取配置文件。调用 `run_forward(config)` 会读入配置中指定的场景文件并返回 JAX 数组。也可用 `run_forward(config, fields=fields)` 直接传入数组映射。文件读入和配置应放在 JIT 外。只处理数组的 `render_forward` 可在 JIT 下执行，并对数组输入求导。此处在 Python 中显式启用 JAX FP64。CLI 从配置选择精度。
 

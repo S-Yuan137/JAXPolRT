@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from jax import Array, checkpoint, lax, linear_transpose
 import jax.numpy as jnp
+from jax.sharding import NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 
 from .mueller_phase import mueller_phase_matrix, mueller_unpolarized_phase
@@ -15,6 +16,7 @@ from .rayleigh_cartesian import (
 )
 from ._mueller_camera import MuellerCameraResult, _solve_camera_sources
 from ._diffusion import _diffusion_inverse
+from ._parallel import map_ordinates, transport_mesh
 from ._krylov import _solve_scattering_linear
 from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
 from .streamed_cartesian import is_cartesian_axis_rule
@@ -100,7 +102,7 @@ def _scattering_support(scattering, count):
     return ids, jnp.count_nonzero(active) <= count
 
 
-def _mueller_restriction(phase, scattering, count, rank, geometry, integrate_angle):
+def _mueller_restriction(phase, scattering, count, rank, geometry, integrate_angle, angle_mesh):
     """Numerical coordinates for GMRES, outside the implicit derivative."""
     angles, cells = phase.shape[0], scattering.size
     fits = True
@@ -149,7 +151,7 @@ def _mueller_restriction(phase, scattering, count, rank, geometry, integrate_ang
                 source = jnp.einsum("ir,rc->ci", row, coefficients, precision=lax.Precision.HIGHEST)
                 return integrate_angle(path, scattering * source)
 
-            return vector - pack(lax.map(checkpoint(transport), (emission, geometry)))
+            return vector - pack(map_ordinates(transport, (emission, geometry), angle_mesh))
 
         adjoint = linear_transpose(reduced, jnp.zeros((rank * size, 1), phase.dtype))
         projected = (reduced, lambda vector: adjoint(vector)[0])
@@ -179,8 +181,14 @@ def solve_mueller_cartesian(
     mueller_preconditioner: str = "diagonal",
     mueller_active_cells: int | None = None,
     mueller_angular_rank: int | None = None,
+    angle_mesh=None,
+    shard_krylov_basis: bool = False,
 ) -> MuellerCartesianResult:
     """Solve multiple scattering on a Cartesian grid at one frequency.
+
+    angle_mesh distributes outgoing sweeps over the last mesh axis.
+    Every outgoing direction uses all incoming weighted Stokes components.
+    With GMRES, shard_krylov_basis also partitions Arnoldi storage.
 
     Absorption and scattering are scalar coefficients in m^-1 and the
     prescribed thermal intensity is in W m^-2 Hz^-1 sr^-1. These three
@@ -244,6 +252,7 @@ def solve_mueller_cartesian(
         tol=tol, maxiter=maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
         mueller_preconditioner=mueller_preconditioner, mueller_active_cells=mueller_active_cells,
         mueller_angular_rank=mueller_angular_rank, camera=None,
+        angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis,
     )
 
 
@@ -303,7 +312,12 @@ def _solve_mueller(
     absorption, scattering, thermal_intensity, directions, weights, paths, scattering_cosine, mueller_matrix,
     *, cell_size_m, ray_batch_size, oblique_sweep, incident_stokes, direct_flux, direct_directions, tol, maxiter,
     krylov_restart, linear_solver, mueller_preconditioner, mueller_active_cells, mueller_angular_rank, camera,
+    angle_mesh=None, shard_krylov_basis=False,
 ):
+    if angle_mesh is not None and not transport_mesh(angle_mesh):
+        raise ValueError("angle_mesh requires a 1D mesh or a (data, rt) mesh")
+    if shard_krylov_basis and (angle_mesh is None or linear_solver != "gmres"):
+        raise ValueError("shard_krylov_basis requires angle_mesh and Mueller GMRES")
     if scattering_cosine is None or mueller_matrix is None:
         raise ValueError("supply both scattering_cosine and mueller_matrix")
     if oblique_sweep and paths is not None:
@@ -399,6 +413,11 @@ def _solve_mueller(
         # one matrix product and one transpose. Tiled runs retain the
         # lower-memory contraction one outgoing direction at a time.
         angular = phase
+        if oblique_sweep and angle_mesh is not None:
+            # Mix all incoming angles at local cells, then redistribute
+            # complete spatial fields for independent outgoing sweeps.
+            cells = NamedSharding(angle_mesh, P(None, angle_mesh.axis_names[-1]))
+            intensity = lax.with_sharding_constraint(intensity, cells)
         if oblique_sweep:
             angular = jnp.einsum("abij,bcj->aci", phase, intensity, precision=lax.Precision.HIGHEST)
 
@@ -409,7 +428,7 @@ def _solve_mueller(
             )
             return integrate_angle(angle_geometry, scattering * source)
 
-        diffuse = lax.map(checkpoint(transport), (angular, geometry))
+        diffuse = map_ordinates(transport, (angular, geometry), angle_mesh)
         return vector - diffuse.reshape(-1, 1)
 
     # Same-angle scattering uses the forward endpoint of the phase table,
@@ -450,7 +469,7 @@ def _solve_mueller(
         )
 
     denominator = 1 - feedback[..., None] * diagonal[:, None, :]
-    rhs = lax.map(checkpoint(incident_source), (directions, geometry, incident))
+    rhs = map_ordinates(incident_source, (directions, geometry, incident), angle_mesh)
     if mueller_preconditioner == "diffusion":
         inverse = _diffusion_inverse(feedback, angular_weights, absorption, scattering)
     elif mueller_preconditioner == "isotropic":
@@ -460,13 +479,13 @@ def _solve_mueller(
         inverse = lax.stop_gradient(jnp.where(jnp.isfinite(inverse), inverse, 1).reshape(-1, 1))
 
     restriction, fits = _mueller_restriction(
-        phase, scattering, mueller_active_cells, mueller_angular_rank, geometry, integrate_angle,
+        phase, scattering, mueller_active_cells, mueller_angular_rank, geometry, integrate_angle, angle_mesh,
     )
     valid &= fits
     rhs *= jnp.where(resolved & valid, 1, jnp.nan)
     intensity, residual = _solve_scattering_linear(
         operator, rhs.reshape(-1, 1), inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
-        restriction=restriction,
+        restriction=restriction, basis_mesh=angle_mesh if shard_krylov_basis else None,
     )
     intensity = intensity.reshape(n_angles, *absorption.shape, 4)
     # An undersampled forward lobe can give local intensity feedback of at

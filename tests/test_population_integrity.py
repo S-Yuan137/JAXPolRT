@@ -310,7 +310,8 @@ def test_named_line_additive_gas_derivative_at_vacuum(tmp_path, metastable):
         assert np.all(np.isnan(result["line_mol_iquv"]))
 
 
-def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
+@pytest.mark.parametrize("row_basis", (False, True))
+def test_implicit_rate_blocks_check_both_orientations_and_physical_scale(row_basis):
     """A single GMRES step suffices only with the correctly oriented blocks."""
     from jaxpolrt.excitation import _solve_implicit_krylov
 
@@ -323,6 +324,7 @@ def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
     def solve(rhs):
         return _solve_implicit_krylov(
             lambda x: jnp.einsum("cij,cj->ci", matrix, x), rhs, 1e-12, 1, restart=1, rate_blocks=blocks,
+            row_basis=row_basis,
         )
 
     rhs = jnp.array([[0., 1.], [1., 0.]])
@@ -336,3 +338,96 @@ def test_implicit_rate_blocks_check_both_orientations_and_physical_scale():
     large = rhs * (jnp.finfo(rhs.dtype).max / 4)
     assert jnp.all(jnp.isnan(jax.jvp(solve, (rhs,), (large,))[1]))
     assert jnp.all(jnp.isnan(pullback(large)[0]))
+
+
+@pytest.mark.parametrize("dtype,tolerance", [(np.float32, 6e-6), (np.float64, 2e-11)])
+def test_rate_coordinates_and_dual_residual(dtype, tolerance):
+    from jaxpolrt.excitation import _scaled_population_solve
+
+    # Two slow levels and two fast decays. The normalization row
+    # replaces the redundant ground-state equation.
+    matrix = np.array([[1, 1, 1, 1], [2e-7, -5e-7, .1, .6],
+                       [1e-7, 2e-7, -.8, .1], [3e-8, 2e-8, .2, -.9]], dtype)
+    rhs = np.array([0., 1e-7, -2e-8, 4e-8], dtype)
+    probe = np.array([.4, -.6, .9, .1], dtype)
+
+    def evaluate(a, tol):
+        def solve(b):
+            return _scaled_population_solve(lambda x: a @ x, b, tol)
+
+        answer, pull = jax.vjp(solve, jnp.asarray(rhs))
+        return np.asarray(answer), np.asarray(pull(jnp.asarray(probe))[0])
+
+    forward, reverse = evaluate(matrix, tolerance)
+    a = matrix.astype(float)
+    rate = np.max(abs(a[1:]), axis=0)
+    row = np.array([rate.min(), 1., 1., 1.])
+    assert np.linalg.cond(a) > 1e6
+    assert np.linalg.cond(a * row[:, None] / rate) < 10
+    np.testing.assert_allclose(forward, np.linalg.solve(a, rhs), rtol=tolerance / 2)
+    np.testing.assert_allclose(reverse, np.linalg.solve(a.T, probe), rtol=tolerance / 2)
+    assert abs(forward.sum()) < 1e-7
+    assert np.linalg.norm(row * (a @ forward - rhs)) < tolerance * np.linalg.norm(row * rhs)
+    assert np.linalg.norm((a.T @ reverse - probe) / rate) < tolerance * np.linalg.norm(probe / rate)
+
+    # Scaling cannot restore a missing independent balance equation.
+    singular = matrix.copy()
+    singular[3] = singular[2]
+    for pair in (evaluate(matrix, 1e-25), evaluate(singular, tolerance)):
+        assert all(np.isnan(value).all() for value in pair)
+
+
+def test_fp32_radio_and_fast_decay_population_derivatives():
+    # Optically thin three-level ladder. Each link has zero net flow,
+    # so adjacent population ratios follow directly from the two rates.
+    frequency = np.array([1.667359e9, 2.5e12])
+    gap = _H * frequency / _K
+    spontaneous = np.array([7.663e-11, .08])
+    collision = np.array([3e-8, 8e-8])
+    photon = 1 / np.expm1(gap / 2.725)
+    down = np.diag(collision, -1)
+
+    def exact(t):
+        upward = collision * np.exp(-gap / t) + spontaneous * photon
+        ratios = upward / (collision + spontaneous * (1 + photon))
+        fractions = np.cumprod(np.r_[1., ratios])
+        return fractions / fractions.sum()
+
+    def fractions(t, iterations=100):
+        return solve_escape_probability(
+            np.r_[0., gap.cumsum()].astype(np.float32), np.ones(3, np.float32), _UPPER, _LOWER,
+            frequency.astype(np.float32), spontaneous.astype(np.float32), down.astype(np.float32),
+            100., 0., 150., t, tolerance=2e-6, max_iterations=iterations,
+        ).fractions
+
+    t = jnp.float32(18.)
+    p, dp = jax.jvp(fractions, (t,), (jnp.float32(1.),))
+    assert p.dtype == jnp.float32
+    slope = (exact(18.001) - exact(17.999)) / .002
+    np.testing.assert_allclose(p, exact(18.), rtol=1e-5)
+    np.testing.assert_allclose(dp, slope, rtol=1e-4)
+    adjoint = jax.grad(lambda temp: fractions(temp)[1])(t)
+    np.testing.assert_allclose(adjoint, slope[1], rtol=1e-4)
+    assert np.isnan(fractions(t, iterations=1)).all()
+
+
+@pytest.mark.parametrize("dtype", [jnp.float32, jnp.float64])
+def test_window_pullbacks_check_before_summing(dtype):
+    from jaxpolrt.excitation import _solve_implicit_linear
+    from jaxpolrt.line_model import _independent_pullbacks
+
+    # A controlled inexact solver is exact on the first axis only.
+    # Two failures can cancel, or one failure can hide under a larger RHS.
+    def solve(b):
+        return _solve_implicit_linear(lambda x: x, b, lambda op, x: x.at[1].set(0.), 1e-5)
+
+    @jax.jit
+    def evaluate(g, h):
+        _, pull = jax.vjp(_independent_pullbacks(solve, 2), jnp.zeros(2, dtype))
+        return pull((g, h))[0]
+
+    g = jnp.array([0., 1e-6], dtype)
+    h = jnp.array([1., 0.], dtype)
+    assert np.isnan(evaluate(g, -g)).all()
+    assert np.isnan(evaluate(g, h)).all()
+    np.testing.assert_array_equal(evaluate(h, h), 2 * h)

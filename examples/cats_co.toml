@@ -1,0 +1,37 @@
+# Fixed aperture from the bundled CATS crop. See docs/tutorials/cats-co.md
+# for the pinned gas table, the resolution study and model assumptions.
+[input]
+format = "npz"
+path = "../build/cats_co/cloud.npz"
+
+[lines.co]
+mode = "nonlocal"
+catalog = "../build/cats_co/molecule_co.inp"
+levels = 6
+transitions = [1, 2]
+abundance_per_h2 = 1e-4
+collider_fractions = { "2" = 0.95, "3" = 0.05 }
+micro_sigma_m_s = 85.0
+background_temperature_k = 2.725
+
+[lines.co.nonlocal_excitation]
+velocity_min_m_s = -2100.0
+velocity_max_m_s = 2100.0
+channels = 97
+polar_order = 8
+azimuth_count = 12
+ray_batch_size = 32
+spectral_batch_size = 128
+linear_max_iterations = 48
+
+[observation]
+los_axes = ["-x", "-y", "-z"]
+line_velocity_min_m_s = -2000.0
+line_velocity_max_m_s = 2000.0
+line_channels = 129
+output_contrast = true
+
+[run]
+precision = "float64"
+channel_batch_size = 16
+output = "../build/cats_co/products.npz"

@@ -13,6 +13,7 @@ from jaxpolrt import (
 from jaxpolrt.rayleigh_slab import _solve_scattering_linear
 
 
+@pytest.mark.smoke
 def test_scattering_linear_primal_tangent_and_adjoint_equations():
     rng = np.random.default_rng(97)
     matrix = np.diag(np.linspace(1.0, 3.0, 6)) + 0.06 * rng.normal(size=(6, 6))
@@ -68,6 +69,7 @@ def test_restarted_scattering_with_nonsymmetric_blocks_and_small_rhs():
 
 
 @pytest.mark.parametrize("linear_solver", ("gmres", "bicgstab", "source_iteration"))
+@pytest.mark.smoke
 def test_scattering_rejects_failed_tangent_and_adjoint_even_for_a_valid_primal(linear_solver):
     eigenvalues = jnp.geomspace(1.0, 1e4, 48).reshape(24, 2)
     inverse = jnp.broadcast_to(jnp.eye(2), (24, 2, 2))

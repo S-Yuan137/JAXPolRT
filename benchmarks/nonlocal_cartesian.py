@@ -160,14 +160,23 @@ def source_mean(tau):
     return np.where(small, 0.5 - x / 6 + x**2 / 24 - x**3 / 120, (1 - exprel(-safe)) / safe)
 
 
-def reference(catalog, scene, directions, angular_weights, geometry):
-    """Solve directly for populations using full angular occupations in the rates."""
-    profile = profiles(catalog, scene, CHANNELS, directions)
-    frequency_weights = profile * spectral_weights(CHANNELS)
+def reference(
+    catalog, scene, directions, angular_weights, geometry, *, channels=CHANNELS, collisions=None, root_tolerance=2e-11,
+):
+    """Solve directly for populations using full angular occupations in the rates.
+
+    The default CO fixture builds its rates from the catalog. Other fixtures
+    can supply a (cell, from_level, to_level) matrix of collision rates in s⁻¹.
+    The root tolerance controls SciPy's step size. All fixtures must also
+    satisfy the original independent balance residual threshold.
+    """
+    profile = profiles(catalog, scene, channels, directions)
+    frequency_weights = profile * spectral_weights(channels)
     frequency_weights /= frequency_weights.sum(axis=-1, keepdims=True)
     angular_weights = angular_weights / angular_weights.sum()
     strength = line_strength(catalog, scene)
-    collisions = collision_rates(catalog, scene)
+    if collisions is None:
+        collisions = collision_rates(catalog, scene)
     incident = background(catalog)[:, None]
     upper, lower = catalog.upper, catalog.lower
     ratios = catalog.weights[upper] / catalog.weights[lower]
@@ -206,7 +215,7 @@ def reference(catalog, scene, directions, angular_weights, geometry):
 
     initial = catalog.weights * np.exp(-catalog.energies_k / scene.kinetic_k.reshape(-1, 1))
     initial /= initial.sum(axis=-1, keepdims=True)
-    solution = root(residual, initial.ravel(), tol=2e-11)
+    solution = root(residual, initial.ravel(), tol=root_tolerance)
     error = np.max(np.abs(residual(solution.x)))
     fractions = solution.x.reshape(cells, levels)
     if not np.isfinite(error) or error > 2e-10 or np.any(fractions <= 0):

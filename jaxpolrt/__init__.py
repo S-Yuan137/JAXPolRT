@@ -10,6 +10,7 @@ from .aligned_optics import prepare_aligned_material
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
 from .cartesian_rays import RayPaths, cell_center_ray_paths, trace_cartesian_rays
 from .catalogs import load_anomalous_catalog, load_lamda_catalog
+from .chord_quadrature import prepare_chord_quadrature
 from .config import ForwardConfig, config_from_mapping, config_to_mapping, load_config
 from .corefinder import load_corefinder
 from .diagnostics import linear_polarization, weak_zeeman_fit
@@ -22,6 +23,7 @@ from .dust import (
     thermal_dust_coefficients,
     thermal_dust_emissivity,
 )
+from .stellar import prepare_stellar_deposition
 from .dust_equilibrium import solve_dust_equilibrium
 from .excitation import downward_collision_rates, solve_escape_probability
 from .forward import (
@@ -106,8 +108,10 @@ __all__ = [
     "planck_nu_difference",
     "point_source_flux",
     "point_source_mean_intensity",
+    "prepare_stellar_deposition",
     "population_line_coefficients",
     "prepare_aligned_material",
+    "prepare_chord_quadrature",
     "prepare_conservative_projection",
     "prepare_forward_camera",
     "prepare_forward_illumination",

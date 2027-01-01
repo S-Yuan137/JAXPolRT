@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 import jax
 from jax import lax
+from jax.sharding import NamedSharding, PartitionSpec as P
 import jax.numpy as jnp
 import numpy as np
 
@@ -21,6 +22,33 @@ class _VolumeRayTemplate(NamedTuple):
     direction: jax.Array
 
 
+class _ChordRayTemplate(NamedTuple):
+    """Shared upstream paths for fixed within-cell quadrature chords.
+
+    Offsets count cells upstream in reflected coordinates. Near and far
+    crossings, entry coordinates and advance are dimensionless. Scale
+    converts crossings to metres. The target half chord is stored in metres.
+    Forward stores the original direction signs before narrowing kinematics.
+    Arrays can have a leading axis of quadrature chords.
+    """
+
+    offsets: jax.Array
+    near: jax.Array
+    far: jax.Array
+    entry: jax.Array
+    advance: jax.Array
+    scale: jax.Array
+    half_length: jax.Array
+    forward: jax.Array
+
+
+class _GroupedChordRayTemplate(NamedTuple):
+    """Fixed chord geometry and local probabilities indexed by direction and chord."""
+
+    chords: _ChordRayTemplate
+    probabilities: jax.Array
+
+
 def is_cartesian_axis_rule(directions):
     """Specialize only for a fixed host quadrature of signed unit axes."""
     if not isinstance(directions, np.ndarray):
@@ -30,12 +58,32 @@ def is_cartesian_axis_rule(directions):
     return bool(np.all(np.isin(directions, (-1, 0, 1))) and np.all(np.count_nonzero(directions, axis=1) == 1))
 
 
-def scalar_sweep_axis(shape, template, extinction, source, incident=None):
+def map_axis_columns(shape, axis, fields, along, mesh):
+    """Apply a whole-column sweep to flattened spatial fields on X slabs."""
+    if mesh is None:
+        return along(axis, shape, *fields)
+    rt = mesh.axis_names[0]
+    # Only the X sweep needs redistribution to complete columns.
+    spec = P(None, rt) if axis == 0 else P(rt)
+
+    def local(*arrays):
+        dims = arrays[0].shape[:3]
+        values = (x.reshape(prod(dims), *x.shape[3:]) for x in arrays)
+        result = along(axis, dims, *values)
+        return result.reshape(*dims, *result.shape[1:])
+
+    arrays = (x.reshape(*shape, *x.shape[1:]) for x in fields)
+    result = jax.shard_map(local, mesh=mesh, in_specs=spec, out_specs=spec, check_vma=False)(*arrays)
+    result = lax.with_sharding_constraint(result, NamedSharding(mesh, P(rt)))
+    return result.reshape(prod(shape), *result.shape[3:])
+
+
+def scalar_sweep_axis(shape, template, extinction, source, incident=None, *, cell_mesh=None):
     """Integrate a scalar-extinction source along each axial column once."""
     half_length = template.length[0].astype(extinction.dtype)
     boundary = None if incident is None else jnp.broadcast_to(incident, source.shape)
 
-    def along(axis):
+    def along(axis, shape, extinction, source, boundary=None):
         reverse = template.direction[axis] < 0
 
         def orient(values):
@@ -72,7 +120,10 @@ def scalar_sweep_axis(shape, template, extinction, source, incident=None):
         return jnp.moveaxis(orient(centres), 0, axis).reshape(source.shape)
 
     axis = jnp.argmax(jnp.abs(template.direction))
-    return lax.switch(axis, tuple(lambda dim=dim: along(dim) for dim in range(3)))
+    fields = (extinction, source) if boundary is None else (extinction, source, boundary)
+    return lax.switch(axis, tuple(
+        lambda dim=dim: map_axis_columns(shape, dim, fields, along, cell_mesh) for dim in range(3)
+    ))
 
 
 def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
@@ -136,7 +187,9 @@ def scalar_sweep_oblique(shape, template, extinction, source, incident=None):
     def sweep_block(state, data):
         return lax.scan(jax.checkpoint(propagate), state, data, reverse=True)
 
-    initial = jnp.zeros_like(source), None if incident is None else jnp.zeros_like(extinction)
+    # Extinction can be captured from outside a manual RT axis. Allocate
+    # the scan state in the sweep layout rather than inheriting its mesh.
+    initial = jnp.zeros(source.shape, source.dtype), None if incident is None else jnp.zeros(extinction.shape, extinction.dtype)
     segments = tuple(map(blocks, (steps, near, lengths, faces)))
     (result, depth), _ = lax.scan(jax.checkpoint(sweep_block), initial, segments, reverse=True)
     if incident is not None:
@@ -298,6 +351,35 @@ def volume_ray_block_from_template(shape, template, start, batch_size, dtype):
     return RayPaths(jnp.where(live & (lengths > 0), flat, 0), lengths.astype(dtype))
 
 
+def chord_ray_block_from_template(shape, template, start, batch_size, dtype):
+    """Translate one quadrature chord to a batch of uniformly spaced targets."""
+    template = jax.tree.map(lax.stop_gradient, template)
+    shape, spacing, origins, active, dtype = _block_cells(shape, template.scale, start, batch_size, dtype)
+    forward = template.forward
+    upstream = jnp.where(forward, origins, jnp.asarray(shape, dtype=origins.dtype) - 1 - origins)
+    near, far, entry, advance = (value.astype(spacing.dtype) for value in
+                                 (template.near, template.far, template.entry, template.advance))
+    # A crossing interval can round to zero in FP32 without ending the ray.
+    live = active[:, None] & (far > 0) & jnp.all(template.offsets <= upstream[:, None], axis=-1)
+    moving = advance > 0
+    exit_times = (upstream + entry) / jnp.where(moving, advance, 1)
+    exit_time = jnp.min(jnp.where(moving, exit_times, jnp.inf), axis=-1)
+    # At a coalesced crossing a shorter translation can hit its exterior
+    # face a few ulps after the longest ray's first interior crossing.
+    last = live & ~jnp.pad(live[:, 1:], ((0, 0), (0, 1)))
+    end = jnp.where(last, exit_time[:, None], far)
+    lengths = jnp.where(live, jnp.maximum(end - near, 0) * spacing[0], 0).astype(dtype)
+    strides = jnp.asarray((shape[1] * shape[2], shape[2], 1), dtype=origins.dtype)
+    target = jnp.sum(origins * strides, axis=-1, dtype=origins.dtype)
+    shift = jnp.sum(template.offsets * jnp.where(forward, -strides, strides), axis=-1, dtype=origins.dtype)
+    cells = jnp.where(lengths > 0, target[:, None] + shift, 0)
+    target_half = jnp.where(active, template.half_length.astype(dtype), 0)
+    return RayPaths(
+        jnp.concatenate((target[:, None], cells), axis=1),
+        jnp.concatenate((target_half[:, None], lengths), axis=1),
+    )
+
+
 def volume_point_source_block(shape, cell_size, source_grid_position, start, batch_size, dtype):
     """Trace one point source to a block of C-order Cartesian cell centres.
 
@@ -321,3 +403,110 @@ def volume_point_source_block(shape, cell_size, source_grid_position, start, bat
     distance = jnp.where(active, distance, 1)
     paths = _trace_cells(shape, spacing, origins, active, unit, dtype, max_distance=distance)
     return paths, unit.astype(dtype), distance.astype(dtype)
+
+
+def map_sharded_chords(shape, template, batch, fields, integrate, mesh):
+    """Group compact chords by discrete intercept, without interpolation.
+
+    Each field has shape (cells, features). The callback receives local
+    RayPaths, local target IDs and the fields including their halo. It
+    returns a block with target axis first. Zero-length indices are
+    unspecified. Chords sharing a direction exchange their fields once.
+    """
+    rt = mesh.axis_names[0]
+    grouped = isinstance(template, _GroupedChordRayTemplate)
+    geometry = template.chords if grouped else template
+    if isinstance(geometry, _ChordRayTemplate):
+        representative = jax.tree.map(lambda x: x[0], geometry) if grouped else geometry
+        speed = jnp.where(representative.forward, representative.advance, -representative.advance)
+        trace = chord_ray_block_from_template
+        radius = 2
+    else:
+        speed = template.direction / template.spacing
+        trace = volume_ray_block_from_template
+        radius = 1
+    dtype = geometry.offsets.dtype
+
+    def sweep(along):
+        across = 1 - along
+        depth, width, nz = shape[along], shape[across], shape[2]
+        slope = speed[across] / jnp.where(speed[along] == 0, 1, speed[along])
+        shift = jnp.floor(jnp.arange(depth, dtype=speed.dtype) * slope).astype(dtype)
+        rows, strips = P(rt), P(None, rt)
+
+        # Permute each complete row locally. Wrap storage only, never rays.
+        def shear(x, sign):
+            start = lax.axis_index(rt) * x.shape[0]
+            offsets = lax.dynamic_slice_in_dim(shift, start, x.shape[0])
+            cols = (jnp.arange(width)[None, :] + sign * offsets[:, None]) % width
+            return x[jnp.arange(x.shape[0])[:, None], cols]
+
+        def forward(x):
+            return shear(x, 1)
+
+        def backward(x):
+            return shear(x, -1)
+
+        def local(*arrays):
+            span = width // mesh.size
+            start = lax.axis_index(rt) * span
+            # A ray through a cell centre intersects cells whose transverse
+            # centre displacement differs from slope * axial displacement
+            # by at most (1 + abs(slope))/2. Flooring both row shifts thus
+            # leaves an integer intercept difference in {-1, 0, 1}.
+            # Off-centre rays can also shift within the target by half a
+            # cell in each coordinate. The bound doubles before flooring.
+            def halo(x):
+                def neighbor(edge, step):
+                    pairs = [(i, (i + step) % mesh.size) for i in range(mesh.size)]
+                    return lax.ppermute(edge, rt, pairs)
+
+                x = jnp.concatenate((neighbor(x[:, -radius:], 1), x, neighbor(x[:, :radius], -1)), axis=1)
+                return x.reshape(-1, x.shape[-1])
+
+            padded = tuple(map(halo, arrays))
+            size = depth * span * nz
+            block = min(batch, size)
+
+            def tile(ids):
+                row, col, z = jnp.unravel_index(ids, (depth, span, nz))
+                transverse = (start + col + shift[row]) % width
+                x, y = (row, transverse) if along == 0 else (transverse, row)
+                target = (x * shape[1] + y) * nz + z
+
+                def one(chord):
+                    offsets = chord.offsets
+                    if isinstance(chord, _ChordRayTemplate):
+                        offsets = jnp.where(chord.forward, -offsets, offsets)
+                        offsets = jnp.pad(offsets, ((1, 0), (0, 0)))  # target half chord
+                    rays = trace(shape, chord, target, block, fields[0].dtype)
+                    upstream = row[:, None] + offsets[:, along]
+                    delta = offsets[:, across] + shift[row, None] - shift[upstream]
+                    column = col[:, None] + radius + delta
+                    indices = ((upstream * (span + 2 * radius) + column) * nz + z[:, None] + offsets[:, 2])
+                    # Fail closed on any active out-of-halo segment, including
+                    # an unexpected floating point crossing tie.
+                    missing = (rays.length > 0) & ((column < 0) | (column >= span + 2 * radius))
+                    values = integrate(RayPaths(indices, rays.length), indices[:, 0], *padded)
+                    return jnp.where(jnp.any(missing), jnp.nan, values)
+
+                if not grouped:
+                    return one(geometry)
+                # Keep only the per-target products for this tile. The
+                # varying entrance points and segment lengths stay distinct.
+                means = lax.map(jax.checkpoint(one), geometry)
+                return jnp.tensordot(template.probabilities.astype(means.dtype), means, axes=1,
+                                     precision=lax.Precision.HIGHEST)
+
+            ids = jnp.minimum(jnp.arange(size + (-size) % block, dtype=dtype), size - 1)
+            result = lax.map(jax.checkpoint(tile), ids.reshape(-1, block))
+            return result.reshape(-1, *result.shape[2:])[:size].reshape(depth, span, nz, *result.shape[2:])
+
+        order = jax.shard_map(forward, mesh=mesh, in_specs=rows, out_specs=rows)
+        inputs = [order(x.reshape(*shape, -1).swapaxes(0, along)) for x in fields]
+        means = jax.shard_map(local, mesh=mesh, in_specs=strips, out_specs=strips, check_vma=False)(*inputs)
+        restored = jax.shard_map(backward, mesh=mesh, in_specs=rows, out_specs=rows)(means).swapaxes(0, along)
+        restored = lax.with_sharding_constraint(restored, NamedSharding(mesh, rows))
+        return restored.reshape(prod(shape), *restored.shape[3:])
+
+    return lax.cond(jnp.abs(speed[0]) >= jnp.abs(speed[1]), lambda: sweep(0), lambda: sweep(1))

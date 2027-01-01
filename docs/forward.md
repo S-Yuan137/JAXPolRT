@@ -73,6 +73,81 @@ jaxpolrt forward --config examples/multiline_forward.toml \
 
 Set `beam_fwhm_arcsec` to a scalar or a major/minor pair, `distance_m` to the observer distance and, optionally, `beam_position_angle_deg` measured from camera +x toward +y. The beam kernel is sampled on the sky pixels out to `beam_half_width` pixels on each side. Set `receiver_velocity_edges_m_s` to strictly increasing receding-positive edges. The receiver averages the native spectral bins, applying the beam first if configured. Beam and receiver products are boundary-subtracted, with zero contrast outside the image or native spectral grid.
 
+### Resolving a finite receiver channel
+
+Each native velocity is a **point sample** of the emergent spectrum. The receiver treats that sample as constant up to the midpoints between adjacent velocities and extends the two end bins by half a step. It weights each bin by the overlap divided by the full receiver width. A partially covered channel therefore attenuates even a constant input. In radio velocity this average is equivalent to averaging in frequency within each window.
+
+To cover [−600, 600] m/s with a 6.25 m/s step, place the first and last sample half a step inside the interval. This example includes nonuniform receiver widths and a channel boundary at line centre.
+
+```toml
+[observation]
+line_velocity_min_m_s = -596.875
+line_velocity_max_m_s = 596.875
+line_channels = 192
+receiver_velocity_edges_m_s = [-600, -360, -200, 0, 200, 335, 600]
+output_contrast = true
+```
+
+Keep the receiver edges fixed and halve the native step, adjusting both endpoints to maintain coverage. Compare each Stokes component and any derivatives you need. A single sample per receiver channel can miss narrow peaks or cancel opposite V lobes incorrectly. Always integrate the emergent spectra after solving the ordered transfer. [OH sampling and gradient experiment](../benchmarks/oh_receiver.md)
+
+### Fixed Gauss nodes for named Zeeman windows
+
+
+For `zeeman` (LTE), `zeeman_populations` (prescribed number densities),
+`zeeman_escape_probability` (local scalar excitation) and `zeeman_nonlocal`
+(three-dimensional scalar excitation), you can replace uniform camera velocity
+sampling with fixed Gauss–Legendre nodes. The nonlocal solver still needs its
+own uniform velocity grid spanning the moving profiles of all retained lines.
+Changing receiver nodes does not improve excitation profile coverage.
+Use this observation table with named lines in TOML or the equivalent
+mapping in `config_from_mapping`. Render with the usual `render_forward`
+and prepared catalogs. Omit all three uniform sampling keys in both
+the observation and individual line windows.
+
+```toml
+[observation]
+receiver_velocity_edges_m_s = [-600, -360, -200, 0, 200, 335, 600]
+receiver_gauss_order = 16
+```
+
+All windows use these increasing receding-positive radio velocity edges
+in m/s and the same integer order (2–128). The order and edges are static
+geometry. Rebuild the configuration and retrace when changing them.
+The order is explicit and never depends on the material. The standalone
+triplet and other named modes cannot share this option.
+
+For a window named `oh`, `line_oh_iquv` and `line_oh_contrast_iquv`
+always retain the 96 native samples in this example, even with
+`output_contrast=false`. Read `line_oh_velocity_receding_m_s` and
+`line_oh_frequency_offset_hz` for their coordinates. Supply spectral
+boundaries at these nodes. Reshape the leading axis into (6, 16) in C
+order. `receiver_gauss_weights` contains 16 positive dimensionless
+weights summing to one, reused in every interval. The scalar
+`receiver_gauss_order` and `receiver_velocity_edges_receding_m_s` record
+the geometry. `line_oh_receiver_iquv` contains six channel means of
+contrast in the same units, after optional beam convolution at each
+node. Do not apply the uniform bin overlap weights to these samples.
+
+Compare orders at fixed edges for every required Stokes component and
+derivative. For a 5 m/s Gaussian midway across a 200 m/s interval,
+16 nodes recover only about half its area. Two coarse orders may both
+miss a moving peak. Check against independently resolved samples across
+the expected velocity range. [Sampling controls](../benchmarks/oh_nodes.md) · [Multi-pixel LTE and local excitation check](../benchmarks/oh_gauss.py)
+
+For example, a unit Gaussian with σ = 10 m/s centred at 92 m/s in
+[−100, 100] m/s has mean 0.09877928. Its shift derivative is the left
+minus right edge intensity divided by 200 m/s, or −0.003630745 s/m.
+Order 8 misses the mean by only 0.075% but the derivative by 25.5%.
+This identity assumes a rigid translation of the entire profile.
+
+[Independent channel checks](../benchmarks/gauss_populations.py) use three
+oblique rays, order 16 against order 48, and per-component derivatives.
+Run `PYTHONPATH=. python benchmarks/gauss_populations.py CN_DIR OH_DIR`
+with the pinned POLARIS gas and Zeeman files and the installed CLI on PATH.
+CN 14–17 use prescribed populations and scalar dust continuum. The OH
+main lines use eight-level local excitation with independent SciPy balance
+solves at every finite-difference perturbation.
+
 ### Non-LTE polarized spectra
 
 Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.
@@ -151,7 +226,33 @@ The gas catalog supplies the statistical weights, upper and lower levels, Einste
 
 Each choice supplies the incident field for the local scalar population balance, including its finite-column escape factor. The rate model treats magnetic sublevels within an energy level as statistically populated. Given those level densities, the camera evaluates spontaneous emissivity, net extinction including stimulated emission, and dispersion separately. It propagates the resulting affine Stokes equation through each ordered cell. Emissivity can remain finite at zero net extinction. This excitation closure describes a local column. Use `zeeman_nonlocal` when three-dimensional exchange of scalar molecular line radiation sets the populations. [Non-local rates and settings](#three-dimensional-non-local-molecular-excitation)
 
-The camera boundary is independent of the selected rate-balance field. Use `background_temperature_k` for a camera blackbody or `<name>_boundary_iquv` in the scene NPZ for prescribed incident Stokes. Supply these arrays in the camera basis. An overlapping group accepts an IQUV vector or `(nchannel, 4)` array. Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
+For **local escape**, the ray boundary and the mean radiation in the rates
+have separate overrides. The default blackbody temperature feeds both.
+Here is what changing `background_temperature_k` affects with other
+inputs held fixed:
+
+| Excitation field | No named boundary | With `<name>_boundary_iquv` |
+|---|---|---|
+| `blackbody` | rates and incident Stokes | rates only |
+| `prescribed` or `illumination` | incident Stokes only | neither |
+
+For example, set `background_temperature_k = 2.725` with `blackbody`
+excitation and supply `oh1665_boundary_iquv` for a bright polarized
+source behind the cloud. The rate solver still sees the 2.725 K bath.
+Varying that temperature can change the emergent spectrum through the
+populations even when the incident spectrum stays fixed. To vary the
+active ray boundary itself, differentiate the supplied array.
+
+Supply boundary radiance in W m⁻² Hz⁻¹ sr⁻¹ in the camera basis.
+A polarized overlapping group accepts an IQUV vector or `(nchannel, 4)`
+at **native** frequencies, including all nodes of a finite receiver.
+The scalar mean-intensity array instead follows the retained transition
+axis, including unobserved transitions. Select `prescribed` explicitly
+to use that array. Two windows intended to represent one population
+should receive the same physical excitation inputs, even if their
+camera backgrounds differ. [Worked OH example](../benchmarks/oh_bath.md)
+
+Local excitation outputs include cell fractions, convergence and balance residual. The arrays `line_<name>_excitation_transition_ids` and `line_<name>_excitation_rest_frequency_hz` identify the rates in the retained catalog order for the polarized local model and local models with custom illumination. If excitation fails, the CLI reports the line group and the number of affected cells before saving any products.
 
 ```sh
 jaxpolrt forward --config oh_nonlte.toml --print-config
@@ -170,6 +271,10 @@ Set `dust_kappa_i_m2_kg` and optionally signed `dust_kappa_p_m2_kg` in `[zeeman]
 
 The window opacities are in m²/kg on the same density basis as the standalone dust model. They are constant across the group's selected transitions and channels. Use distinct named groups when widely separated windows need distinct values. The line group's incident boundary illuminates the combined ray. The dust section's `background_temperature_k` applies to standalone dust bands. For a line-only set of output frequencies with coupled dust, provide dust temperature and alignment and omit `observation.dust_frequencies_hz` and `dust.kappa_i_m2_kg`.
 
+For a polarized incident spectrum in an overlapping OH window named `oh`, supply `oh_boundary_iquv` in the scene NPZ with shape `(nchannel, 4)` in the camera basis. The standalone `[zeeman]` triplet uses its own unpolarized Planck background. Line-window dust opacities affect camera transport only. They do not feed continuum radiation back into the nonlocal population solve or determine the dust temperature. With prescribed populations, changing the gas temperature can still change the thermal line width.
+
+The [oblique regression](../tests/test_nonlte_zeeman.py) checks absolute and contrast spectra against an ordered matrix exponential through six cells. It varies dust temperature, alignment, magnetic field and both window opacities independently. A material perturbation at fixed boundary gives the same derivative for absolute intensity and contrast.
+
 Set `[observation] output_contrast = true` to write direct native contrast for all enabled products. Coupled groups always write their direct contrast. The solver advances absolute Stokes with the physical emissivity and incident boundary. It advances $\Delta\mathbf S=\mathbf S-\mathbf S_\mathrm{bg}$ from zero with the local source $\mathbf j-\mathbf K\mathbf S_\mathrm{bg}$. This preserves the residual emergent intensity through an opaque cold layer in front of a bright background. For a blackbody boundary the LTE source evaluates the Planck difference directly, including when the temperatures are close. A continuum-subtracted line observable can be formed against a continuum-only emergent spectrum evaluated at the same frequencies and boundary.
 
 ### Equilibrium temperatures and populations
@@ -187,7 +292,89 @@ equilibrium = solve_dust_equilibrium(
 images = render_forward(config, {**fields, "dust_temperature_k": equilibrium.temperature_k})
 ```
 
-Prepare geometry and any named-line catalogs before tracing a repeated solve. A solve used in a forward calculation should satisfy `equilibrium.converged`. The implicit derivative holds the geometry fixed.
+Prepare geometry and any named-line catalogs before tracing a repeated solve. Check `equilibrium.converged` before interpreting an image. Invalid physical inputs and failed iterations return NaN temperatures. Thermal emission and direct contrast propagate this failure. A dark cloud with nonzero absorption can have zero equilibrium temperature. If every absorption opacity is zero, energy balance leaves the temperature undetermined. Zero density with nonzero absorption per mass gives the temperature of a test grain. The implicit derivative holds the geometry fixed. Check that the requested derivatives are finite too, since a linear solve can fail after a successful temperature solve.
+
+#### Differentiation at zero heating
+
+A completely dark absorbing grid returns a converged temperature of exactly zero. At every positive sampled frequency the Planck slope then vanishes, so the implicit energy Jacobian cannot determine a finite temperature response to new heating. Temperature and radiation derivatives return NaN for inputs that can activate heating. Examples include deposited power, incident light in an absorbing band and opacity in an illuminated transparent band. With a finite absorbed bath, zero deposited power alone causes no such singularity.
+
+To differentiate within the dark branch, close over the fixed heating inputs and trace only the quantities being varied. A zero tangent entry in an array containing singular derivatives can still propagate NaN through a contraction. Use positive-power solves to study one-sided limits of observables.
+
+For example, in a single cell with one band and a dark boundary, let τ be the centre-to-face optical depth along both rays. For deposited power H per unit mass the discrete equilibrium gives
+
+    Bν(T) = H / (4π Δν κ exp(−τ)).
+
+The full-cell intensity is (1 − exp(−2τ)) Bν(T). Its right slope at H = 0 is finite even though dT/dH diverges. Automatic differentiation through the singular temperature at exactly zero does not compute this composite limit.
+
+#### Direct stellar heating in an absorbing cloud
+
+**Check the stellar power budget before interpreting temperatures.** The direct field samples voxel centres. An embedded star close to a centre can give an integrated heating rate larger than its luminosity even when the thermal solver converges. For each band compare `4π Σ_cells ρ κ J_direct V_cell` with the emitted spectral luminosity and independently estimated direct escape. The same spatial sampling affects the Rayleigh direct beam. Exact centre coincidence is rejected. See the [finite-volume experiment](../benchmarks/stellar_heating.md) for a reproduction and limitations.
+
+For one fixed isotropic star in a scalar absorption-only cloud, opt in to
+**finite-volume deposition** in Python. Use cubic cells and one xyz position
+in metres from the lower corner. The star may be inside (including centres
+and edges) or outside. Prepare once outside JIT. Use the same density,
+absorption opacity and frequency ordering for heating and equilibrium.
+
+```python
+import jax.numpy as jnp
+from jaxpolrt import prepare_stellar_deposition, solve_dust_equilibrium
+
+deposit = prepare_stellar_deposition(
+    fields["density"].shape, cell_size_m, position_m, rays=4096,
+)
+
+def heated_volume(density, kappa, luminosity):
+    direct = deposit(density, kappa, luminosity)
+    heat = direct.flux_w_m2_hz @ (integration_weights_hz * kappa)
+    eq = solve_dust_equilibrium(
+        heating_frequency_hz, integration_weights_hz, kappa, density,
+        solid_angle_weights, paths, incident_spectrum, heating_w_kg=heat,
+    )
+    return eq, direct
+```
+
+Supply density in kg/m³ and two band vectors in m²/kg and W/Hz.
+The last axis of the cell average of 4πJν is frequency. Multiplying by
+absorption opacity and Hz weights gives W/kg. Check
+`direct.absorbed_w_hz + direct.escaped_w_hz` against luminosity per band,
+including misses in escape. Check `eq.converged` separately. Exclude direct
+starlight from the incident bath. Vacuum, transparent bands and dark stars
+need no divisions by density, opacity or luminosity. A wholly dark or
+transparent solve still has the equilibrium limitations above.
+
+Use an even ray count. Preparation rejects cells without positive path
+length. Increase the count to check spatial accuracy even when the budget
+closes. Geometry storage scales with hitting rays times padded segments,
+and evaluation also scales with band count. Keep geometry fixed for AD.
+Negative or nonfinite physical inputs give NaNs. This supplies direct heat
+only. It leaves diffuse centre sampling unchanged and cannot account for
+scattering or aligned-grain heating. For the installed `jaxpolrt forward`
+command, save the converged `dust_temperature_k=eq.temperature_k` with
+`density` and any `magnetic_field` in the input NPZ. TOML configures the
+camera as usual. The CLI consumes the solved field and omits direct stellar light.
+
+**Centre sampling.** For fixed source positions, use the direct point-source field to supply absorbed stellar power through `heating_w_kg`. The following uses the same bands for stellar absorption and thermal emission. Spectral luminosity has shape `(frequency, source)` in W/Hz. Keep the opacity, density and luminosity calculations inside the differentiated function.
+
+```python
+import jax.numpy as jnp
+from jaxpolrt import prepare_point_source_paths, point_source_mean_intensity
+
+# Prepare once, using the same grid as the diffuse cell-centre paths above.
+stellar_paths = prepare_point_source_paths(fields["density"].shape, cell_size_m, stellar_positions_m)
+
+def heated_scene(density, kappa, luminosity):
+    direct = point_source_mean_intensity(
+        luminosity, kappa[:, None, None, None] * density, stellar_paths,
+    )
+    absorbed = 4 * jnp.pi * jnp.einsum("f,fxyz->xyz", integration_weights_hz * kappa, direct)
+    return solve_dust_equilibrium(
+        heating_frequency_hz, integration_weights_hz, kappa, density,
+        solid_angle_weights, paths, incident_spectrum, heating_w_kg=absorbed,
+    )
+```
+
+Here `incident_spectrum` excludes the stars already counted in the deposited power. The returned mean intensity excludes those direct beams. Pass the solved temperature and matching density to the camera as above. If a camera band shares a varied opacity, also pass its updated value in `parameters["dust"]`. This calculation uses scalar absorption for heating and can render aligned dust afterward. It omits scattering and polarization feedback on heating. The [discrete comparison](../tests/test_illumination.py) checks a finite grid and quadrature. It does not establish continuum convergence.
 
 For a stratified cloud, `solve_nonlocal_slab` solves multilevel populations on a plane-parallel depth grid. The solver exchanges line radiation between layers in both directions and uses complete redistribution within each line. Lines share the populations but have separate transfer windows. Supply downward collisional rates in s⁻¹, molecular number density in m⁻³, layer lengths, gas temperatures and the one-dimensional Doppler standard deviation in m/s. The model includes line radiation with blackbody boundaries and omits dust in the excitation step. The solved populations can also feed a separate forward camera with thermal dust at the same frequencies.
 
@@ -308,6 +495,10 @@ jaxpolrt forward --config forward.toml \
 
 For repeated JAX calculations call `prepare_forward_illumination(config, fields, camera=camera)` outside JIT, then pass its result as `illumination=` to `render_forward`. The shared `run_forward` prepares the data automatically. Array or scene NPZ overrides are `illumination_kappa_abs_m2_kg`, `illumination_kappa_sca_m2_kg`, `illumination_temperature_k`, `illumination_source_positions_m`, `illumination_source_luminosity_w_hz`, and `illumination_boundary_intensity`. Opacities can also vary over XYZ. Luminosities have axes `(frequency, source)` in configured source order. Positions, grids, quadrature and interpolation layouts are fixed during differentiation. Luminosity, material fields and the prepared boundary intensities can vary under JIT. `forward_parameters` also carries the configured inline opacities and temperature.
 
+Each source luminosity must be finite and nonnegative in every band. Zero permits a right derivative. Under JIT, a negative or nonfinite luminosity invalidates the affected band before contributions are summed, even if another source would hide the error. Check `illumination_converged` before using diffuse images or gradients.
+
+The [Rayleigh regression](../tests/test_rayleigh_workflow.py) compares a streamed six-direction solve on a nonuniform 2×2×2 grid against a dense linear system for the nine coherency entries per cell. It checks an oblique camera, separate stellar attenuation and diffuse polarization, and derivatives at prescribed temperatures. This validates the discrete equations only. It does not establish angular convergence or solve for thermal equilibrium with scattering.
+
 The camera returns `illumination_iquv`, the sum of `illumination_diffuse_iquv` and `illumination_direct_iquv`, and the unattenuated face image `illumination_boundary_iquv`. The direct map deposits each star's attenuated luminosity once into its pixel, divided by $4\pi$ and the physical pixel area. Its foreground optical depth covers only material between the star and the observer. The diffuse map averages subpixels and includes scattered light, thermal emission and transmitted boundary light. Contrast and beam products are available through the usual observation settings. The scene arrays include `illumination_direct_mean_intensity` on `(frequency, world_x, world_y, world_z)`, `illumination_frequency_hz`, and the per-band scattering residual and convergence flag. A local excitation model using illumination also writes `illumination_mean_intensity` on the same axes, including the diffuse contributions. The output metadata records the file paths and SHA-256 fingerprints. [Milestone table](../benchmarks/milestones.md#forward-roadmap)
 
 ### Illumination memory controls
@@ -380,6 +571,16 @@ File inputs and direct Python inputs use the same physical names once loaded. Na
 
 For a named model such as `[lines.co]`, the arrays `co_temperature_k`, `co_abundance_per_h2`, `co_micro_sigma_m_s` and `co_escape_length_m` override the corresponding model values where applicable. Model-specific temperature arrays take precedence over `gas_temperature_k` and `temperature_k`. Supply `<name>_populations_m3` with shape `(..., nlevel)` in `populations` or `zeeman_populations` mode, with leading dimensions broadcastable to the grid. The optional `velocity_variance_m2_s2` ends in world XYZ components and represents diagonal velocity covariance. Named line profiles add the line-of-sight variance, which weights those components by the squared direction cosines. Local excitation uses the mean of the three components. An optional `<name>_boundary_iquv` supplies incident Stokes in the camera basis, broadcastable over the model's spectral axes. The rate balance uses the field selected by `excitation_radiation`. [Non-LTE configuration](#non-lte-polarized-spectra)
 
+For unresolved **correlated** velocities, supply `velocity_covariance_m2_s2` instead of `velocity_variance_m2_s2` in NPZ or the Python fields mapping. Use a real symmetric positive semidefinite matrix in m²/s² with final world XYZ axes `(3, 3)`. A uniform matrix or leading axes broadcastable to the density grid are accepted. Negative cross terms are allowed. For example,
+
+```python
+fields["velocity_covariance_m2_s2"] = [[6400., -1800., 800.],
+                                      [-1800., 3600., 600.],
+                                      [800., 600., 4900.]]
+```
+
+For named lines including polarized modes, each unit ray n adds nᵀΣn to the thermal and microturbulent squared width. Exclude those two contributions from Σ. Reversing n leaves this term unchanged. Axis cameras use the corresponding diagonal element, local escape probability uses trace(Σ)/3 and Cartesian non-local rates project each photon direction separately. The standalone `[zeeman]` model keeps its own width prescription. A covariance matches second moments only. It cannot represent multiple velocity peaks or their spatial ordering.
+
 Use `load_config` to read a text file. Call `run_forward(config)` to load the file specified in the configuration and return JAX arrays, or pass an explicit array mapping with `run_forward(config, fields=fields)`. Keep file loading and configuration outside JIT. The array-only `render_forward` can run under JIT and differentiate with respect to its array inputs. The Python process enables JAX FP64 explicitly here. The CLI selects its precision from the configuration.
 
 ```python
@@ -434,6 +635,21 @@ column_density = true
 ```
 
 Each pixel uses `subpixels` squared equal-area midpoint rays. Static Cartesian traversal gives the exact cell lengths for each ray. The radiative solver uses those lengths in far-to-near order, then averages the emergent IQUV across the pixel. Missed rays contribute the incident boundary. Increase `subpixels` to check pixel-area convergence, especially at sharp cloud edges, and adjust `ray_batch_size` to control working memory. A comparison to an endpoint-ray projection should match the sample positions, pixel spacing and field of view before comparing pixels.
+
+For repeated line or dust renders with very different ray lengths, set
+`group_by_depth = true` under `[observation.oblique]` before preparing the
+camera. The default is false. This groups whole pixels by the largest
+segment count among their subrays, runs at most two depth shapes and
+restores sky order before any beam or spectral response. A missed ray
+still carries the incident boundary. If no split saves slots, the
+original tiling runs. Geometry is fixed outside differentiation. Rebuild
+the camera when changing these settings.
+
+The extra depth shape increases compilation time and usually peak
+memory. Prefer the default for a one-off CLI render. Compare both on
+your hardware for repeated JIT calls. This option does not shorten
+excitation or illumination paths or change column integration.
+[Matched CoreFinder measurements](../benchmarks/core_joint_camera.md#grouping-pixels-by-depth)
 
 With `column_density = true`, the column map is the exact finite-pixel integral of the piecewise-constant grid,
 
@@ -508,3 +724,84 @@ The CoreFinder snapshot's `phyinfo` records mass density in $M_\odot\,\mathrm{pc
 The line renderer computes the detuning directly from the receding-positive velocities, $\Delta\nu=(\nu_0/c)(v_\mathrm{los}-v_\mathrm{channel})$. It applies the Zeeman shifts and divides by the Doppler width in this relative coordinate. The absolute frequency is still used for Planck evaluation and recorded in the output. If supplying an external frequency grid, construct accurate offsets from its native velocity or convert its full-precision coordinates before casting.
 
 The CLI defaults to FP64. Use the archived CoreFinder experiment to see the effect of relative detunings at fixed spectral sampling. [Frequency precision benchmark](../benchmarks/results/corefinder-validation.md#frequency-precision)
+
+### Weak radio sources over long paths
+
+In FP32 a per-metre source can fall below the normal range even when
+its integral is easily represented. For example, a 1667.359 MHz line
+with A = 7.663 × 10⁻¹¹ s⁻¹, velocity sigma 100 m/s, equal upper and
+lower weights and populations of 1 m⁻³ gives zero line extinction and a
+line-centre emissivity of 4.83 × 10⁻³⁹ W m⁻³ Hz⁻¹ sr⁻¹. Through 10¹⁶ m
+the intensity is 4.83 × 10⁻²³ W m⁻² Hz⁻¹ sr⁻¹. The coupled camera forms
+segment quantities before combining weak emission and background terms.
+Setting line-window dust opacity to zero should recover the line alone.
+
+The [column tests](../tests/test_radio_columns.py) vary length at fixed
+prescribed population and mass columns and check each Stokes component
+against independent mode solutions. Changing density also changes
+collisional excitation in a rate solve, so this invariance applies only
+to fixed source physics. Use FP64 if the input coefficients, output or
+derivatives themselves exceed the working precision's range.
+
+### Weak-field fits to finite channels
+
+`weak_zeeman_fit` defaults to a finite difference of point-sampled I.
+For top-hat channel **means**, use resolved model contrast at the actual
+channel edges after the same beam. For a frequency-first cube:
+
+```python
+from jaxpolrt import weak_zeeman_fit
+import jax.numpy as jnp
+
+# edges_hz are offsets from the rest frequency. edge_i has one extra sample.
+width = jnp.diff(edges_hz)
+template = jnp.diff(edge_i, axis=0) / width.reshape((-1,) + (1,) * (edge_i.ndim - 1))
+fit = weak_zeeman_fit(
+    (edges_hz[1:] + edges_hz[:-1]) / 2, receiver_iquv, coefficient_hz_per_t,
+    derivative_template=template, weights=channel_weights,
+)
+```
+
+The template is the channel mean of dI/dν, with the same shape as
+receiver I. Keep the signed Hz width even when frequencies descend
+(positive receding velocity has negative frequency offset). Do not
+include the Zeeman coefficient or B in the template. The leakage
+column still uses measured I. For other responses integrate the model
+derivative with the actual response. Coarse means alone cannot supply
+edge intensities. Mask invalid fits with `fit.valid`. A valid fit
+only certifies numerical independence of the two templates.
+
+This Python diagnostic leaves the camera and CLI unchanged.
+See the [OH sampling experiment](../benchmarks/receiver_fit.md).
+
+Even a zero residual cannot certify a channel template. For a unit
+Gaussian with σ = 400 Hz and edges [−3000, −600, 600, 3000] Hz,
+set V to 8 Hz times the mean derivative plus 0.003 times mean I.
+Both derivative columns are antisymmetric and proportional. The
+point-sample fit gives C B = 2.798760 Hz and the response-matched fit
+gives 8 Hz. Both are full rank with effectively zero residual. This
+manufactured test requires the resolved Gaussian as external information.
+
+## Comparing position–velocity diagrams
+
+Use the receding velocity array in m/s. For a Gaussian written as
+`exp(-(v/b)**2)` with `b² = 2 k T / m + v_turb²` (the POLARIS Doppler
+width convention), set the named line's `micro_sigma_m_s = v_turb / sqrt(2)`.
+For a legacy total `sigma_velocity_m_s`, use `b / sqrt(2)`.
+FWHM is `sqrt(8 ln 2)` times the total standard deviation. Include an
+additional projected variance only for unresolved motions not already
+counted in those widths. Resolved cell velocities shift the centroid.
+
+Compare absolute native intensity and background contrast separately.
+Convert contrast to Rayleigh–Jeans K with `c² ΔIν / (2 k ν²)`. Apply
+the inverse Planck function only to positive absolute intensities.
+For K km/s multiply each channel mean by its width in km/s before summing.
+Match the beam, aperture, velocity edges and exterior convention first.
+
+For passive scalar lines without continuum, channel contrast is bounded
+by the largest absolute source contrast on the ray times
+`1 - exp(-sum(tau))`. Inspect cell contributions to that channel's
+optical depth before attributing wings to broadening. A controlled check
+can move only fast cell centroids while holding populations and integrated
+opacity fixed. Interpolating velocity along the path changes this model,
+even at fixed column density.

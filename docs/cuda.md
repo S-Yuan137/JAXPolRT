@@ -35,6 +35,8 @@ The standalone driver and manual GPU workflow check the full-Stokes Mueller refe
 
 For GitHub Actions, **CUDA numerical regression** is a manual workflow. Provide the label of a provisioned NVIDIA Linux runner and choose its CUDA runtime. GitHub requires the dispatch workflow to exist on the default branch before it can run from Actions. For an experimental branch, the same driver runs directly on a CUDA host from that checkout. Use the resulting reports to establish which workloads and derivatives pass on the selected hardware. [CUDA workflow](../.github/workflows/cuda-regression.yml)
 
+For M23 CO, time the LTE camera, one radiation update and the full non-local solve separately. Start with a 32³ cost probe. [Grid size, accuracy and hardware costs](../benchmarks/cats_co_scale.md)
+
 ## Collect paired CPU and GPU results
 
 To test the latest `extreme` commit on a large card such as an RTX 4090, activate the environment above and run the following from the checkout. Use `laptop` in place of `large` for a smaller card.

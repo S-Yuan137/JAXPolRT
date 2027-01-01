@@ -4,6 +4,12 @@ English · [简体中文](README.zh-CN.md)
 
 Use these drivers to compare JAXPolRT's forward observables and derivatives with analytic solutions, independent numerical calculations and external codes. The [results index](results/README.md) lists archived JSON reports and PNG diagnostics by scientific case. For user workflows, start with the [forward guide](../docs/forward.md), [tutorials](../docs/tutorials/README.md) or [example configurations](../examples/README.md). [Input data, reference solvers and published test cases](provenance.md)
 
+Before changing transport, solvers or I/O, find the relevant cases in the [regression playbook](regressions.md). Start with `python -m pytest -q -m smoke`, then run the full suite.
+
+[Four overlapping CN lines](cn_camera.md) checks prescribed populations, native oblique IQUV and component-wise gradients against independent ordered transfer.
+
+[Embedded Rayleigh source](stellar_rayleigh.md) separates first-interaction conservation from diffuse power and polarization errors.
+
 ## Run from a checkout
 
 Use Python 3.12 or later and the package-pinned JAX 0.12.1. The drivers below enable FP64. The `prototype` extra provides SciPy and Matplotlib. Add `benchmark` for external comparisons that read FITS, including POLARIS.
@@ -24,6 +30,21 @@ The slab driver compares against a continuous polarized transfer solution. The s
 Recent results cover [scattering workspace](extreme.md#scattering-workspace), [channel batching and multilevel CO excitation](extreme.md#channel-batching-and-multilevel-excitation) and [resolved CN](extreme_resolved.md). The [OH and CN branch audit](polaris_normalization.md#cn-and-oh-branch-audit) preserves raw same-column POLARIS measurements, with separate checks of component strengths and polarization at finite optical depth.
 
 See [grouped CN profiles](extreme.md#grouped-cn-profiles) and [streamed CO transfer](extreme.md#streamed-co-transport) for earlier comparisons. The CO section includes independent excitation checks and a [scaling driver](nonlocal_cartesian_scaling.py) for NPZ populations, spectra and gradients.
+
+[Two catalog OH windows](oh_pair.md) checks 1665 and 1667 MHz non-LTE polarization, collision mixtures, hidden inversion and FP32 radio emissivity.
+[Mixed OH camera cost](oh_camera_cost.md) measures native dispersed LTE plus dust transfer and both AD directions.
+
+[M22 non-local OH](milestones.md#m22-oh) checks the coupled populations and IQUV against a separate SciPy solution. A density perturbation off the camera ray tests whether radiative exchange affects its Zeeman V spectrum.
+
+[Ordered Zeeman transfer](zeeman_layers.md) separates circular-mode signs, foreground absorption and weak-field fit bias on a fixed sightline.
+
+[Oblique camera costs](cats_camera_cost.md) measures native dust images and both derivative directions at fixed sampling.
+
+[CATS dust and OH polarimetry](cats_polarimetry.md) checks a local magnetic perturbation in three oblique views, sky rotation, circular polarity and the installed CLI.
+
+[M23 CATS CO](milestones.md#m23-co) compares three-view integrated intensity and its abundance response under refinement of the energy levels, angles, frequency grids and spatial resolution. · [Grid size, accuracy and hardware costs](cats_co_scale.md)
+
+[Aligned-star refinement](aligned_refinement.md) separates angular and spatial errors in native polarized images and their derivatives using a homogeneous FFT reference. [Two-star shadow and embedded-source checks](aligned_shadow.md)
 
 ## External comparisons
 

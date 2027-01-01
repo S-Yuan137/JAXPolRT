@@ -98,3 +98,49 @@ def test_nonlocal_equilibrium_populations_feed_finite_depth_spectra():
         )
         assert np.max(solution.optical_depth[i]) > 0.1
         np.testing.assert_allclose(outgoing, background, rtol=2e-8)
+
+
+def test_invalid_equilibrium_cannot_render_as_cold_dust():
+    """Reject traced invalid material and distinguish vacuum from absent absorption."""
+    paths = cell_center_ray_paths((1, 1, 1), 1., [[1., 0., 0.], [-1., 0., 0.]])
+    config = config_from_mapping({
+        "input": {"cell_size_m": 1.},
+        "dust": {"kappa_i_m2_kg": 1., "background_temperature_k": 4.},
+        "observation": {"los_axis": "-z", "dust_frequencies_hz": [1e12], "output_contrast": True},
+    })
+
+    def observe(p):
+        rho, opacity, weight, bath, heat = p
+        density = rho.reshape(1, 1, 1)
+        result = solve_dust_equilibrium(
+            [1e12], [1e12], opacity[None], density, jnp.stack((weight, 1.)), paths,
+            bath * planck_nu(1e12, 15.), heating_w_kg=heat, max_iterations=1, tolerance=1e-10,
+        )
+        products = render_forward(config, {"density": density, "dust_temperature_k": result.temperature_k})
+        values = jnp.stack((result.temperature_k.sum(), products["dust_iquv"][0, 0, 0, 0],
+                            products["dust_contrast_iquv"][0, 0, 0, 0]))
+        return values, result.converged
+
+    @jax.jit
+    def check(p):
+        values, tangent, ok = jax.jvp(observe, (p,), (jnp.ones_like(p),), has_aux=True)
+        gradient = jax.grad(lambda q: observe(q)[0][1:].sum())(p)
+        return values, tangent, gradient, ok
+
+    base = jnp.array([.1, 1., 1., 1., 0.])
+    for trial in (
+        base.at[0].set(-.1), base.at[1].set(-1.), base.at[2].set(-.1),
+        base.at[3].set(jnp.nan), base.at[4].set(-1e-5),
+        base.at[1].set(0.).at[3].set(0.),  # No absorption, dark and unconstrained.
+        base.at[3].set(.1),  # Physical inputs but one iteration cannot converge.
+    ):
+        values, tangent, gradient, ok = check(trial)
+        assert not ok and np.isnan(values).all() and np.isnan(tangent).all()
+        assert np.isnan(gradient).all()
+
+    values, tangent, gradient, ok = check(base.at[0].set(0.))
+    assert ok and np.isfinite(tangent).all() and np.isfinite(gradient).all()
+    np.testing.assert_allclose(values[0], 15., atol=1e-12, rtol=0)
+    assert values[2] == 0
+    values, _, _, ok = check(base.at[3].set(0.))
+    assert ok and values[0] == 0 and np.isfinite(values).all()

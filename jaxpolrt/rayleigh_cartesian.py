@@ -5,13 +5,16 @@ from typing import NamedTuple
 
 from jax import Array, checkpoint, lax, vmap
 import jax.numpy as jnp
+from jax.sharding import Mesh
 from jax.typing import ArrayLike
 
+from ._parallel import angular_sum
 from ._krylov import _solve_scattering_linear
 from .rayleigh_slab import _exponential_integrals, _nonnegative, _normalized_weights
 from .stokes import _multiply
 from .streamed_cartesian import (
     is_cartesian_axis_rule,
+    map_sharded_chords,
     scalar_sweep_axis,
     scalar_sweep_oblique,
     volume_ray_block_from_template,
@@ -115,7 +118,7 @@ def _prepare_volume_paths(cell_index, lengths, extinction, *, include_boundary=F
 
 
 def _compact_volume_transport(
-    shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False, oblique_sweep=False,
+    shape, cell_size_m, directions, extinction, ray_batch_size, *, axis_rule=False, oblique_sweep=False, cell_mesh=None,
 ):
     """Prepare open ray templates and a bounded formal transport for one ordinate."""
     cells = extinction.size
@@ -128,24 +131,29 @@ def _compact_volume_transport(
     starts = jnp.arange(0, cells, batch)
     rows = jnp.arange(batch)
 
+    def block(paths, target, alpha, emissivity, boundary=None):
+        indices, integrals, depth = _path_integrals(
+            *paths, alpha[:, 0], include_boundary=boundary is not None,
+        )
+        result = _integrate(indices, integrals, emissivity)
+        if boundary is not None:
+            result += jnp.exp(-depth[:, None]) * boundary[target]
+        return result
+
     def integrate(template, source, incident=None):
         if axis_rule:
-            return scalar_sweep_axis(shape, template, extinction, source, incident)
+            return scalar_sweep_axis(shape, template, extinction, source, incident, cell_mesh=cell_mesh)
         if oblique_sweep:
             return scalar_sweep_oblique(shape, template, extinction, source, incident)
+        fields = (extinction[:, None], source)
         if incident is not None:
-            incident = jnp.broadcast_to(incident, source.shape)
+            fields += (jnp.broadcast_to(incident, source.shape),)
+        if cell_mesh is not None:
+            return map_sharded_chords(shape, template, batch, fields, block, cell_mesh)
 
         def transport(start):
             paths = volume_ray_block_from_template(shape, template, start, batch, extinction.dtype)
-            indices, integrals, depth = _path_integrals(
-                *paths, extinction, include_boundary=incident is not None,
-            )
-            propagated = _integrate(indices, integrals, source)
-            if incident is not None:
-                target = jnp.minimum(start + rows, cells - 1)
-                propagated += jnp.exp(-depth[:, None]) * incident[target]
-            return propagated
+            return block(paths, jnp.minimum(start + rows, cells - 1), *fields)
 
         return lax.map(checkpoint(transport), starts).reshape(-1, source.shape[-1])[:cells]
 
@@ -202,8 +210,20 @@ def solve_rayleigh_cartesian(
     maxiter: int = 32,
     krylov_restart: int = 24,
     linear_solver: str = "gmres",
+    angle_mesh=None,
+    cell_mesh=None,
+    shard_krylov_basis: bool = False,
 ) -> RayleighCartesianResult:
     """Solve for six symmetric Rayleigh radiation moments per voxel.
+
+    For compact central chords, cell_mesh distributes material,
+    moments and the GMRES basis on X slabs. Supply a 1D mesh dividing
+    both X and Y. Keep angle_mesh and oblique_sweep off in this mode.
+
+    A static 1D or (data, rt) JAX angle_mesh distributes the directional
+    sums of the incident, thermal and scattered radiation. The entire
+    moment field and local preconditioner remain global. With GMRES,
+    shard_krylov_basis=True partitions the stored basis on angle_mesh.
 
     The first three arguments broadcast to the (nx, ny, nz) material grid.
     At least one material field must supply the three spatial axes.
@@ -269,6 +289,13 @@ def solve_rayleigh_cartesian(
     if not 0 < tol < float("inf") or index(maxiter) < 0:
         raise ValueError("tol must be positive and finite and maxiter must be nonnegative")
     shape, cells = absorption.shape, absorption.size
+    if cell_mesh is not None:
+        if not isinstance(cell_mesh, Mesh) or len(cell_mesh.axis_names) != 1 or angle_mesh is not None:
+            raise ValueError("cell_mesh requires a 1D mesh without angle_mesh")
+        if paths is not None or oblique_sweep or linear_solver != "gmres":
+            raise ValueError("cell_mesh requires compact Rayleigh transport and GMRES")
+        if any(n % cell_mesh.size for n in shape[:2]):
+            raise ValueError("cell_mesh must divide X and Y")
     _angular_rule(directions, angular_weights)
     if lengths is not None and (
         lengths.ndim != 3 or lengths.shape[:2] != (directions.shape[0], cells) or not lengths.shape[-1]
@@ -306,7 +333,7 @@ def solve_rayleigh_cartesian(
     if paths is None:
         geometry, transport, geometry_valid = _compact_volume_transport(
             shape, cell_size_m, geometry_directions, extinction, ray_batch_size,
-            axis_rule=axis_rule, oblique_sweep=oblique_sweep,
+            axis_rule=axis_rule, oblique_sweep=oblique_sweep, cell_mesh=cell_mesh,
         )
     else:
         lengths = lengths.astype(dtype)
@@ -325,14 +352,16 @@ def solve_rayleigh_cartesian(
 
     def gather(source, projections, boundary, *, thermal):
         def direction(total, data):
-            path, factor, incoming = data
+            factor, (path, incoming) = data
             result = transport(path, source, incoming)
             return total + (result * factor if thermal or axis_rule else _multiply(result, factor)), None
 
         # Rematerialize the gathered source for one ordinate. Keeping all
         # source vectors on all segments would dominate the reverse pass.
-        return lax.scan(checkpoint(direction), zeros, (geometry, projections, boundary))[0]
+        return angular_sum(direction, zeros, projections, (geometry, boundary), angle_mesh)
 
+    if shard_krylov_basis and (angle_mesh is None or linear_solver != "gmres"):
+        raise ValueError("shard_krylov_basis requires angle_mesh and Rayleigh GMRES")
     rhs = gather(local_thermal, thermal_projection, incident, thermal=True)
     if direct is not None:
         if direct.shape[-1:] != (6,):
@@ -398,6 +427,7 @@ def solve_rayleigh_cartesian(
     rhs *= jnp.where(valid & resolved & geometry_valid, 1, jnp.nan)
     moments, residual = _solve_scattering_linear(
         operator, rhs, inverse, tol, maxiter, krylov_restart=krylov_restart, linear_solver=linear_solver,
+        basis_mesh=angle_mesh if shard_krylov_basis else cell_mesh,
     )
     return RayleighCartesianResult(moments.reshape(*shape, 6), residual)
 

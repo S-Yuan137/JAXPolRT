@@ -1,0 +1,84 @@
+{
+  "jax": "0.12.1",
+  "scipy": "1.18.1",
+  "backend": "cpu",
+  "precision": "float64",
+  "fixture": "examples/oh_nonlocal.toml",
+  "scope": "synthetic two-level OH, scalar excitation, polarized camera, fixed discretization",
+  "grid_xyz": [
+    2,
+    2,
+    3
+  ],
+  "los_axis": "+z",
+  "transition_ids": [
+    3
+  ],
+  "rest_frequency_hz": [
+    1667359000.0
+  ],
+  "excitation_directions": 12,
+  "excitation_channels": 81,
+  "camera_channels": 51,
+  "profile_area_range": [
+    1.0000000000000002,
+    1.0000000000000007
+  ],
+  "iterations": 12,
+  "max_relative_balance_error": 1.783421195267716e-14,
+  "independent_max_rate_residual_over_a": 1.4572541132018627e-13,
+  "reference_peak_tau_i": 2.5404777298475256,
+  "max_absolute_population_error": 1.071365218763276e-14,
+  "peak_relative_photon_error": 8.098915187773347e-13,
+  "reference_peak_contrast_iquv_si": [
+    1.5236466275640418e-21,
+    1.3126918545786085e-23,
+    1.6969237012580575e-23,
+    2.6304040554636402e-23
+  ],
+  "peak_relative_error_per_stokes": [
+    3.783932907090489e-12,
+    3.0893073339324156e-12,
+    2.804480175376084e-12,
+    3.8485940318766644e-12
+  ],
+  "longitudinal_v_reference_error": 3.848813641531076e-12,
+  "reversal_i_error": 0.0,
+  "reversal_v_error": 0.0,
+  "zero_field_polarization_over_i": 0.0,
+  "cross_ray": {
+    "perturbed_world_cell": [
+      0,
+      0,
+      1
+    ],
+    "camera_pixel": [
+      0,
+      0
+    ],
+    "target_peak_v_si": 2.3109687340587916e-23,
+    "peak_delta_v_at_1pct_si": 4.325374441817524e-27,
+    "delta_v_over_peak_v_at_1pct": 0.00018716715540416677,
+    "relative_delta_v_error_at_1pct": 1.9892872011645567e-10,
+    "local_peak_delta_v_at_1pct_si": 0.0,
+    "scale_steps": [
+      0.002,
+      0.001
+    ],
+    "relative_step_change": 3.021002143083336e-07,
+    "reference_peak_dv_ds_si": 4.320235369135552e-25,
+    "jax_peak_dv_ds_si": 4.32023579615887e-25,
+    "relative_jvp_error": 1.0139214167162592e-07,
+    "local_peak_dv_ds_si": 0.0,
+    "local_peak_v_si": 2.1303391499740167e-23
+  },
+  "checks": {
+    "finite_depth": true,
+    "populations_and_radiation": true,
+    "ordered_iquv": true,
+    "polarity_and_zero_field": true,
+    "cross_ray_forward": true,
+    "cross_ray_response": true,
+    "local_control": true
+  }
+}

@@ -8,6 +8,7 @@ from jax.core import Tracer
 import jax.numpy as jnp
 import numpy as np
 
+from ._parallel import map_tiles, pixel_tiles
 from .aligned_cartesian import (
     aligned_cartesian_sources,
     aligned_point_sources,
@@ -36,6 +37,7 @@ from .illumination_input import (
     ALIGNED_OPTICAL_FIELDS,
     AlignedOpticalInputs,
     _is_real_dtype,
+    _valid_grain_frame,
     aligned_grain_frame,
     broadcast_aligned_optics,
     load_illumination_inputs,
@@ -112,6 +114,8 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
                 "or illumination_scattering_cosine and illumination_mueller_matrix in the scene arrays"
             )
         cosine, matrix = validate_mueller_table(cosine, matrix)
+        # Keep a snapshot even if the caller later edits the scene in place.
+        cosine = cosine.copy()
         if matrix.ndim == 4 and matrix.shape[0] not in (1, len(model.frequencies_hz)):
             raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
     if model.directions is None:
@@ -164,7 +168,7 @@ def _prepare_illumination(model, observation, fields, shape, spacing, cameras):
         ) for camera in cameras
     )
     return _PreparedIllumination(
-        model, observation, inputs, shape, spacing, directions, weights, positions.copy(), positions_grid,
+        model, observation, inputs, shape, spacing.copy(), directions, weights, positions.copy(), positions_grid,
         volume_boundary, boundary_angles, boundary_shape, views, cosine, matrix, optics, frame,
     )
 
@@ -180,11 +184,10 @@ def _band_grid(array, frequency, density, name):
         raise ValueError(f"{name} must broadcast to {shape}") from error
 
 
-def _diffuse_camera_tiles(camera, incident, batch, dtype, render):
+def _diffuse_camera_tiles(camera, incident, batch, dtype, render, ray_mesh=None):
     nx, ny, subpixels, segments = camera.paths.length.shape
     count = nx * ny
-    batch = min(count, batch)
-    padding = (-count) % batch
+    batch, padding = pixel_tiles(count, min(count, batch), ray_mesh)
 
     def tiles(value, tail):
         flat = jnp.asarray(value).reshape(count, *tail)
@@ -199,7 +202,7 @@ def _diffuse_camera_tiles(camera, incident, batch, dtype, render):
         absolute, contrast = render(RayPaths(index, length), background)
         return absolute.mean(axis=-2), contrast.mean(axis=-2)
 
-    absolute, contrast = lax.map(checkpoint(render_tile), (indices, lengths, incident_tiles))
+    absolute, contrast = map_tiles(render_tile, (indices, lengths, incident_tiles), ray_mesh)
     return tuple(value.reshape(-1, 4)[:count].reshape(nx, ny, 4) for value in (absolute, contrast))
 
 
@@ -213,10 +216,9 @@ def _unpolarized(intensity):
 def _mueller_inputs(prepared, fields, dtype):
     if prepared.scattering_cosine is None:
         return None, None
-    if "illumination_scattering_cosine" in fields:
-        cosine = fields["illumination_scattering_cosine"]
-        if not isinstance(cosine, Tracer) and not np.array_equal(cosine, prepared.scattering_cosine):
-            raise ValueError("rebuild illumination geometry after changing the scattering cosine nodes")
+    cosine = fields.get("illumination_scattering_cosine", prepared.scattering_cosine)
+    if not isinstance(cosine, Tracer) and not np.array_equal(cosine, prepared.scattering_cosine):
+        raise ValueError("rebuild illumination geometry after changing the scattering cosine nodes")
     nodes = np.asarray(prepared.scattering_cosine, dtype=np.dtype(dtype))
     if np.any(np.diff(nodes) <= 0):
         raise ValueError("scattering cosine nodes must remain distinct in the run precision. Use float64.")
@@ -228,7 +230,13 @@ def _mueller_inputs(prepared, fields, dtype):
     bands = len(prepared.model.frequencies_hz)
     if tables.ndim == 4 and tables.shape[0] not in (1, bands):
         raise ValueError("illumination_mueller_matrix must supply one table or one table per illumination frequency")
-    return jnp.asarray(nodes), jnp.broadcast_to(tables.astype(dtype), (bands, nodes.size, 4, 4))
+    tables = tables.astype(dtype)
+    if isinstance(cosine, Tracer):
+        # Never interpret a replacement table on stale nodes under jit.
+        # Multiplication invalidates the table tangent as well as its value.
+        matches = jnp.array_equal(cosine, prepared.scattering_cosine)
+        tables *= jnp.where(matches, 1., jnp.nan)
+    return jnp.asarray(nodes), jnp.broadcast_to(tables, (bands, nodes.size, 4, 4))
 
 
 def _volume_incident(faces, prepared):
@@ -261,7 +269,8 @@ def _continuum_camera_products(diffuse, contrast, direct, incident):
     return products
 
 
-def _aligned_band_function(model, fields, density, temperature, prepared, batch, include_mean):
+def _aligned_band_function(model, fields, density, temperature, prepared, batch, include_mean,
+                           angle_mesh, ray_mesh, shard_krylov_basis):
     optics = prepared.aligned_optics
     optics = optics._replace(**{
         name: fields[f"illumination_{name}"] for name in optics._fields if f"illumination_{name}" in fields
@@ -280,6 +289,9 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
     optics = type(optics)(*(value.astype(dtype) for value in optics))
     frame = fields.get("illumination_grain_frame", prepared.grain_frame)
     grain_frame = aligned_grain_frame(frame, density.shape, xp=jnp).astype(dtype)
+    if "illumination_grain_frame" in fields:
+        # A degenerate rotation can otherwise make a grain appear transparent.
+        grain_frame *= jnp.where(_valid_grain_frame(grain_frame, xp=jnp), 1., jnp.nan)
     positions = jnp.asarray(prepared.positions_grid, dtype=dtype)
     spacing = jnp.asarray(prepared.spacing, dtype=dtype)
 
@@ -303,7 +315,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
         solution = solve_aligned_cartesian(
             material, thermal, prepared.directions, prepared.weights, spacing, incident_stokes=_unpolarized(incoming),
             direct_moments=direct_moments, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
-            linear_solver=model.linear_solver,
+            linear_solver=model.linear_solver, angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis,
         )
         mean = jnp.trace(solution.moments, axis1=-2, axis2=-1).real if include_mean else None
         views = []
@@ -318,7 +330,7 @@ def _aligned_band_function(model, fields, density, temperature, prepared, batch,
                     propagation, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
                 )
 
-            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render, ray_mesh)
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_aligned_stellar_camera(
                 material, power, view.stars, photon, sky_x=sky_x,
             )
@@ -343,7 +355,10 @@ def _illumination_products(frequency, results):
     return scene, views
 
 
-def _render_illumination(model, fields, density, prepared, *, include_mean_intensity=False):
+def _render_illumination(
+    model, fields, density, prepared, *, include_mean_intensity=False, angle_mesh=None, ray_mesh=None,
+    shard_krylov_basis=False, cell_mesh=None,
+):
     model._validate_camera_only(len(prepared.views), include_mean_intensity)
     inputs, dtype = prepared.inputs, density.dtype
     frequency = jnp.asarray(model.frequencies_hz, dtype=dtype)
@@ -374,10 +389,16 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     luminosity = jnp.asarray(luminosity, dtype=dtype)
     if luminosity.shape != (frequency.size, count):
         raise ValueError(f"illumination_source_luminosity_w_hz must have shape ({frequency.size}, {count})")
+    if count:
+        # A brighter source can mask negative power in the summed radiation
+        # field. Reject the band before summing, including its power tangent.
+        valid = jnp.all(jnp.isfinite(luminosity) & (luminosity >= 0), axis=1, keepdims=True)
+        luminosity *= jnp.where(valid, 1., jnp.nan)
     batch = 64 if prepared.observation.oblique is None else prepared.observation.oblique.ray_batch_size
     if prepared.aligned_optics is not None:
         band, optics = _aligned_band_function(
             model, fields, density, temperature, prepared, batch, include_mean_intensity,
+            angle_mesh, ray_mesh, shard_krylov_basis,
         )
         return _illumination_products(frequency, lax.map(checkpoint(band), (frequency, luminosity, boundary, optics)))
 
@@ -389,7 +410,16 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
     if open_rays and dtype != jnp.float64:
         raise ValueError(f"illumination.volume_geometry={model.volume_geometry!r} requires float64 for path geometry")
 
+    if cell_mesh is not None:
+        if model.volume_geometry not in ("auto", "streamed") or model.linear_solver != "gmres":
+            raise ValueError("column_mesh Rayleigh requires auto or streamed geometry and GMRES")
+        if dtype != jnp.float64 and (count or not is_cartesian_axis_rule(prepared.directions)):
+            raise ValueError("column_mesh Rayleigh requires float64 for stars or oblique volume directions")
+
     def stream_volume(n_rays, *, axes=False):
+        if cell_mesh is not None:
+            # Axial half-cell lengths require no oblique crossing decisions.
+            return True
         # Small oblique tables are faster to reuse in the repeated solves.
         # The estimate bounds indices and FP64 lengths before ray tracing.
         if dtype != jnp.float64 or model.volume_geometry == "explicit":
@@ -411,7 +441,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         )
     cosine, phase = _mueller_inputs(prepared, fields, dtype)
     solve_mueller = solve_mueller_camera if model.mueller_camera_only else solve_mueller_cartesian
-    mueller_view = {}
+    mueller_view = dict(angle_mesh=angle_mesh, shard_krylov_basis=shard_krylov_basis)
     if model.mueller_camera_only:
         basis = prepared.views[0].camera.basis
         mueller_view = dict(direction=jnp.asarray(basis[2], dtype=dtype), sky_x=jnp.asarray(basis[0], dtype=dtype))
@@ -426,6 +456,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         if streamed_stars and matrix is None:
             direct_moments, direct_mean = point_source_rayleigh_blocked(
                 power, extinction, prepared.positions_grid, prepared.spacing, ray_batch_size=model.ray_batch_size,
+                cell_mesh=cell_mesh,
             )
         elif streamed_stars:
             flux, star_directions = point_source_flux_blocked(
@@ -442,7 +473,8 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
         mean_intensity = angular_error = None
         if matrix is None:
             solution = solve_rayleigh_cartesian(
-                alpha, sigma, thermal, solve_directions, weights, paths,
+                alpha, sigma, thermal, solve_directions, weights, paths, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
+                shard_krylov_basis=shard_krylov_basis,
                 cell_size_m=cell_size, ray_batch_size=model.ray_batch_size, krylov_restart=model.krylov_restart,
                 oblique_sweep=model.volume_geometry == "sweep",
                 linear_solver=model.linear_solver, incident_intensity=incoming, direct_moments=direct_moments,
@@ -484,7 +516,7 @@ def _render_illumination(model, fields, density, prepared, *, include_mean_inten
                     return render_mueller_emissivity(
                         extinction, emissivity, ray_paths, incident_stokes=_unpolarized(background), return_contrast=True,
                     )
-            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render)
+            diffuse, contrast = _diffuse_camera_tiles(view.camera, incident, batch, dtype, render, ray_mesh)
             direct = jnp.zeros_like(diffuse) if view.stars is None else render_stellar_camera(
                 power[None], extinction, view.stars,
             )[0]

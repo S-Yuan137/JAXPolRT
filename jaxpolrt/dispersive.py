@@ -47,27 +47,38 @@ def _jones_amplitudes(tau, vector):
     extra += 0.5 * imag_q_squared * difference
     small_absorptance = -jnp.expm1(-tau) - jnp.exp(-tau) * extra
 
-    # Scale each eigenmode before forming cosh/sinh to keep exp bounded
-    # even in an optically thick cell with a nearly transparent mode.
-    root = jnp.sqrt(jnp.where(small, 1.0 + 0.0j, invariant))
-    upper, lower = jnp.exp(-0.5 * tau + root), jnp.exp(-0.5 * tau - root)
-    mean, half_difference = 0.5 * (upper + lower), 0.5 * (upper - lower)
-    beta_scale = jnp.where(small, extinction * sinhc, half_difference / root)
+    series_mean = extinction * cosh
+    series_scale = extinction * sinhc
 
-    # For a non-normal Jones generator, ||z||²-|z·z| equals
-    # 4*|Re(z)×Im(z)|²/(||z||²+|z·z|). Use that form in the residual
-    # alongside expm1 to retain small absorption in dispersive wings.
-    cross_squared = jnp.sum(jnp.cross(vector.real, vector.imag)**2, axis=-1)
-    root_squared = _abs_squared(root)
-    norm_squared = jnp.sum(_abs_squared(vector), axis=-1)
-    extra_factor = 4 * cross_squared / (root_squared * (norm_squared + root_squared))
-    large_absorptance = -0.5 * (jnp.expm1(-tau + 2 * root.real) + jnp.expm1(-tau - 2 * root.real))
-    large_absorptance -= extra_factor * _abs_squared(half_difference)
-    return (
-        jnp.where(small, extinction * cosh, mean),
-        beta_scale[..., None] * vector,
-        jnp.where(small, small_absorptance, large_absorptance),
-    )
+    def mixed():
+        # Scale each eigenmode before forming cosh/sinh to keep exp bounded
+        # even in an optically thick cell with a nearly transparent mode.
+        root = jnp.sqrt(jnp.where(small, 1.0 + 0.0j, invariant))
+        upper, lower = jnp.exp(-0.5 * tau + root), jnp.exp(-0.5 * tau - root)
+        mean, half_difference = 0.5 * (upper + lower), 0.5 * (upper - lower)
+        beta_scale = jnp.where(small, series_scale, half_difference / root)
+
+        # For a non-normal Jones generator, ||z||²-|z·z| equals
+        # 4*|Re(z)×Im(z)|²/(||z||²+|z·z|). Use that form in the residual
+        # alongside expm1 to retain small absorption in dispersive wings.
+        cross_squared = jnp.sum(jnp.cross(vector.real, vector.imag)**2, axis=-1)
+        root_squared = _abs_squared(root)
+        norm_squared = jnp.sum(_abs_squared(vector), axis=-1)
+        extra_factor = 4 * cross_squared / (root_squared * (norm_squared + root_squared))
+        large_absorptance = -0.5 * (jnp.expm1(-tau + 2 * root.real) + jnp.expm1(-tau - 2 * root.real))
+        large_absorptance -= extra_factor * _abs_squared(half_difference)
+        return (
+            jnp.where(small, series_mean, mean),
+            beta_scale[..., None] * vector,
+            jnp.where(small, small_absorptance, large_absorptance),
+        )
+
+    def series():
+        return series_mean, series_scale[..., None] * vector, small_absorptance
+
+    # Skip the unused eigenmode evaluation and its derivatives only when
+    # every lane already selects the series. Mixed batches retain both.
+    return lax.cond(jnp.all(small), series, mixed)
 
 
 def _dispersive_step(stokes, cell):

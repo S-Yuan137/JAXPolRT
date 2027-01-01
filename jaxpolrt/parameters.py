@@ -68,6 +68,11 @@ def forward_parameters(config: ForwardConfig) -> dict:
         "lines": {line.name: _line_parameters(line) for line in config.lines},
         "observation": observation,
     }
+    if config.observation.receiver_gauss_order is not None:
+        observation.pop("receiver_velocity_edges_m_s")
+        for line in result["lines"].values():
+            line.pop("line_velocity_min_m_s")
+            line.pop("line_velocity_max_m_s")
     if config.illumination is not None:
         result["illumination"] = _continuous(config.illumination, _ILLUMINATION)
     return result

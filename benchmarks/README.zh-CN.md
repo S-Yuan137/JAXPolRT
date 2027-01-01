@@ -4,6 +4,8 @@
 
 这里的脚本用于将 JAXPolRT 的正向观测量和导数与解析解、独立数值计算及外部软件对照。[结果索引](results/README.zh-CN.md)按科学算例列出归档的 JSON 报告和 PNG 诊断图。配置与使用可查看[正向计算指南](../docs/forward.zh-CN.md)、[教程](../docs/tutorials/README.zh-CN.md)及[示例配置](../examples/README.zh-CN.md)。[输入数据、参考程序与文献算例](provenance.zh-CN.md)
 
+改动传输、求解器或输入输出前，可按[回归测试备忘](regressions.zh-CN.md)选择算例。先运行 `python -m pytest -q -m smoke`，再运行完整测试。
+
 ## 从仓库检出目录运行
 
 使用 Python 3.12 或更新版本，以及软件包锁定的 JAX 0.12.1。以下脚本启用 FP64。`prototype` 可选依赖提供 SciPy 和 Matplotlib。读取 FITS 的外部对照需要 `benchmark` 可选依赖，例如 POLARIS 对照。
@@ -24,6 +26,12 @@ python benchmarks/scientific_stress.py --strict \
 最新结果包括[散射求解工作内存](extreme.zh-CN.md#散射求解工作内存)、[谱道分块和多能级 CO 激发](extreme.zh-CN.md#谱道分块和多能级激发)与[强场 CN](extreme_resolved.zh-CN.md)。[OH 和 CN 分量核验](polaris_normalization.zh-CN.md#cn-和-oh-分支强度审计)保留了对同一气体柱的原始 POLARIS 测量，分别检验谱线分量权重和有限光深下的偏振。
 
 分模块查看 [CN 线型分组](extreme.zh-CN.md#cn-线型分组)和[三维 CO 流式传输](extreme.zh-CN.md#三维-co-流式传输)。后者含独立的激发核验，以及可直接生成布居、光谱和梯度 NPZ 的[规模测试脚本](nonlocal_cartesian_scaling.py)。
+
+[M22 非局域 OH](milestones.zh-CN.md#m22-oh) 用独立 SciPy 解核验布居和 IQUV。通过扰动视线外的密度，检查三维辐射交换能否影响目标像素的 Zeeman V 谱。
+
+[M23 CATS CO](milestones.zh-CN.md#m23-co) 固定视场，检验三视角积分强度及其丰度响应对能级数、角度、频谱和空间分辨率的敏感性。 · [规模、科学精度与硬件开销](cats_co_scale.zh-CN.md)
+
+[对齐颗粒单星照明细化实验](aligned_refinement.md)利用均匀介质的独立 FFT 参考解，区分原生偏振图及其导数的角度与空间误差。 [双星遮蔽和内嵌点源的能量检验](aligned_shadow.md)
 
 ## 外部软件对照
 

@@ -2,7 +2,7 @@
 
 English · [简体中文](nonlocal_cartesian.zh-CN.md)
 
-M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md) · [Rate equations and collision data](references/excitation.md)
+M20 solves steady multilevel molecular populations in a uniform Cartesian grid. A cell emits and absorbs line radiation along directions sampled over the sphere. The radiation reaching other cells enters their rate equations, so a converged population field depends on material and velocity away from the camera sightline. Use the shared camera to turn these populations into scalar line spectra with `nonlocal` or overlapping Zeeman IQUV spectra with `zeeman_nonlocal`. See the walkthrough for a complete scene, the commands to run it, and examples of inspecting the outputs. [Three-dimensional non-LTE tutorial](tutorials/nonlocal-3d.md) · [Non-local OH and Zeeman spectra](tutorials/oh-nonlocal.md) · [Rate equations and collision data](references/excitation.md)
 
 ## Model assumptions
 
@@ -25,7 +25,26 @@ Each row of `directions` is a unit photon propagation vector $\hat{\boldsymbol n
 
 `cell_center_ray_paths(shape, cell_size, directions)` supplies the near-to-far path from each cell centre backward to the illuminated box face. Its two arrays, `cell_index` and `length`, have shape `(angle, nx*ny*nz, segment)`. Lengths are in metres, and zero-length padding carries no optical depth or emissivity. The first segment runs from the target centre to the upstream face of that voxel. Its length is one half of the central chord, since the voxel is a box and the ray goes through its centre.
 
-For each target and direction the solver propagates from the boundary through the remote segments to the entrance of the target chord. It then integrates the mean intensity **exactly along the full central chord** under the constant-coefficient transfer equation. This uses one characteristic through the centre per voxel and direction. A full voxel-volume mean would also integrate over the impact parameters of parallel rays. In a general three-dimensional field, the difference is part of the spatial discretization error. For a plane-parallel layer with lateral widths large enough that every sampled upstream ray crosses only the $z$ boundaries, the central chords span the same layer segments as the plane-parallel solver. Match the directions and spectral quadrature when comparing the two discretizations.
+By default, for each target and direction the solver propagates from the boundary through the remote segments to the entrance of the target chord. It then integrates the mean intensity **exactly along the full central chord** under the constant-coefficient transfer equation. This uses one characteristic through the centre per voxel and direction. A full voxel-volume mean would also integrate over the impact parameters of parallel rays. In a general three-dimensional field, the difference is part of the spatial discretization error. For a plane-parallel layer with lateral widths large enough that every sampled upstream ray crosses only the $z$ boundaries, the central chords span the same layer segments as the plane-parallel solver. Match the directions and spectral quadrature when comparing the two discretizations.
+
+### Optional volume quadrature
+
+For orders 2–6 the solver samples parallel chords over pairs of entry and exit faces using positive Gauss–Legendre weights. Each chord receives a volume weight proportional to projected area times length. Each direction retains its total solid angle. The same photon direction sets the Doppler shift and projected variance $n^T\Sigma n$ for all its chords. Only the scalar excitation changes. Camera rays, apertures, boundary temperature and the piecewise-constant gas stay fixed. Increasing order cannot restore unresolved structure. Check spatial, angular, chord and spectral refinements separately.
+
+For the low-level solver build geometry on the host before JIT. Use all three outputs together and omit `cell_size_m` from the solve. Rebuild when grid, directions, weights, order or layout change.
+
+```python
+from jaxpolrt import prepare_chord_quadrature, solve_nonlocal_cartesian
+
+rays, weights, paths = prepare_chord_quadrature(
+    shape, cell_size_m, directions, weights_sr, order=2, layout="grouped",
+)
+solution = solve_nonlocal_cartesian(
+    **material_and_spectrum, directions=rays, angle_weights=weights, paths=paths,
+)
+```
+
+At order $q$ each direction has at most $7q^2$ chords. Compact paths store one upstream sequence per chord, with at most $n_x+n_y+n_z$ segments, independent of target count. Grouping pads to the largest chord count with zero probability. Each target–chord pair consumes one lane of `ray_batch_size`, with up to four chords per tile. This limit does not cap host template storage, full-grid profiles or derivative workspaces. Start at order two with a small angular rule. [Geometry checks](../benchmarks/cats_co_oblique.md)
 
 ## Line profile and spectral coverage
 
@@ -107,6 +126,12 @@ The [independent SciPy benchmark](../benchmarks/nonlocal_cartesian.py) solves th
 
 For a weak response, vary `linear_tolerance` independently of the nonlinear tolerance. Right preconditioning changes the intermediate GMRES iterates. Agreement with a previous approximate solution can be worse than the residual target, particularly if the observable samples an ill-conditioned mode. Compare the same quantity after tightening the tolerance on both calculations. [Residual and gradient comparisons](../benchmarks/results/extreme_multiline_report.json)
 
+### Memory for implicit derivatives
+
+For a 3D line model, set `krylov_restart = 16` under `[lines.co.nonlocal_excitation]`, pass `--set lines.co.nonlocal_excitation.krylov_restart=16`, or supply `krylov_restart=16` to `solve_nonlocal_cartesian`. Substitute your own line name for `co`. The positive integer is static. Omitting it keeps JAX incremental GMRES with 32 steps per cycle.
+
+Setting it selects the [row-oriented GMRES implementation](../jaxpolrt/_krylov.py) shared with scattering. It stores up to $m$ basis vectors as rows, plus the next direction, for $m$ steps per cycle. Projection uses two passes of classical Gram–Schmidt. Givens rotations estimate the residual during a cycle. Both orientations check the physical residual after the update. A smaller $m$ reduces the $O(mNL)$ basis storage, can require more radiation evaluations and can exhaust the cycle budget. The memory for preconditioning and transport remains. If a derivative is nonfinite, examine convergence, increase the basis or cycle budget and recheck the same observable. The option does not affect forward-only iterations. See the [M23 measurements](../benchmarks/cats_co_depth.md).
+
 ## Low-level Python API
 
 Supply fixed open Cartesian geometry through `cell_size_m` to generate paths in device blocks. The usual TOML workflow uses this option. Pass `paths=RayPaths(...)` instead for custom characteristics. The forward and reverse calculations use JAX arrays for material properties, coefficients and radiation fields.
@@ -156,6 +181,8 @@ print(solution.fractions.shape)
 
 This two-level example uses prescribed rates and the coarse six-axis direction rule to demonstrate the API. For application runs use a physical collision catalog and a converged angular rule. In the low-level solver, `level_energies_k` are $E/k_B$ in kelvin and `upper_level`/`lower_level` are zero-based array indices. Catalog IDs in the TOML configuration are one-based. `collision_down_s` ends in two level axes ordered `(from, to)`. Only downward off-diagonal rates are supplied. `molecule_density_m3` supplies the three-dimensional grid, and other material fields broadcast over it. Use `velocity_m_s` with world XYZ components for a general flow. A scalar denotes a uniform world $+z$ velocity component. `velocity_variance_m2_s2` is an optional XYZ vector of diagonal variances. A scalar variance has the same contribution in each direction. `background_temperature_k` is a nonnegative scalar with default 2.725 K.
 
+Alternatively pass `velocity_covariance_m2_s2=Sigma` with shape `(..., 3, 3)` in world XYZ, m²/s². Omit the diagonal argument. Supply finite symmetric positive semidefinite tensors with nonnegative diagonals. The projected variance is nᵀΣn for every unit photon direction, added once to `sigma_velocity_m_s**2`. Host inputs are checked before transport. Invalid traced values invalidate the solve. Symmetry and eigenvalues allow roundoff of 32 machine epsilons times each matrix's largest absolute entry. For differentiation, vary symmetric entries together within the positive definite interior or parameterize Σ as L Lᵀ. A null projected variance lies on the boundary.
+
 | Result | Shape and use |
 | --- | --- |
 | `fractions` | `(nx, ny, nz, level)`. Normalized fractions in populated cells. Multiply by the molecule number density for camera coefficients. |
@@ -178,12 +205,15 @@ The `[lines.<name>.nonlocal_excitation]` table is required for `mode = "nonlocal
 | `polar_order`, `azimuth_count` | `4`, `8` | Gauss–Legendre nodes in direction cosine and uniform azimuths over the full sphere. |
 | `directions`, `weights_sr` | Generated rule | Optional paired arrays of unit XYZ directions and strictly positive weights summing to $4\pi$. The pair overrides the generated rule. |
 | `ray_batch_size` | `64` | Maximum number of target rays in a spectral transport block. |
+| `chord_order` | `1` | Integer 1–6. One streams the central chord. Higher orders integrate transverse positions inside each target voxel. |
+| `chord_layout` | `"compact"` | Flatten chords into the angle axis or use `"grouped"` (order ≥ 2) to reuse each direction's profile. |
 | `spectral_batch_size` | `64` | Maximum excitation channels per profile and transport tile. The full grid and quadrature weights are retained. |
 | `minimum_profile_coverage` | `0.995` | Lower endpoint of the profile area acceptance interval. The upper endpoint is `2 - minimum_profile_coverage`. |
 | `max_iterations` | `500` | Maximum number of global population iterations. |
 | `tolerance` | `2e-10` in FP64, `2e-5` in FP32 | Relative population update target. |
 | `linear_tolerance` | `tolerance` | Relative residual target for the implicit tangent and transpose solves. |
-| `linear_max_iterations` | `16` | Maximum GMRES restart cycles, with up to 32 steps per cycle. |
+| `linear_max_iterations` | `16` | Maximum GMRES restart cycles. |
+| `krylov_restart` | omitted | Positive step limit per cycle for row-oriented GMRES. |
 
 On the command line, a change like `--set lines.co.nonlocal_excitation.channels=161` affects the population solver. To change the observation channels, set the separate `line_channels` key in the active line or observation table. For local comparison, set the line's `mode` to `"escape_probability"`, clear the non-local table with `--set lines.co.nonlocal_excitation=false`, and supply `escape_length_m`. [Complete TOML examples](tutorials/nonlocal-3d.md)
 

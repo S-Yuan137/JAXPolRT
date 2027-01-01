@@ -2,6 +2,12 @@
 
 English · [简体中文](releasing.zh-CN.md)
 
+## Branches and milestones
+
+Use two long-lived branches. Push each verified milestone to `extreme` for ongoing development. Keep `main` for production and promote a release candidate through a reviewed pull request. A milestone push alone does not publish a release.
+
+Use a short-lived branch when a fix needs isolation. Bring the fix into the intended line, carry any production hotfix back to `extreme`, and remove the temporary branch after verifying that the target contains its changes. Preserve published releases with their tags.
+
 ## Release from a pull request
 
 For a new stable version, update `[project].version` in [pyproject.toml](../pyproject.toml) to a higher `X.Y.Z` and describe the changes in the PR. Leave the version unchanged for routine merges. GitHub generates release notes from merged PRs.

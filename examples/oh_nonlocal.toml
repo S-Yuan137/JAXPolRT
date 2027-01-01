@@ -1,0 +1,45 @@
+# From the repository root, run the generator and then the camera.
+# python examples/oh_nonlocal_scene.py
+# jaxpolrt forward --config examples/oh_nonlocal.toml
+[input]
+format = "npz"
+path = "../build/oh_nonlocal/cloud.npz"
+cell_size_m = 2e14
+
+[lines.oh]
+mode = "zeeman_nonlocal"
+catalog = "../build/oh_nonlocal/gas.dat"
+zeeman_catalog = "../build/oh_nonlocal/splitting.dat"
+levels = 2
+transitions = [3]
+# Illustrative two-level model with one H2 collider at 10 K.
+abundance_per_h2 = 1e-5
+collider_fractions = { "1" = 1.0 }
+micro_sigma_m_s = 42.0
+background_temperature_k = 2.725
+# Polarized transfer uses the scalar parent-level populations.
+dispersion = true
+damping = "natural"
+
+[lines.oh.nonlocal_excitation]
+# Integrate the unsplit line over 12 propagation directions.
+velocity_min_m_s = -850.0
+velocity_max_m_s = 850.0
+channels = 81
+polar_order = 2
+azimuth_count = 6
+ray_batch_size = 8
+tolerance = 1e-12
+linear_tolerance = 1e-12
+
+[observation]
+# Receding velocities and fields along +z are positive.
+los_axis = "+z"
+line_velocity_min_m_s = -500.0
+line_velocity_max_m_s = 500.0
+line_channels = 51
+output_contrast = true
+
+[run]
+precision = "float64"
+output = "../build/oh_nonlocal/products.npz"

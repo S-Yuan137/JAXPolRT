@@ -5,18 +5,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, lax
+from jax import Array, checkpoint, custom_jvp, lax, linearize
 import jax.numpy as jnp
 import numpy as np
 
 from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _MASS_PER_H2_KG, _PLANCK_CONSTANT
+from ._velocity import diagonal_variance
 from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
-from .coupled import _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
+from .coupled import _continuum_column, _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
 from .dust import planck_nu, planck_nu_difference
 from .excitation import (
     _blackbody_occupation, _collision_rates, _convergence_multiplier, downward_collision_rates, solve_escape_probability,
@@ -65,7 +66,8 @@ class _PreparedLine:
 
 def prepare_line_catalogs(config: ForwardConfig) -> tuple[_PreparedCatalog, ...]:
     """Read host catalogs in configured order. Call before tracing the camera."""
-    return tuple(_prepare_catalog(line) for line in config.lines)
+    local_catalogs = {}
+    return tuple(_prepare_catalog(line, local_catalogs) for line in config.lines)
 
 
 def _catalog_selection(line):
@@ -75,7 +77,7 @@ def _catalog_selection(line):
     )
 
 
-def _prepare_catalog(line):
+def _prepare_catalog(line, local_catalogs):
     selection = _catalog_selection(line)
     if line.mode in _POLARIZED_LINE_MODES:
         catalog = load_anomalous_catalog(line.catalog, line.zeeman_catalog, transition_ids=line.transitions)
@@ -95,13 +97,28 @@ def _prepare_catalog(line):
             )
         excitation = None
         if line.mode in _EXCITATION_LINE_MODES:
-            excitation = _load_excitation_catalog(line)
+            if line.mode in _LOCAL_LINE_MODES:
+                # The retained rate table is independent of the camera transitions.
+                key = line.catalog, line.levels, tuple(i for i, _ in line.collider_fractions)
+                if key not in local_catalogs:
+                    local_catalogs[key] = _load_excitation_catalog(line)
+                excitation = local_catalogs[key]
+            else:
+                excitation = _load_excitation_catalog(line)
             if not set(line.transitions).issubset(excitation.transition_ids):
                 raise ValueError(f"lines.{line.name}: selected Zeeman transition is absent from retained levels")
+        shifts = np.stack([t.component_shifts_hz_t for t in transitions])
+        weights = np.stack([t.component_weights for t in transitions])
+        # Equal-Landé lines can have many identical Voigt arguments per
+        # helicity. Collapse only exact duplicates and zero padding. Keep
+        # the maximum displacement (weak-field switch) and original catalog.
+        if (all(t.lande_upper == t.lande_lower for t in transitions)
+                and np.all((shifts == shifts[..., :1]) | ((weights == 0) & (shifts == 0)))):
+            shifts = shifts[..., :1]
+            weights = weights.sum(axis=-1, keepdims=True)
         return _PreparedCatalog(
             selection, catalog, upper, lower, rest, einstein_a,
-            shifts_hz_t=np.stack([t.component_shifts_hz_t for t in transitions]),
-            weights=np.stack([t.component_weights for t in transitions]),
+            shifts_hz_t=shifts, weights=weights,
             damping_hz=np.asarray([0.0 if line.damping == "none" else t.radiative_hwhm_hz for t in transitions]),
             excitation=excitation,
         )
@@ -278,13 +295,25 @@ def _vacuum_fractions(radiative, collision, tolerance):
     return fractions * _convergence_multiplier(valid, fractions.dtype)[..., None]
 
 
-def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation):
+def _independent_pullbacks(function, copies):
+    """Share the primal and linearization, but transpose each use separately."""
+    @custom_jvp
+    def repeated(*args):
+        return (function(*args),) * copies
+
+    @repeated.defjvp
+    def jvp(primals, tangents):
+        value, push = linearize(function, *primals)
+        # Repeating a single tangent would sum cotangents *before* the
+        # checked implicit solve. Each call must have its own transpose.
+        return (value,) * copies, tuple(push(*tangents) for _ in range(copies))
+
+    return repeated
+
+
+def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, micro, dtype, occupation, variance, copies):
     shape = molecule.shape
-    if "velocity_variance_m2_s2" in fields:
-        variance = fields["velocity_variance_m2_s2"]
-        variance = _broadcast_field(variance, (*shape, 3), dtype, "velocity_variance_m2_s2").mean(axis=-1)
-    else:
-        variance = 0.0
+    variance = 0.0 if variance is None else diagonal_variance(variance).mean(axis=-1)
     length_key = f"{line.name}_escape_length_m"
     length = _broadcast_field(fields.get(length_key, line.escape_length_m), shape, dtype, length_key)
     temperature = jnp.broadcast_to(temperature, shape)
@@ -303,14 +332,14 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
     # A ladder with a unique ground state needs no class reduction.
     multiple_sinks = n_levels - np.unique(catalog.upper).size > 1
 
-    def vacuum_limit(collision_per_h2, kinetic, photon):
+    def vacuum_limit(collision_per_h2, kinetic, photon, bath):
         energy = jnp.asarray(catalog.energies_k, dtype=dtype)
         statistical = jnp.asarray(catalog.weights, dtype=dtype)
         collision = _collision_rates(collision_per_h2, energy, statistical, kinetic)
         a = jnp.asarray(catalog.einstein_a_s, dtype=dtype)
         if photon is None:
             rest = jnp.asarray(catalog.frequency_hz, dtype=dtype)
-            bath = jnp.asarray(line.background_temperature_k, dtype=dtype)
+            bath = jnp.asarray(bath, dtype=dtype)
             photon = _blackbody_occupation((_PLANCK_CONSTANT / _BOLTZMANN_CONSTANT) * rest, bath)
         radiative = jnp.zeros((*photon.shape[:-1], n_levels, n_levels), dtype=dtype)
         radiative = radiative.at[..., catalog.upper, catalog.lower].add(a * (1 + photon))
@@ -321,11 +350,11 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
         # the limiting fractions multiply d(n_mol), never their derivative.
         return lax.stop_gradient(_vacuum_fractions(radiative, collision, tolerance))
 
-    def solve_plane(inputs):
+    def solve_plane(inputs, uniform, bath):
         h2, number, kinetic, escape_length, width, photon, fractions = inputs
         vacuum = h2 == 0
         collisions, collision_per_h2 = _cloud_collision_rates(
-            catalog, {**uniform_fractions, **fractions}, h2, kinetic, dtype, vacuum_limit=multiple_sinks,
+            catalog, {**uniform, **fractions}, h2, kinetic, dtype, vacuum_limit=multiple_sinks,
         )
         # Keep the masked ordinary solve nonsingular in vacuum. Its
         # populations are replaced by the exact radiative/collisional
@@ -336,7 +365,7 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
             catalog.upper, catalog.lower,
             jnp.asarray(catalog.frequency_hz, dtype=dtype), jnp.asarray(catalog.einstein_a_s, dtype=dtype),
-            collisions, number, escape_length, width, kinetic, line.background_temperature_k,
+            collisions, number, escape_length, width, kinetic, bath,
             tolerance=tolerance, background_occupation=photon,
         )
         physical_fractions = solution.fractions
@@ -344,13 +373,12 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             physical_fractions = lax.cond(
                 jnp.any(vacuum),
                 lambda: jnp.where(
-                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon), solution.fractions,
+                    vacuum[..., None], vacuum_limit(collision_per_h2, kinetic, photon, bath), solution.fractions,
                 ),
                 lambda: solution.fractions,
             )
         finite_limit = jnp.all(jnp.isfinite(physical_fractions) & (physical_fractions >= 0), axis=-1)
         if photon is None:
-            bath = line.background_temperature_k
             finite_limit &= jnp.isfinite(bath) & (bath >= 0)
         else:
             finite_limit &= jnp.all(jnp.isfinite(photon) & (photon >= 0), axis=-1)
@@ -364,35 +392,47 @@ def _local_populations(line, catalog, fields, hydrogen, molecule, temperature, m
             jnp.where(vacuum, jnp.where(finite_limit, 0, jnp.inf), solution.relative_balance_error),
         )
 
-    level_fractions, converged, iterations, balance = lax.map(
-        checkpoint(solve_plane), (hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions),
-    )
-    diagnostics = {
-        "population_fraction": jnp.where(((hydrogen == 0) & converged)[..., None], 0, level_fractions),
-        "excitation_converged": converged,
-        "excitation_iterations": iterations,
-        "excitation_relative_balance_error": balance,
-    }
-    return molecule[..., None] * level_fractions, diagnostics
+    step = solve_plane if copies == 1 else _independent_pullbacks(solve_plane, copies)
+
+    def render_plane(plane):
+        return step(plane, uniform_fractions, line.background_temperature_k)
+
+    planes = hydrogen, molecule, temperature, length, sigma, occupation, spatial_fractions
+    results = lax.map(checkpoint(render_plane), planes)
+    for level_fractions, converged, iterations, balance in ((results,) if copies == 1 else results):
+        diagnostics = {
+            "population_fraction": jnp.where(((hydrogen == 0) & converged)[..., None], 0, level_fractions),
+            "excitation_converged": converged,
+            "excitation_iterations": iterations,
+            "excitation_relative_balance_error": balance,
+        }
+        yield molecule[..., None] * level_fractions, diagnostics
 
 
-def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry):
+def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro, velocity, variance, dtype, geometry,
+                           angle_mesh, shard_krylov_basis, cell_mesh=None):
     settings = line.nonlocal_excitation
     temperature = jnp.broadcast_to(temperature, hydrogen.shape)
     width = jnp.sqrt((_BOLTZMANN_CONSTANT / catalog.mass_kg) * temperature + micro**2)
     collisions, _ = _cloud_collision_rates(catalog, dict(line.collider_fractions), hydrogen, temperature, dtype)
+    full = variance is not None and variance.ndim == 5
     solution = solve_nonlocal_cartesian(
         jnp.asarray(catalog.energies_k, dtype=dtype), jnp.asarray(catalog.weights, dtype=dtype),
         catalog.upper, catalog.lower, jnp.asarray(catalog.frequency_hz, dtype=dtype),
         jnp.asarray(catalog.einstein_a_s, dtype=dtype), collisions, molecule, width, temperature,
-        velocity_m_s=velocity, velocity_variance_m2_s2=variance,
+        velocity_m_s=velocity,
+        velocity_variance_m2_s2=None if full else variance,
+        velocity_covariance_m2_s2=variance if full else None,
         channel_velocity_m_s=jnp.linspace(settings.velocity_min_m_s, settings.velocity_max_m_s, settings.channels, dtype=dtype),
         directions=geometry.directions.astype(dtype), angle_weights=jnp.asarray(geometry.weights, dtype=dtype),
-        cell_size_m=geometry.spacing, background_temperature_k=line.background_temperature_k,
+        paths=geometry.chord_paths, cell_size_m=geometry.spacing if geometry.chord_paths is None else None,
+        background_temperature_k=line.background_temperature_k,
         tolerance=settings.tolerance, max_iterations=settings.max_iterations,
         linear_tolerance=settings.linear_tolerance, linear_max_iterations=settings.linear_max_iterations,
+        krylov_restart=settings.krylov_restart,
         ray_batch_size=settings.ray_batch_size, spectral_batch_size=settings.spectral_batch_size,
-        minimum_profile_coverage=settings.minimum_profile_coverage,
+        minimum_profile_coverage=settings.minimum_profile_coverage, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
+        shard_krylov_basis=shard_krylov_basis,
     )
     diagnostics = {
         "population_fraction": solution.fractions,
@@ -408,9 +448,48 @@ def _nonlocal_populations(line, catalog, hydrogen, molecule, temperature, micro,
     return molecule[..., None] * solution.fractions, diagnostics
 
 
+def _shared_local_inputs(line, fields):
+    """Conservative eligibility for local Zeeman windows in one render."""
+    if line.mode != "zeeman_escape_probability" or line.excitation_radiation != "blackbody":
+        return None
+    # Named fields take precedence over model parameters. Leave those
+    # windows independent, even when the current arrays happen to agree.
+    if any(f"{line.name}_{key}" in fields for key in (
+        "temperature_k", "micro_sigma_m_s", "escape_length_m", "abundance_per_h2",
+    )):
+        return None
+    return (line.temperature_k, line.micro_sigma_m_s, line.escape_length_m, line.abundance_per_h2,
+            line.background_temperature_k, *(value for _, value in line.collider_fractions))
+
+
+def _same_inputs(left, right):
+    # Equal primal arrays may have independent tangents. Only compare
+    # ordinary config scalars by value, never arrays or tracers.
+    return len(left) == len(right) and all(
+        a is b or (type(a) is type(b) and type(a) in (int, float) and a == b)
+        for a, b in zip(left, right, strict=True)
+    )
+
+
+def _local_groups(lines, catalogs, fields):
+    groups = []
+    for line, catalog in zip(lines, catalogs, strict=True):
+        inputs = _shared_local_inputs(line, fields)
+        if inputs is None:
+            continue
+        for table, previous, names in groups:
+            if table is catalog.excitation and _same_inputs(previous, inputs):
+                names.append(line.name)
+                break
+        else:
+            groups.append((catalog.excitation, inputs, [line.name]))
+    return {names[0]: names for _, _, names in groups}
+
+
 def prepare_cloud_line(
     line, catalog, fields, density, temperature, micro, abundance, dtype, *, illumination=None,
-    nonlocal_geometry=None, velocity=None, variance=None,
+    nonlocal_geometry=None, angle_mesh=None, shard_krylov_basis=False,
+    velocity=None, variance=None, local_solutions=None, local_group=None, solved_populations=None,
 ):
     """Evaluate world-cell coefficients once for all camera views."""
     if catalog.selection != _catalog_selection(line):
@@ -430,23 +509,32 @@ def prepare_cloud_line(
             raise ValueError(f"{field} must have a final axis of {weights.size} retained levels")
         populations = _broadcast_field(values, (*density.shape, weights.size), dtype, field)
     elif line.mode in _LOCAL_LINE_MODES:
-        hydrogen = density / _MASS_PER_H2_KG
         occupation = _excitation_occupation(line, properties, fields, density.shape, dtype, illumination)
-        populations, diagnostics = _local_populations(
-            line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation,
-        )
+        if local_solutions is None:
+            local_solutions = {}
+        if line.name not in local_solutions:
+            hydrogen = density / _MASS_PER_H2_KG
+            names = local_group or (line.name,)
+            results = _local_populations(
+                line, properties, fields, hydrogen, hydrogen * abundance, temperature, micro, dtype, occupation, variance,
+                len(names),
+            )
+            local_solutions.update(zip(names, results, strict=True))
+        populations, diagnostics = local_solutions.pop(line.name)
         if catalog.excitation is not None or occupation is not None:
             diagnostics.update({
                 "excitation_transition_ids": jnp.asarray(properties.transition_ids),
                 "excitation_rest_frequency_hz": jnp.asarray(properties.frequency_hz, dtype=dtype),
             })
+    elif line.mode in _NONLOCAL_LINE_MODES and solved_populations is not None:
+        populations = solved_populations
     elif line.mode in _NONLOCAL_LINE_MODES:
         if nonlocal_geometry is None:
             raise ValueError(f"lines.{line.name}: non-local excitation geometry is required")
         hydrogen = density / _MASS_PER_H2_KG
         populations, diagnostics = _nonlocal_populations(
             line, properties, hydrogen, hydrogen * abundance, temperature, micro, velocity, variance, dtype,
-            nonlocal_geometry,
+            nonlocal_geometry, angle_mesh, shard_krylov_basis,
         )
     else:
         molecule_density = density * (abundance / _MASS_PER_H2_KG)
@@ -469,6 +557,10 @@ def prepare_cloud_line(
 
 
 def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background):
+    if emission is None and opacity.dtype == jnp.float32:
+        # Avoid forming a subnormal integrated LTE emissivity per metre.
+        opacity = opacity * ds
+        ds = 1.
     source = opacity * planck_nu(nu, temperature) if emission is None else emission
     intensity = render_gaussian_line(detuning, 0.0, sigma, opacity, source, ds, intensity_in=incident[0])
     if background is not None:
@@ -483,6 +575,14 @@ def _scalar_absolute(nu, detuning, sigma, opacity, emission, temperature, ds, in
 def _scalar_pair(nu, detuning, sigma, opacity, emission, temperature, ds, incident, background, continuum):
     if continuum is not None:
         gaussian = jnp.exp(-0.5 * (detuning / sigma)**2) / (jnp.sqrt(2 * jnp.pi) * sigma)
+        if emission is not None and emission.dtype == jnp.float32:
+            # Form the column before either the profile or the incident
+            # intensity can reduce the per-metre source below FP32 range.
+            lengths = jnp.asarray(ds, dtype=emission.dtype)
+            opacity = opacity * lengths
+            emission = emission * lengths
+            continuum = _continuum_column(continuum, lengths)
+            ds = 1.
         extinction = gaussian * opacity
         matrix = extinction[..., None, None] * jnp.eye(4, dtype=extinction.dtype)
         if emission is None:
@@ -621,14 +721,33 @@ def _render_overlapping(
     sigma = radio_frequency_offset(rest, sigma_v[..., None])
     opacity = jnp.stack([orient(value) for value in prepared.extinction], axis=-1)
     emission = None if prepared.emission is None else jnp.stack([orient(value) for value in prepared.emission], axis=-1)
+    if emission is not None and dtype == jnp.float32:
+        # Weak polarized emissivity per metre can be subnormal at radio
+        # frequencies. Work in unit segments so both j ds and K ds enter
+        # the profile calculation before small polarization factors.
+        lengths = jnp.asarray(ds, dtype=dtype)
+        opacity = opacity * lengths[..., None]
+        emission = emission * lengths[..., None]
+        continuum = _continuum_column(continuum, lengths)
+        ds = 1.
     shifts = jnp.asarray(catalog.shifts_hz_t, dtype=dtype)
     weights = jnp.asarray(catalog.weights, dtype=dtype)
     damping = jnp.asarray(catalog.damping_hz, dtype=dtype)
 
+    # Keep channels explicit for both doubling and the dispersive Jones
+    # series test. A vmap over their predicates would execute both branches.
+    jones = background is not None and line.dispersion is not False
+    blocked = continuum is not None or (direct and (emission is not None or jones))
+
     def image(inputs):
         nu, channel_v, incident = inputs
+        if blocked:
+            volume = (nu.size,) + (1,) * (opacity.ndim - 1)
+            nu = nu.reshape(volume)
+            channel_v = channel_v.reshape(volume)
+            incident = incident.reshape(volume[:-1] + (4,))
         detuning = (
-            separation + radio_frequency_offset(separation, -channel_v)
+            separation + radio_frequency_offset(separation, -channel_v[..., None])
             + radio_frequency_offset(rest, (velocity - channel_v)[..., None])
         )
         dispersion = line.dispersion is not False
@@ -638,7 +757,8 @@ def _render_overlapping(
                 damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
             )
             if direct:
-                source = spontaneous - matrix @ incident
+                # The boundary varies by channel and is constant along depth.
+                source = spontaneous - jnp.matvec(matrix, incident[..., None, :])
                 return render_line_pair(
                     matrix, spontaneous, source, nu, ds, incident,
                     continuum=continuum, background_temperature_k=background,
@@ -659,7 +779,7 @@ def _render_overlapping(
         return absolute, None
 
     inputs = spectrum["frequency_hz"], spectrum["velocity_receding_m_s"], spectrum["boundary_iquv"]
-    return _map_channels(image, inputs, batch)
+    return _map_channels(image, inputs, batch, batched=blocked)
 
 
 def render_cloud_line(

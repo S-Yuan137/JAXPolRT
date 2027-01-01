@@ -136,3 +136,129 @@ def test_anisotropic_boundary_in_a_finite_depth_rectangular_cell():
     np.testing.assert_allclose(tangent.mean_intensity, mean_slope, rtol=3e-9)
     adjoint = jax.grad(lambda p: equilibrium(p).temperature_k.sum())(0.)
     np.testing.assert_allclose(adjoint, temperature_slope, rtol=3e-9)
+
+
+def test_direct_heating_to_polarized_dust():
+    """Absorption only. Direct starlight deposits heat once, outside the diffuse solve."""
+    from scipy.linalg import expm
+    from scipy.optimize import root
+    from jaxpolrt import config_from_mapping, render_forward
+
+    shape = (2, 2, 2)
+    x, y, z = np.indices(shape)
+    dx = 1e14
+    density = (2 + x + .5 * y + .7 * z) * 1e-16
+    field = np.stack((1 + x - z, .3 + y + z, .5 + .1 * x), axis=-1) * 1e-8
+    nu = np.array([.6, 1.5, 3.]) * 1e12
+    widths = np.array([.5, 1., 1.2]) * 1e12
+    opacity = np.array([5., 15., 35.])
+    luminosity = np.array([.3, 1., .4]) * 1e16
+    star = dx * np.array([[-1., .3, .8]])
+    directions = np.vstack((np.eye(3), -np.eye(3))).astype(int)
+    weights = np.tile([.2, .17, .13], 2)
+
+    def blackbody(t):
+        return (2 * _H / _C**2) * nu**3 / np.expm1((_H / _K) * nu / t)
+
+    incident = blackbody(13.)[:, None] * np.array([1., .4, .7, .2, .3, .6])
+    # Clip the star segments independently and integrate each diffuse
+    # ordinate from its upstream face to the target half-cell.
+    lower = np.indices(shape).reshape(3, -1).T * dx
+    centres = lower + dx / 2
+    lengths = _segment_box_lengths(star, centres, lower, dx)[0]
+    distance = np.linalg.norm(centres - star, axis=1)
+    tau = opacity[:, None] * (lengths @ density.ravel())
+    flux = luminosity[:, None] * np.exp(-tau) / (4 * np.pi * distance**2)
+    heat = ((widths * opacity) @ flux).reshape(shape) + .01
+    quadrature = 4 * np.pi * widths * opacity
+
+    def balance(temperature):
+        source = blackbody(temperature.reshape(*shape, 1))
+        mean = np.zeros_like(source)
+        for target in np.ndindex(shape):
+            for i, direction in enumerate(directions):
+                upstream = np.array(target) - direction
+                intensity = incident[:, i]
+                if np.all((upstream >= 0) & (upstream < shape)):
+                    cell = tuple(upstream)
+                    intensity = intensity + (source[cell] - intensity) * -np.expm1(-opacity * density[cell] * dx)
+                absorbed = -np.expm1(-opacity * density[target] * dx / 2)
+                mean[target] += weights[i] * (intensity + (source[target] - intensity) * absorbed)
+        return ((source - mean) @ quadrature - heat).ravel()
+
+    solved = root(balance, np.full(density.size, 20.), tol=1e-11)
+    assert solved.success and np.max(abs(solved.fun) / heat.ravel()) < 1e-9
+    temperature = solved.x.reshape(shape)
+    # Native -z camera, photon +z. Advance I,Q,U in front of a dark sky.
+    stokes = np.zeros(3)
+    for k in range(shape[2]):
+        cell = (1, 0, k)
+        bx, by, _ = field[cell] / np.linalg.norm(field[cell])
+        q, u = .2 * (by**2 - bx**2), -.4 * bx * by
+        matrix = np.array([[1., q, u], [q, 1., 0.], [u, 0., 1.]])
+        source = np.array([blackbody(temperature[cell])[1], 0., 0.])
+        stokes = source + expm(-dx * density[cell] * opacity[1] * matrix) @ (stokes - source)
+
+    paths = cell_center_ray_paths(shape, dx, directions)
+    direct = prepare_point_source_paths(shape, dx, star)
+    config = config_from_mapping({
+        "input": {"cell_size_m": dx},
+        "dust": {"alignment": 1., "kappa_i_m2_kg": 15., "kappa_p_m2_kg": 3.},
+        "observation": {"los_axis": "-z", "dust_frequencies_hz": [nu[1]]},
+    })
+
+    def observe(p, *, linear_tolerance=2e-12):
+        # The perturbed column lies outside the observed camera pixel.
+        rho = density * (1 + p[0] * ((x == 0) & (y == 0)))
+        kappa = opacity * (1 + p[1] * jnp.array([.2, .6, 1.]))
+        direct_mean = point_source_mean_intensity(
+            luminosity[:, None] * (1 + p[2]), kappa[:, None, None, None] * rho, direct,
+        )
+        deposited = 4 * jnp.pi * jnp.einsum("f,fxyz->xyz", widths * kappa, direct_mean) + .01 * (1 + p[3])
+        result = solve_dust_equilibrium(
+            nu, widths, kappa, rho, weights, paths, incident, heating_w_kg=deposited,
+            tolerance=2e-12, linear_tolerance=linear_tolerance, frequency_batch_size=2,
+        )
+        image = render_forward(config, {
+            "density": rho, "dust_temperature_k": result.temperature_k, "magnetic_field": field,
+        }, parameters={"dust": {"kappa_i_m2_kg": kappa[1], "kappa_p_m2_kg": .2 * kappa[1]}})
+        pixel = image["dust_iquv"][0, 1, 0] / stokes[0]
+        return jnp.concatenate((result.temperature_k.ravel(), pixel)), result
+
+    zero = jnp.zeros(4)
+    run = jax.jit(observe)
+    values, eq = run(zero)
+    assert eq.converged and values[-1] == 0
+    np.testing.assert_allclose(eq.temperature_k, temperature, rtol=2e-10)
+    np.testing.assert_allclose(eq.net_cooling_w_kg, heat, rtol=2e-10)
+    np.testing.assert_allclose(values[-4:-1], stokes / stokes[0], rtol=2e-10)
+
+    def physical(p):
+        return observe(p)[0][:-1]
+
+    tangent = jax.jit(lambda d: jax.jvp(physical, (zero,), (d,))[1])
+    probe = jnp.sin(jnp.arange(density.size + 3) + .5)
+    adjoint = jax.jit(jax.grad(lambda p: physical(p) @ probe))(zero)
+    for d in np.eye(4):
+        response = tangent(d)
+        np.testing.assert_allclose(response @ probe, adjoint @ d, rtol=2e-9)
+        assert np.min(abs(response[-3:])) > 1e-6
+        for h in (.0005, .00025):
+            left, a = run(-h * d)
+            right, b = run(h * d)
+            assert a.converged and b.converged
+            estimate = (right[:-1] - left[:-1]) / (2 * h)
+            np.testing.assert_allclose(estimate, response, rtol=12 * h**2)
+
+    # The temperature solve still succeeds when the requested implicit
+    # residual is below roundoff. Test a camera-only pullback so a bad
+    # temperature cotangent cannot hide a detached image.
+    def unresolved(p):
+        products, state = observe(p, linear_tolerance=1e-24)
+        return products[-4:-1], state.converged
+
+    image, slope, ok = jax.jit(lambda p: jax.jvp(unresolved, (p,), (jnp.ones_like(p),), has_aux=True))(zero)
+    assert ok and np.isnan(slope).all()
+    np.testing.assert_allclose(image, values[-4:-1], rtol=2e-10)
+    gradient = jax.jit(jax.grad(lambda p: unresolved(p)[0][0]))(zero)
+    assert np.isnan(gradient).all()

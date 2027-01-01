@@ -60,3 +60,21 @@ The CATS cuts, two-layer blends, optical depths and incident spectra are project
 **CN branch strengths.** Independent angular momentum projection recovers the normalized weights of all seven catalog lines. The pinned CN data have twice the expected total π weight for IDs 13, 16 and 17. Their raw transverse opacity area in the pinned POLARIS camera is three times the scalar area. For the other four lines it is twice the scalar area. JAXPolRT applies the same within-branch normalization to all lines. [Dipole derivation and finite-depth derivative checks](../../benchmarks/polaris_normalization.md#cn-and-oh-branch-audit) · [Results](../../benchmarks/results/polaris_branch_report.json)
 
 **CN velocity zero point.** The pinned catalog uses 113.488142 and 113.490985 GHz. Vlemmings et al. list 113.4881202 and 113.4909702 GHz. Those differences of 21.8 and 14.8 kHz correspond to approximately 57.6 and 39.1 m/s in magnitude. Match the rest frequencies before comparing velocity centroids. The published splitting and moment checks leave this frequency offset unconstrained. [Catalog rows 14 and 15](https://github.com/polaris-MCRT/POLARIS/blob/03280f5a555952bd5c6c3dcd7c881454ed637c24/input/gas/cn.dat#L440-L441) · [Vlemmings et al. 2019, Table A.1](https://arxiv.org/pdf/1904.01632)
+
+## Material derivatives in an oblique OH camera
+
+The [native OH test](../../tests/test_nonlte_zeeman.py) uses a nonuniform 2 × 2 × 3 cloud with illustrative two-level collision data. It compares the CLI archive with a JIT render of the same 17 × 3 × 3 × 4 specific intensities in W m⁻² Hz⁻¹ sr⁻¹, before any receiver response. The sightline is proportional to (2, −1, 3). The photon axis points the opposite way. For a common active rotation of every magnetic vector around that axis, the unpolarized incident field and unsplit scalar excitation imply the exact per-radian derivative $(0,-2U,2Q,0)$ in IQUV order. This checks the sky basis and the sign of the linear polarization rotation independently of differencing.
+
+The test perturbs one field at a time as $X+s\,\Delta X$ in world coordinates. Density (kg m⁻³) changes both the collider and OH densities. Temperature (K) changes rates and thermal width. Velocity (m s⁻¹) changes both excitation and camera profiles. Magnetic field (T) enters the polarized transfer only. Geometry, abundance, spectral channels and angular weights stay fixed. Each side of a centered difference solves the populations again.
+
+| Perturbation | Worst relative error at step 0.004 | At 0.002 |
+| --- | ---: | ---: |
+| Distributed density | 2.38e-6 | 5.94e-7 |
+| Temperature | 1.21e-6 | 3.03e-7 |
+| Velocity | 2.19e-6 | 5.47e-7 |
+| Magnetic field | 2.18e-6 | 5.46e-7 |
+| Density in voxel (0, 0, 2) | 3.18e-6 | 7.95e-7 |
+
+On CPU in FP64, each component's maximum absolute error was divided by its own peak absolute JVP over channels and pixels. The smallest such peak was 1.49e-24 in SI units per unit s. A signed central-pixel contraction agreed with the reverse derivative to within 4e-12 relative across the five probes. No central subray visits (0, 0, 2), so its nonzero density response isolates nonlocal coupling. The magnetic pullback there vanishes. These are directional checks of this discretization. They do not certify every Jacobian entry or spatial convergence.
+
+Check the convergence flag and derivative finiteness separately. [Failure tests](../../tests/test_nonlocal_cartesian_workflow.py) exhaust the nonlinear iteration and, separately, a one-vector linear solve with a valid primal. Both cases produce invalid tangents and adjoints. Reproduce with `python -m pytest -q tests/test_nonlte_zeeman.py tests/test_nonlocal_cartesian_workflow.py -k "oblique_oh or exhausted"`.
