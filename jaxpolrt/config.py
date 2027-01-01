@@ -194,6 +194,7 @@ class LineConfig:
     dust_kappa_p_m2_kg: float = 0.0
     excitation_radiation: str = "blackbody"
     nonlocal_excitation: NonlocalExcitationConfig | None = None
+    axial_depth_block: int | None = None
 
 
 @dataclass(frozen=True)
@@ -884,6 +885,14 @@ def _line_config(name, settings, observation, base, dust):
         values, section, defaults=(observation.line_velocity_min_m_s, observation.line_velocity_max_m_s,
                                    observation.line_channels), required=True,
     )
+    block = values.get("axial_depth_block")
+    if block is not None:
+        block = _integer(block, f"{section}.axial_depth_block", minimum=1)
+        if (mode != "zeeman" or not dispersion or observation.oblique is not None
+                or values.get("dust_kappa_i_m2_kg") is not None
+                or not (observation.output_contrast or observation.receiver_gauss_order is not None)):
+            raise ValueError(f"{section}.axial_depth_block requires axial dispersive LTE zeeman "
+                             "without mixed continuum and with output_contrast or Gauss sampling")
     return LineConfig(
         name=name, mode=mode, catalog=catalog, transitions=transitions,
         line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,
@@ -892,7 +901,7 @@ def _line_config(name, settings, observation, base, dust):
         **_line_radiation(values, section, dust),
         micro_sigma_m_s=_number(values.get("micro_sigma_m_s", 0), f"{section}.micro_sigma_m_s", minimum=0),
         escape_length_m=length, collider_fractions=colliders, dispersion=dispersion, damping=damping,
-        excitation_radiation=radiation, nonlocal_excitation=nonlocal_excitation,
+        excitation_radiation=radiation, nonlocal_excitation=nonlocal_excitation, axial_depth_block=block,
     )
 
 
@@ -1049,6 +1058,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
     models = {}
     for line in result.pop("lines"):
         name = line.pop("name")
+        if line["axial_depth_block"] is None:
+            line.pop("axial_depth_block")
         fractions = line.pop("collider_fractions")
         if line["mode"] in _EXCITATION_LINE_MODES:
             line["collider_fractions"] = {str(partner): fraction for partner, fraction in fractions}

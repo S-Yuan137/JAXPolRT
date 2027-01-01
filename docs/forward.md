@@ -148,6 +148,8 @@ CN 14–17 use prescribed populations and scalar dust continuum. The OH
 main lines use eight-level local excitation with independent SciPy balance
 solves at every finite-difference perturbation.
 
+For long axial LTE Zeeman columns, [`axial_depth_block`](parallel.md#depth-replay-for-long-axial-zeeman-columns) in the line table bounds coefficient workspace by replaying ordered layers.
+
 ### Non-LTE polarized spectra
 
 Use `zeeman_populations` to render prescribed level number densities. This `cn_nonlte.toml` renders two CN transitions from the pinned POLARIS catalog in one window. Supply `density`, `velocity`, `magnetic_field` and `cn_populations_m3` in `cloud_cn.npz`. The populations have shape `(..., nlevel)`, with leading axes broadcastable to the cloud's XYZ grid. The last axis follows the complete gas catalog's level rows, including levels with zero population. Values are absolute number densities in m⁻³. Kinetic temperature and the microturbulent standard deviation set the line width.

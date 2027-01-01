@@ -37,14 +37,18 @@ def columns(shape, axis, mesh, read):
     return jax.make_array_from_callback(tuple(padded), layout, load)
 
 
-def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None, tile_rows=None):
+def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None,
+          tile_rows=None, depth=None, depth_block=None):
+    spacing = 5e14/size if depth is None else [5e14/size, 5e14/size, 5e14/depth]
     view = {"los_axis": los} if oblique is None else {"oblique": oblique}
     line = dict(mode="zeeman_populations" if prescribed else "zeeman",
                 catalog="gas.dat", zeeman_catalog="splitting.dat", transitions=[3], micro_sigma_m_s=50.)
+    if depth_block is not None:
+        line["axial_depth_block"] = depth_block
     if not prescribed:
         line["abundance_per_h2"] = 2e-6
     config = config_from_mapping({
-        "input": {"cell_size_m": 5e14/size},
+        "input": {"cell_size_m": spacing},
         "dust": {"kappa_i_m2_kg": 2., "kappa_p_m2_kg": .25},
         "lines": {"oh": line},
         "observation": {**view, "dust_frequencies_hz": [230e9, 353e9],
@@ -70,17 +74,17 @@ def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, ra
     return predict
 
 
-def synthetic(size, los, mesh, axis=None):
+def synthetic(size, los, mesh, axis=None, *, depth=None):
     # Replace each callback with a memory-mapped SI field's __getitem__.
     if axis is None:
         axis = "xyz".index(observer_axes(los_axis=los)[1][1])
-    shape = (size,)*3
+    shape = (size, size, depth or size)
 
     def field(fn, components=()):
         dims = shape + components
 
         def read(index):
-            xyz = np.ix_(*(np.arange(size)[i] / size for i in index[:3]))
+            xyz = np.ix_(*(np.arange(n)[i] / n for n, i in zip(shape, index[:3], strict=True)))
             return fn(*np.broadcast_arrays(*xyz))
 
         return columns(dims, axis, mesh, read)

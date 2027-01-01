@@ -1012,3 +1012,62 @@ def test_gauss_prescribed_windows_use_separate_fields(tmp_path):
         beam = out[stem + "_beam_iquv"].reshape(2, 6, 2, 2, 4)
         weights = np.polynomial.legendre.leggauss(6)[1]/2
         np.testing.assert_allclose(out[stem + "_receiver_iquv"], np.einsum("q,bq...->b...", weights, beam))
+
+
+def test_axial_depth_replay_against_ordered_oh(tmp_path):
+    """Two full blocks and one partial block with noncommuting layers."""
+    from jaxpolrt import config_from_mapping, config_to_mapping
+
+    rest = _OH[0].frequency_hz
+    _write_catalogs(tmp_path, "OH", 17, (0., rest / (100 * _C)), (5, 5), _OH)
+    ds = 1.e14
+    line = dict(mode="zeeman", catalog="gas.dat", zeeman_catalog="splitting.dat", transitions=[3],
+                micro_sigma_m_s=50., abundance_per_h2=2e-6, axial_depth_block=2)
+    obs = dict(los_axis="-z", output_contrast=True, line_channels=7,
+               line_velocity_min_m_s=-300., line_velocity_max_m_s=300.)
+    cfg = config_from_mapping(dict(input=dict(cell_size_m=ds), observation=obs,
+                                   lines=dict(oh=line)), base_dir=tmp_path)
+    assert config_from_mapping(config_to_mapping(cfg)) == cfg
+    catalogs = prepare_line_catalogs(cfg)
+    for override in (dict(axial_depth_block=0), dict(dispersion=False), dict(dust_kappa_i_m2_kg=0.)):
+        with pytest.raises(ValueError, match="axial_depth_block"):
+            config_from_mapping(dict(observation=obs, lines=dict(oh={**line, **override})), base_dir=tmp_path)
+    with pytest.raises(ValueError, match="blackbody boundary"):
+        render_forward(cfg, dict(density=np.ones((1, 1, 1)), gas_temperature_k=11., velocity=np.zeros(3),
+                                 magnetic_field=np.ones(3)*1e-8, oh_boundary_iquv=np.zeros(4)),
+                       line_catalogs=catalogs)
+    t = np.array([10., 19., 8., 11., 15.])
+    v = np.array([-120., 0., 40., 140., 25.])
+    b = np.array([[2., 1., -1.], [-1., 2., 1.], [1., -2., 2.], [1., 1., 1.], [1., -1., -1.]])*1e-8
+    rho = np.array([.01, 1., .2, 3., .1])*1e-16
+
+    def forward(x):
+        data = dict(density=(rho*jnp.exp(x))[None, None], gas_temperature_k=(t+x)[None, None],
+                    magnetic_field=(b*jnp.exp(-x))[None, None],
+                    velocity=jnp.stack((jnp.zeros(5), jnp.zeros(5), v+30*x), -1)[None, None])
+        out = render_forward(cfg, data, line_catalogs=catalogs)
+        return out["line_oh_contrast_iquv"][:, 0, 0]*1e20
+
+    def reference(x):
+        ratio = np.exp(-_H*rest/(_K*(t+x)))
+        populations = np.stack((np.ones(5), ratio), -1)*(rho*np.exp(x)*2e-6/_MASS_PER_H2/(1+ratio))[:, None]
+        channels = np.linspace(-300., 300., 7)
+        nu = rest*(1-channels/_C)
+        incident = np.zeros((7, 4))
+        incident[:, 0] = 2*_H*nu**3/(_C**2*np.expm1(_H*nu/(_K*2.725)))
+        spectrum, depth = _reference_spectrum(
+            _OH, (5, 5), 17*_AMU, t+x, v+30*x, b*np.exp(-x), populations, 50., ds,
+            channels, incident, lte=True,
+        )
+        assert depth.max() > 1 and depth.min() < .001
+        return spectrum*1e20
+
+    value, tangent = jax.jit(lambda x: jax.jvp(forward, (x,), (1.,)))(0.)
+    h = 1.e-5
+    slope = (reference(h)-reference(-h))/(2*h)
+    for actual, expected, tol in ((value, reference(0.), 2e-8), (tangent, slope, 2e-6)):
+        scale = np.max(abs(expected), axis=0)
+        np.testing.assert_allclose(actual/scale, expected/scale, atol=tol, rtol=0)
+    weights = jnp.linspace(-1., 2., value.size).reshape(value.shape)
+    reverse = jax.jit(jax.grad(lambda x: jnp.vdot(weights, forward(x))))(0.)
+    np.testing.assert_allclose(reverse, jnp.vdot(weights, tangent), rtol=1e-9)

@@ -298,12 +298,66 @@ Compare time at matched accuracy including replay. Avoid donation when
 reusing inputs for comparisons. Consider donation or host offload only
 after profiling live buffers. This probe does not launch multiple hosts.
 
-**Next experiment.** If long-column replay still dominates, generate
-coefficients inside checkpointed contiguous depth blocks carrying the
-incoming absolute and contrast Stokes vectors. Compare against row
-tiling alone at identical channel count and full beam. If voxel
-cotangents dominate instead, profile passing tiles as scan inputs to
-avoid repeated dense scatter updates.
+### Depth replay for long axial Zeeman columns
+
+For a named LTE `mode = "zeeman"` window, set `axial_depth_block = 16`
+in that line table. Omit it for the original path. This positive integer
+bounds the number of consecutive layers used to generate profiles and
+transfer coefficients inside each channel block. It works with
+`run.axial_tile_rows` and `column_mesh`. Use an axial view, dispersion,
+a blackbody incident spectrum and either direct contrast or Gauss
+sampling. Explicit Stokes boundaries, co-spatial continuum in that
+window and other excitation modes are unsupported. Separate dust bands
+are unaffected.
+
+A checkpointed scan carries absolute Stokes and contrast separately.
+The line profile supplies the seven independent absorption and dispersion
+entries to the original Jones propagator without building a 4×4 matrix.
+The physical boundary enters once, and contrast uses the original bath
+throughout. A partial block repeats valid material with zero extra path.
+Only the block inputs and carry are needed to replay the local solve.
+No transmission is inverted. Global material, images and their gradients
+can still dominate memory.
+
+From the same environment as above, compare these commands in fresh
+processes. Use the hardware acceptance settings above for CUDA.
+
+```bash
+python examples/gradient_memory.py --cells 16 --depth 128 --tile-rows 4
+python examples/gradient_memory.py --cells 16 --depth 128 --tile-rows 4 --depth-block 16
+```
+
+Both use a 16² camera and the same 5×10¹⁴ m box, 128 layers, 12 OH
+nodes, beam, receiver, dust and weighted loss. On four logical CPU
+devices in FP64 (JAX 0.12.1), the loss was 0.31928523565493455 in
+both runs. XLA reported 589840 argument bytes per device and no
+aliases. Output bytes were 8, 40 and 589880 respectively.
+
+| Per-device temp bytes | Row tiles | Row tiles + 16 layers |
+|---|---:|---:|
+| Forward | 2586016 | 1042440 |
+| Shared gradient | 7931384 | 2220800 |
+| Material gradient | 9965496 | 3016768 |
+
+In isolation, skipping matrix assembly without depth blocking used
+7918648 material-gradient temp bytes. Passing pre-split rows as map
+inputs removed six full-slab scatter-add sites from the optimized
+material backward HLO, but only reduced the original 9965496 bytes
+to 9850808 and increased forward temps. Combined with depth replay
+it used 2874752 bytes. The extra field packing was not retained.
+Revisit it if GPU traces show significant repeated gradient writes.
+
+In a separate sequential run, warm medians of three synchronized calls
+after the first were 0.086/0.412/0.391 s without and 0.172/0.430/0.489 s
+with depth blocking. Compile times were 4.7/17.7/19.4 s versus
+5.7/22.5/23.8 s. Prefer the original path when it fits unless your
+hardware measurements favor replay. No GPU speedup is inferred.
+
+The independent five-layer check in `test_nonlte_zeeman.py` uses
+SciPy Voigt profiles and ordered 5×5 exponentials. For a hardware
+comparison include nondivisible depths, an opaque foreground and
+weak polarized channels. Check absolute and contrast products before
+beam convolution, then receiver outputs and directional derivatives.
 
 ## Oblique cameras with distributed material
 

@@ -5,19 +5,22 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, custom_jvp, lax, linearize
+from jax import Array, checkpoint, custom_jvp, lax, linearize, vmap
 import jax.numpy as jnp
 import numpy as np
 
 from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _MASS_PER_H2_KG, _PLANCK_CONSTANT
 from ._velocity import diagonal_variance
-from .anomalous import render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients
+from .anomalous import (
+    _lte_pattern_terms, render_zeeman_pattern, zeeman_pattern_coefficients, zeeman_population_pattern_coefficients,
+)
 from .catalogs import BOHR_MAGNETON_HZ_T, load_anomalous_catalog, load_lamda_catalog
 from .config import (
     _ANOMALOUS_LINE_MODES, _EXCITATION_LINE_MODES, _LOCAL_LINE_MODES, _NONLOCAL_LINE_MODES,
     _POLARIZED_LINE_MODES, _PRESCRIBED_POPULATION_MODES,
 )
 from .coupled import _continuum_column, _planck_boundary, _render_triplet_channel, render_line_pair, render_lte_pair
+from .dispersive import _formal_solve_lte_dispersive
 from .dust import planck_nu, planck_nu_difference
 from .excitation import (
     _blackbody_occupation, _collision_rates, _convergence_multiplier, downward_collision_rates, solve_escape_probability,
@@ -708,6 +711,34 @@ def _render_line_windows(
     return lax.map(checkpoint(window), windows)
 
 
+def _scan_depth(solve, values, ds, incident, shape, width):
+    """Replay ordered chunks of an axial (x, y, depth) material tile."""
+    depth = shape[2]
+    width = min(width, depth)
+    blocks = (depth + width - 1) // width
+    padding = blocks * width - depth
+
+    def split(x):
+        if x.ndim < 3:  # uniform scalar, vector or per-transition width
+            return jnp.broadcast_to(x, (blocks,) + x.shape)
+        if padding:
+            x = jnp.pad(x, [(0, 0), (0, 0), (0, padding)] + [(0, 0)] * (x.ndim - 3), mode="edge")
+        return jnp.moveaxis(x.reshape(*shape[:2], blocks, width, *x.shape[3:]), 2, 0)
+
+    # Repeat valid coefficients but give padding zero path length. Carry
+    # absolute radiation and contrast against the original bath separately.
+    lengths = ds * (jnp.arange(blocks * width).reshape(blocks, width) < depth)
+    pair = jnp.stack((incident, jnp.zeros_like(incident)))
+    initial = jnp.broadcast_to(pair, (2, incident.shape[0], *shape[:2], 4))
+
+    def block(state, data):
+        local, length = data
+        return solve(*local, length, state), None
+
+    result, _ = lax.scan(checkpoint(block), initial, (tuple(map(split, values)), lengths))
+    return tuple(result)
+
+
 def _render_overlapping(
     line, prepared, spectrum, velocity, field, ds, orient, temperature, sigma_v, batch, direct, continuum,
 ):
@@ -739,6 +770,11 @@ def _render_overlapping(
     jones = background is not None and line.dispersion is not False
     blocked = continuum is not None or (direct and (emission is not None or jones))
 
+    width = line.axial_depth_block
+    if width is not None and (not direct or not jones or continuum is not None or emission is not None
+                              or jnp.ndim(ds) != 0 or opacity.ndim != 4):
+        raise ValueError("axial_depth_block requires an axial LTE Jones pair and a blackbody boundary")
+
     def image(inputs):
         nu, channel_v, incident = inputs
         if blocked:
@@ -746,10 +782,27 @@ def _render_overlapping(
             nu = nu.reshape(volume)
             channel_v = channel_v.reshape(volume)
             incident = incident.reshape(volume[:-1] + (4,))
-        detuning = (
-            separation + radio_frequency_offset(separation, -channel_v[..., None])
-            + radio_frequency_offset(rest, (velocity - channel_v)[..., None])
-        )
+
+        def offsets(v):
+            return (
+                separation + radio_frequency_offset(separation, -channel_v[..., None])
+                + radio_frequency_offset(rest, (v - channel_v)[..., None])
+            )
+
+        if width is not None:
+            def solve(v, s, k, b, t, length, initial):
+                # Feed the seven independent entries directly to the same
+                # Jones scan used by render_lte_pair. Never store a 4x4 K.
+                eta, rho, thermal = _lte_pattern_terms(nu, None, s, k, b, shifts, weights, t, damping, offsets(v))
+                difference = planck_nu_difference(nu, t, background)
+                return vmap(lambda source, boundary: _formal_solve_lte_dispersive(
+                    eta, rho, source, length, boundary,
+                ))(jnp.stack((thermal, difference)), initial)
+
+            values = velocity, sigma, opacity, field, temperature
+            return _scan_depth(solve, values, ds, incident, opacity.shape[:-1], width)
+
+        detuning = offsets(velocity)
         dispersion = line.dispersion is not False
         if emission is not None:
             matrix, spontaneous = zeeman_population_pattern_coefficients(

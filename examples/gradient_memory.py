@@ -20,12 +20,17 @@ def main():
     parser.add_argument("--cells", type=int, default=16)
     parser.add_argument("--nonlocal-line", action="store_true")
     parser.add_argument("--compile-only", action="store_true")
+    parser.add_argument("--depth-block", type=int)
+    parser.add_argument("--depth", type=int, help="Z layers at fixed physical thickness (+z camera)")
     parser.add_argument("--tile-rows", type=int)
     parser.add_argument("--residuals", action="store_true")
     parser.add_argument("--signature", choices=("forward", "shared", "material"))
     args = parser.parse_args()
-    if args.cells < 1 or (args.nonlocal_line and (args.tile_rows is not None or args.cells % jax.device_count())):
+    tiled = args.tile_rows is not None or args.depth_block is not None
+    if args.cells < 1 or (args.nonlocal_line and (tiled or args.cells % jax.device_count())):
         parser.error("positive cells required; nonlocal uses an oblique camera and needs divisible cells")
+    if args.depth is not None and (args.depth < 1 or args.nonlocal_line):
+        parser.error("--depth requires a positive axial depth")
     n = args.cells
     mesh = Mesh(np.array(jax.devices()), ("rt",))
     print(jax.__version__, mesh, jax.default_backend(), "x64", jax.config.x64_enabled)
@@ -46,8 +51,9 @@ def main():
                 return jnp.where(valid, jnp.mean(image**2), jnp.nan)
         else:
             make_scene(root)
-            predict = column_mesh.model(root, "+z", n, mesh, tile_rows=args.tile_rows)
-            cloud = column_mesh.synthetic(n, "+z", mesh)
+            predict = column_mesh.model(root, "+z", n, mesh, tile_rows=args.tile_rows,
+                                        depth=args.depth, depth_block=args.depth_block)
+            cloud = column_mesh.synthetic(n, "+z", mesh, depth=args.depth)
             params, plan = jnp.zeros(2), None
 
             def loss(p, c, camera):
