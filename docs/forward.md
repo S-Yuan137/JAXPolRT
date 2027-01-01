@@ -148,7 +148,7 @@ CN 14–17 use prescribed populations and scalar dust continuum. The OH
 main lines use eight-level local excitation with independent SciPy balance
 solves at every finite-difference perturbation.
 
-For long axial LTE Zeeman columns, [`axial_depth_block`](parallel.md#depth-replay-for-long-axial-zeeman-columns) in the line table bounds coefficient workspace by replaying ordered layers.
+For long axial named Zeeman columns (LTE, prescribed or scalar excitation), [`axial_depth_block`](parallel.md#depth-replay-for-long-axial-zeeman-columns) in the line table bounds coefficient workspace by replaying ordered layers.
 
 ### Non-LTE polarized spectra
 

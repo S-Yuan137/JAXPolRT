@@ -300,19 +300,21 @@ after profiling live buffers. This probe does not launch multiple hosts.
 
 ### Depth replay for long axial Zeeman columns
 
-For a named LTE `mode = "zeeman"` window, set `axial_depth_block = 16`
-in that line table. Omit it for the original path. This positive integer
-bounds the number of consecutive layers used to generate profiles and
-transfer coefficients inside each channel block. It works with
-`run.axial_tile_rows` and `column_mesh`. Use an axial view, dispersion,
-a blackbody incident spectrum and either direct contrast or Gauss
-sampling. Explicit Stokes boundaries, co-spatial continuum in that
-window and other excitation modes are unsupported. Separate dust bands
-are unaffected.
+Set `axial_depth_block = 16` in a named `zeeman`, `zeeman_populations`,
+`zeeman_escape_probability` or `zeeman_nonlocal` window. Omit it for
+the original path. Use an axial view, dispersion and either direct
+contrast or Gauss sampling. This positive integer caps consecutive
+layers within a channel block and works with `run.axial_tile_rows` and
+`column_mesh`. Local or globally coupled scalar populations are solved
+before camera replay. The option does not reduce excitation storage.
 
 A checkpointed scan carries absolute Stokes and contrast separately.
-The line profile supplies the seven independent absorption and dispersion
-entries to the original Jones propagator without building a 4×4 matrix.
+For pure LTE with a blackbody boundary it feeds the seven independent
+coefficients directly into the Jones propagator. For prescribed or
+solved populations, explicit Stokes boundaries or mixed dust, it uses
+the existing matrix response with both source vectors. Every block
+forms the shifted source against the original incident spectrum,
+including the dust contribution. Separate dust bands are unaffected.
 The physical boundary enters once, and contrast uses the original bath
 throughout. A partial block repeats valid material with zero extra path.
 Only the block inputs and carry are needed to replay the local solve.
@@ -327,7 +329,7 @@ python examples/gradient_memory.py --cells 16 --depth 128 --tile-rows 4
 python examples/gradient_memory.py --cells 16 --depth 128 --tile-rows 4 --depth-block 16
 ```
 
-Both use a 16² camera and the same 5×10¹⁴ m box, 128 layers, 12 OH
+Both LTE runs use a 16² camera and the same 5×10¹⁴ m box, 128 layers, 12 OH
 nodes, beam, receiver, dust and weighted loss. On four logical CPU
 devices in FP64 (JAX 0.12.1), the loss was 0.31928523565493455 in
 both runs. XLA reported 589840 argument bytes per device and no
@@ -358,6 +360,33 @@ SciPy Voigt profiles and ordered 5×5 exponentials. For a hardware
 comparison include nondivisible depths, an opaque foreground and
 weak polarized channels. Check absolute and contrast products before
 beam convolution, then receiver outputs and directional derivatives.
+
+**Mixed camera acceptance.** From an installed checkout on one CUDA
+device, run each variant in a fresh process. Repeat with x64 disabled.
+
+```bash
+unset JAX_NUM_CPU_DEVICES
+export CUDA_VISIBLE_DEVICES=0 JAX_PLATFORMS=cuda JAX_ENABLE_X64=1
+python examples/gradient_memory.py --mixed --cells 8 --depth 65 --tile-rows 4 --signature material
+python examples/gradient_memory.py --mixed --cells 8 --depth 65 --tile-rows 4 --signature material --depth-block 8
+```
+
+This uses synthetic prescribed OH, polarized incident Stokes, mixed
+dust and separate dust bands. Check the backend, loss and gradients
+against the untiled run, then measure allocator peak separately from
+compiler estimates. Use the same beam and channels at larger sizes.
+
+In a separate four-logical-CPU stress check using the two CN transitions
+from `test_nonlte_zeeman.py`, an 8×8×65 grid, four-row tiles and twelve
+Gauss nodes, eight-layer replay reduced compiled per-device material
+gradient temps from 3702232 to 1147288 bytes in FP64 and 1861200 to
+581712 in FP32. FP64 argument/output/alias bytes stayed at
+108192/108264/0. FP64 synchronized warm medians over three calls were
+0.317 and 0.215 s respectively. Compilation took 27 and 31 s.
+These timings are host dependent. In a receiver-only sensitivity check,
+rounding just the magnetic field in units of 1e-8 T through FP16 before
+FP64 transport changed a field-gradient component by about 5e-4 of
+its peak. No lossy storage policy is enabled.
 
 ## Oblique cameras with distributed material
 

@@ -18,7 +18,9 @@ from oh_nonlocal_scene import make_scene
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cells", type=int, default=16)
-    parser.add_argument("--nonlocal-line", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--nonlocal-line", action="store_true")
+    mode.add_argument("--mixed", action="store_true", help="prescribed OH, polarized boundary and mixed dust")
     parser.add_argument("--compile-only", action="store_true")
     parser.add_argument("--depth-block", type=int)
     parser.add_argument("--depth", type=int, help="Z layers at fixed physical thickness (+z camera)")
@@ -52,8 +54,14 @@ def main():
         else:
             make_scene(root)
             predict = column_mesh.model(root, "+z", n, mesh, tile_rows=args.tile_rows,
-                                        depth=args.depth, depth_block=args.depth_block)
+                                        depth=args.depth, depth_block=args.depth_block,
+                                        prescribed=args.mixed, mixed=args.mixed)
             cloud = column_mesh.synthetic(n, "+z", mesh, depth=args.depth)
+            if args.mixed:
+                # Independent material inputs after initialization. The
+                # shared density scale changes dust at fixed OH populations.
+                cloud["oh_populations_m3"] = (cloud["density"] * 1e18)[..., None] * jnp.array([200., 190.])
+                cloud["oh_boundary_iquv"] = jnp.array([1., .03, -.02, .001]) * 1e-21
             params, plan = jnp.zeros(2), None
 
             def loss(p, c, camera):

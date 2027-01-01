@@ -234,7 +234,7 @@ def _ray_batch(sample_shape, dtype, stokes_in):
     return (*batch_shape, sample_shape[-1]), jnp.broadcast_to(incident, (*batch_shape, 4))
 
 
-def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contrast_source=None):
+def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contrast_source=None, initial_pair=None):
     """Propagate broadcast Stokes coefficients along their final sample axis.
 
     With a shifted source, return absolute Stokes and direct contrast.
@@ -254,7 +254,10 @@ def _formal_solve_rays(K, emissivity, ds, stokes_in, *, max_squarings=20, contra
         contrast_source = jnp.broadcast_to(contrast_source, (*ray_shape, 4)).reshape(batch_size, depth, 4)
         # Both equations use the same matrix transmission and integral.
         emissivity = jnp.stack((emissivity, contrast_source), axis=-1)
-        incident = jnp.stack((incident, jnp.zeros_like(incident)), axis=-1)
+        if initial_pair is None:
+            incident = jnp.stack((incident, jnp.zeros_like(incident)), axis=-1)
+        else:
+            incident = jnp.moveaxis(initial_pair, 0, -1).reshape(batch_size, 4, 2)
         result = _scan_stokes_pair(K, emissivity, ds, incident, max_squarings=max_squarings)
         result = result.reshape(*stokes_shape, 2)
         return result[..., 0], result[..., 1]

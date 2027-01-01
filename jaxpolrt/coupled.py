@@ -47,6 +47,7 @@ def _continuum_column(continuum, lengths):
 
 def render_line_pair(
     matrix, emissivity, contrast_source, frequency, ds, incident, *, continuum=None, background_temperature_k=None,
+    initial_pair=None,
 ):
     """Render absolute Stokes and direct contrast with independently supplied sources.
 
@@ -56,6 +57,9 @@ def render_line_pair(
     LTE coefficients are added in each cell before solving the affine
     transport equation for S - S_bg. Cells run far to near along the final
     broadcast sample axis and path lengths are in metres.
+    For a later depth block, initial_pair carries absolute Stokes and
+    contrast (leading axis of size two). Keep incident fixed when forming
+    the shifted source, including the co-spatial continuum.
     """
     matrix, emissivity, contrast_source, incident = map(jnp.asarray, (matrix, emissivity, contrast_source, incident))
     if matrix.shape[-2:] != (4, 4) or any(value.shape[-1:] != (4,) for value in (emissivity, contrast_source, incident)):
@@ -74,13 +78,14 @@ def render_line_pair(
     emissivity = jnp.broadcast_to(emissivity, (*sample_shape, 4))
     # Allow very thick cells without unnecessarily extending the batched
     # matrix exponential's squaring loop.
-    return _formal_solve_rays(matrix, emissivity, ds, incident, max_squarings=20, contrast_source=contrast_source)
+    return _formal_solve_rays(matrix, emissivity, ds, incident, max_squarings=20,
+                              contrast_source=contrast_source, initial_pair=initial_pair)
 
 
 def render_lte_pair(
     matrix, frequency, temperature, ds, incident, *, continuum=None,
     background_temperature_k=None, unpolarized_background=False, dispersion=True,
-    attenuation_minus=None,
+    attenuation_minus=None, initial_pair=None,
 ):
     """Render absolute LTE Stokes and direct contrast with optional co-spatial dust.
 
@@ -90,7 +95,8 @@ def render_lte_pair(
     matrix in the convention of propagation_matrix.
     A line model may supply its cancellation-free smaller attenuation mode
     for structured line-only propagation. It does not describe a mixture
-    or a matrix with dispersion.
+    or a matrix with dispersion. initial_pair has the same meaning as
+    in render_line_pair and does not replace the original incident field.
     """
     matrix, incident = jnp.asarray(matrix), jnp.asarray(incident)
     if matrix.shape[-2:] != (4, 4) or incident.shape[-1:] != (4,):
@@ -109,7 +115,9 @@ def render_lte_pair(
                 return _formal_solve_lte_dispersive(eta, rho, source, ds, boundary)
 
         thermal, difference = jnp.broadcast_arrays(thermal, difference)
-        absolute, contrast = vmap(render)(jnp.stack((thermal, difference)), jnp.stack((incident, jnp.zeros_like(incident))))
+        if initial_pair is None:
+            initial_pair = jnp.stack((incident, jnp.zeros_like(incident)))
+        absolute, contrast = vmap(render)(jnp.stack((thermal, difference)), initial_pair)
         return absolute, contrast
 
     if matrix.dtype == jnp.float32:
@@ -125,7 +133,7 @@ def render_lte_pair(
     )
     return render_line_pair(
         matrix, eta * thermal[..., None], source, frequency, ds, incident,
-        continuum=continuum, background_temperature_k=background_temperature_k,
+        continuum=continuum, background_temperature_k=background_temperature_k, initial_pair=initial_pair,
     )
 
 

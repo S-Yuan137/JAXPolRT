@@ -38,13 +38,15 @@ def columns(shape, axis, mesh, read):
 
 
 def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None,
-          tile_rows=None, depth=None, depth_block=None):
+          tile_rows=None, depth=None, depth_block=None, mixed=False):
     spacing = 5e14/size if depth is None else [5e14/size, 5e14/size, 5e14/depth]
     view = {"los_axis": los} if oblique is None else {"oblique": oblique}
     line = dict(mode="zeeman_populations" if prescribed else "zeeman",
                 catalog="gas.dat", zeeman_catalog="splitting.dat", transitions=[3], micro_sigma_m_s=50.)
     if depth_block is not None:
         line["axial_depth_block"] = depth_block
+    if mixed:
+        line.update(dust_kappa_i_m2_kg=2., dust_kappa_p_m2_kg=.2)
     if not prescribed:
         line["abundance_per_h2"] = 2e-6
     config = config_from_mapping({

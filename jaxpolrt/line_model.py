@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from jax import Array, checkpoint, custom_jvp, lax, linearize, vmap
+from jax import Array, checkpoint, custom_jvp, lax, linearize, tree, vmap
 import jax.numpy as jnp
 import numpy as np
 
@@ -719,6 +719,7 @@ def _scan_depth(solve, values, ds, incident, shape, width):
     padding = blocks * width - depth
 
     def split(x):
+        x = jnp.asarray(x)
         if x.ndim < 3:  # uniform scalar, vector or per-transition width
             return jnp.broadcast_to(x, (blocks,) + x.shape)
         if padding:
@@ -733,9 +734,9 @@ def _scan_depth(solve, values, ds, incident, shape, width):
 
     def block(state, data):
         local, length = data
-        return solve(*local, length, state), None
+        return jnp.stack(solve(*local, length, state)), None
 
-    result, _ = lax.scan(checkpoint(block), initial, (tuple(map(split, values)), lengths))
+    result, _ = lax.scan(checkpoint(block), initial, (tree.map(split, values), lengths))
     return tuple(result)
 
 
@@ -768,12 +769,11 @@ def _render_overlapping(
     # Keep channels explicit for both doubling and the dispersive Jones
     # series test. A vmap over their predicates would execute both branches.
     jones = background is not None and line.dispersion is not False
-    blocked = continuum is not None or (direct and (emission is not None or jones))
-
     width = line.axial_depth_block
-    if width is not None and (not direct or not jones or continuum is not None or emission is not None
+    blocked = continuum is not None or (direct and (emission is not None or jones or width is not None))
+    if width is not None and (not direct or line.dispersion is False
                               or jnp.ndim(ds) != 0 or opacity.ndim != 4):
-        raise ValueError("axial_depth_block requires an axial LTE Jones pair and a blackbody boundary")
+        raise ValueError("axial_depth_block requires an axial dispersive Zeeman pair")
 
     def image(inputs):
         nu, channel_v, incident = inputs
@@ -789,47 +789,52 @@ def _render_overlapping(
                 + radio_frequency_offset(rest, (v - channel_v)[..., None])
             )
 
-        if width is not None:
-            def solve(v, s, k, b, t, length, initial):
-                # Feed the seven independent entries directly to the same
-                # Jones scan used by render_lte_pair. Never store a 4x4 K.
-                eta, rho, thermal = _lte_pattern_terms(nu, None, s, k, b, shifts, weights, t, damping, offsets(v))
-                difference = planck_nu_difference(nu, t, background)
-                return vmap(lambda source, boundary: _formal_solve_lte_dispersive(
-                    eta, rho, source, length, boundary,
-                ))(jnp.stack((thermal, difference)), initial)
-
-            values = velocity, sigma, opacity, field, temperature
-            return _scan_depth(solve, values, ds, incident, opacity.shape[:-1], width)
-
-        detuning = offsets(velocity)
         dispersion = line.dispersion is not False
-        if emission is not None:
-            matrix, spontaneous = zeeman_population_pattern_coefficients(
-                nu, None, sigma, opacity, emission, field, shifts, weights,
-                damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
-            )
-            if direct:
-                # The boundary varies by channel and is constant along depth.
-                source = spontaneous - jnp.matvec(matrix, incident[..., None, :])
-                return render_line_pair(
-                    matrix, spontaneous, source, nu, ds, incident,
-                    continuum=continuum, background_temperature_k=background,
+
+        def solve(velocity, sigma, opacity, field, temperature, emission, continuum, ds, initial):
+            if initial is not None and jones and emission is None and continuum is None:
+                eta, rho, thermal = _lte_pattern_terms(
+                    nu, None, sigma, opacity, field, shifts, weights, temperature, damping, offsets(velocity),
                 )
-            return _formal_solve_rays(matrix, spontaneous, ds, incident, max_squarings=20), None
-        arguments = (nu, None, sigma, opacity, field, shifts, weights, temperature)
-        if direct:
-            matrix, _ = zeeman_pattern_coefficients(
-                *arguments, damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
+                difference = planck_nu_difference(nu, temperature, background)
+                return tuple(vmap(lambda source, boundary: _formal_solve_lte_dispersive(
+                    eta, rho, source, ds, boundary,
+                ))(jnp.stack((thermal, difference)), initial))
+
+            detuning = offsets(velocity)
+            if emission is not None:
+                matrix, spontaneous = zeeman_population_pattern_coefficients(
+                    nu, None, sigma, opacity, emission, field, shifts, weights,
+                    damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
+                )
+                if direct:
+                    # The boundary varies by channel and is constant along depth.
+                    source = spontaneous - jnp.matvec(matrix, incident[..., None, :])
+                    return render_line_pair(
+                        matrix, spontaneous, source, nu, ds, incident,
+                        continuum=continuum, background_temperature_k=background, initial_pair=initial,
+                    )
+                return _formal_solve_rays(matrix, spontaneous, ds, incident, max_squarings=20), None
+            arguments = (nu, None, sigma, opacity, field, shifts, weights, temperature)
+            if direct:
+                matrix, _ = zeeman_pattern_coefficients(
+                    *arguments, damping_hz=damping, dispersion=dispersion, detuning_hz=detuning,
+                )
+                return render_lte_pair(
+                    matrix, nu, temperature, ds, incident, continuum=continuum,
+                    background_temperature_k=background, initial_pair=initial,
+                    unpolarized_background=background is not None, dispersion=dispersion,
+                )
+            absolute = render_zeeman_pattern(
+                *arguments, ds, damping_hz=damping, dispersion=dispersion, stokes_in=incident, detuning_hz=detuning,
             )
-            return render_lte_pair(
-                matrix, nu, temperature, ds, incident, continuum=continuum, background_temperature_k=background,
-                unpolarized_background=background is not None, dispersion=dispersion,
-            )
-        absolute = render_zeeman_pattern(
-            *arguments, ds, damping_hz=damping, dispersion=dispersion, stokes_in=incident, detuning_hz=detuning,
-        )
-        return absolute, None
+            return absolute, None
+
+        values = velocity, sigma, opacity, field, temperature, emission, continuum
+        if width is None:
+            return solve(*values, ds, None)
+
+        return _scan_depth(solve, values, ds, incident, opacity.shape[:-1], width)
 
     inputs = spectrum["frequency_hz"], spectrum["velocity_receding_m_s"], spectrum["boundary_iquv"]
     return _map_channels(image, inputs, batch, batched=blocked)

@@ -888,11 +888,10 @@ def _line_config(name, settings, observation, base, dust):
     block = values.get("axial_depth_block")
     if block is not None:
         block = _integer(block, f"{section}.axial_depth_block", minimum=1)
-        if (mode != "zeeman" or not dispersion or observation.oblique is not None
-                or values.get("dust_kappa_i_m2_kg") is not None
+        if (mode not in _ANOMALOUS_LINE_MODES or not dispersion or observation.oblique is not None
                 or not (observation.output_contrast or observation.receiver_gauss_order is not None)):
-            raise ValueError(f"{section}.axial_depth_block requires axial dispersive LTE zeeman "
-                             "without mixed continuum and with output_contrast or Gauss sampling")
+            raise ValueError(f"{section}.axial_depth_block requires axial dispersive Zeeman "
+                             "with output_contrast or Gauss sampling")
     return LineConfig(
         name=name, mode=mode, catalog=catalog, transitions=transitions,
         line_velocity_min_m_s=lower, line_velocity_max_m_s=upper, line_channels=channels,

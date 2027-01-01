@@ -213,7 +213,7 @@ micro_sigma_m_s = {micro}
 channel_batch_size = 4
 output = "result.npz"
 """, encoding="utf-8")
-    config = load_config(source)
+    config = load_config(source, ("lines.mol.axial_depth_block=2",))
     catalogs = prepare_line_catalogs(config)
 
     prepared, = catalogs
@@ -255,7 +255,8 @@ output = "result.npz"
         images = render_forward(config, values, line_catalogs=catalogs)
         return images["line_mol_contrast_iquv"][:, 0, 0] / peak
 
-    _, tangent = jax.jvp(native, (0.,), (1.,))
+    replayed, tangent = jax.jvp(native, (0.,), (1.,))
+    np.testing.assert_allclose(replayed, expected / peak, rtol=0., atol=2e-10)
     step = 2e-3
     below2, below, above, above2 = [reference(multiple * step)[0] for multiple in (-2., -1., 1., 2.)]
     derivative = (below2 - above2 + 8 * (above - below)) / (12 * step * peak)
@@ -355,7 +356,7 @@ output = "result.npz"
 """, encoding="utf-8")
     nominal = 1.2
     override = f"illumination.sources.lamp.spectral_luminosity_w_hz={(nominal * luminosity).tolist()}"
-    config = load_config(config_path, (override,))
+    config = load_config(config_path, (override, "lines.oh.axial_depth_block=1"))
     catalogs = prepare_line_catalogs(config)
     paths = prepare_forward_illumination(config, fields)
 
@@ -494,7 +495,7 @@ output = "result.npz"
 """, encoding="utf-8")
     override = 'lines.oh.nonlocal_excitation.chord_layout="grouped"'
     main(["forward", "--config", str(path), "--set", override])
-    config = load_config(path, (override,))
+    config = load_config(path, (override, "lines.oh.axial_depth_block=2", "observation.output_contrast=true"))
     assert config_from_mapping(config_to_mapping(config)) == config
     geometry = prepare_nonlocal_geometry(config, fields)["oh"]
     directions, weights, paths = paths_for(geometry.shape, geometry.spacing, geometry.directions, geometry.weights, 2)
@@ -867,11 +868,15 @@ def test_fp32_weak_oh_segment_emission(tmp_path, continuum, contrast):
     config = config_from_mapping(settings)
     catalogs = prepare_line_catalogs(config)
 
-    def render(scale):
-        fields = {"density": np.full((1, 1, 1), 1e-16), "gas_temperature_k": 24.,
-                  "velocity": np.zeros((1, 1, 1, 3)), "magnetic_field": field[0],
-                  "mol_populations_m3": population[None, None] * scale, "mol_boundary_iquv": incident}
-        out = render_forward(config, fields, line_catalogs=catalogs)
+    def render(scale, layers=1):
+        fields = {"density": np.full((1, 1, layers), 1e-16), "gas_temperature_k": 24.,
+                  "velocity": np.zeros((1, 1, layers, 3)), "magnetic_field": field[0],
+                  "mol_populations_m3": np.broadcast_to(population, (1, 1, layers, 2)) * scale, "mol_boundary_iquv": incident}
+        cfg = config
+        if layers > 1:
+            cfg = config_from_mapping({**settings, "input": {"cell_size_m": ds/layers},
+                                       "lines": {"mol": dict(line, axial_depth_block=2)}})
+        out = render_forward(cfg, fields, line_catalogs=catalogs)
         key = "line_mol_contrast_iquv" if contrast else "line_mol_iquv"
         return out[key][:, 0, 0]
 
@@ -885,7 +890,12 @@ def test_fp32_weak_oh_segment_emission(tmp_path, continuum, contrast):
     actual, tangent = jax.jvp(render, (one,), (one,))
     assert actual.dtype == jnp.float32
     fd = (reference(1.0001) - reference(.9999)) / .0002
-    for value, expected in ((actual, reference(1.)), (tangent, fd)):
+    pairs = [(actual, reference(1.)), (tangent, fd)]
+    if contrast:
+        # Subdivide the identical column across a padded replay boundary.
+        split, slope = jax.jvp(lambda x: render(x, 3), (one,), (one,))
+        pairs.extend([(split, reference(1.)), (slope, fd)])
+    for value, expected in pairs:
         relative = np.max(abs(np.asarray(value) - expected), axis=0) / np.max(abs(expected), axis=0)
         assert np.all(relative < .002), relative
 
@@ -1029,13 +1039,9 @@ def test_axial_depth_replay_against_ordered_oh(tmp_path):
                                    lines=dict(oh=line)), base_dir=tmp_path)
     assert config_from_mapping(config_to_mapping(cfg)) == cfg
     catalogs = prepare_line_catalogs(cfg)
-    for override in (dict(axial_depth_block=0), dict(dispersion=False), dict(dust_kappa_i_m2_kg=0.)):
+    for override in (dict(axial_depth_block=0), dict(dispersion=False), dict(axial_depth_block=True)):
         with pytest.raises(ValueError, match="axial_depth_block"):
             config_from_mapping(dict(observation=obs, lines=dict(oh={**line, **override})), base_dir=tmp_path)
-    with pytest.raises(ValueError, match="blackbody boundary"):
-        render_forward(cfg, dict(density=np.ones((1, 1, 1)), gas_temperature_k=11., velocity=np.zeros(3),
-                                 magnetic_field=np.ones(3)*1e-8, oh_boundary_iquv=np.zeros(4)),
-                       line_catalogs=catalogs)
     t = np.array([10., 19., 8., 11., 15.])
     v = np.array([-120., 0., 40., 140., 25.])
     b = np.array([[2., 1., -1.], [-1., 2., 1.], [1., -2., 2.], [1., 1., 1.], [1., -1., -1.]])*1e-8
