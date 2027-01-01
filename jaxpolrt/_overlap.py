@@ -122,21 +122,23 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
     coefficients = phi * gather(line_density)
     projection = phi * (measure * factor) * (angular / angular.sum())[:, None, None, None]
 
+    varying = dipole_axis is not None and dipole_axis.ndim > 1
     if dipole_axis is not None:
-        axis = dipole_axis.astype(nodes.dtype)
-        valid &= jnp.abs(axis@axis - 1) <= 1e-10
-        mu2 = (angles @ axis)**2
-        # An isotropic incident field must pump all three m states equally.
-        valid &= jnp.abs((angular / angular.sum()) @ mu2 - 1/3) <= 1e-10
-        if frequency.size > 2:
-            # Quadrupolar incidence times dipole projection is quartic.
-            valid &= jnp.abs((angular / angular.sum()) @ (mu2**2) - 1/5) <= 1e-10
-        modes = _dipole_modes(mu2)[..., polarization].reshape(-1, 1, frequency.size)
-        modes = gather(modes)
-        coefficients = jnp.repeat(coefficients, 2, axis=0) * modes
-        projection = jnp.repeat(projection, 2, axis=0) * (modes / 2)
-        paths = tuple(jnp.repeat(x, 2, axis=0) for x in paths)
-        background = jnp.repeat(background, 2, axis=0)
+        axis = dipole_axis.astype(nodes.dtype).reshape(-1, 3)
+        valid &= jnp.all(jnp.abs((axis**2).sum(-1) - 1) <= 1e-10)
+        mu2 = (angles @ axis.T)**2
+        valid &= jnp.all(jnp.abs((angular / angular.sum()) @ mu2 - 1/3) <= 1e-10)
+        if frequency.size > 2 or varying:
+            valid &= jnp.all(jnp.abs((angular / angular.sum()) @ (mu2**2) - 1/5) <= 1e-10)
+        modes = gather(_dipole_modes(mu2)[..., polarization].swapaxes(1, 2))
+        if varying:
+            spin = _sky_spin(angles, axis)
+        else:
+            modes = modes.reshape(-1, *modes.shape[2:])
+            coefficients = jnp.repeat(coefficients, 2, axis=0) * modes
+            projection = jnp.repeat(projection, 2, axis=0) * (modes / 2)
+            paths = tuple(jnp.repeat(x, 2, axis=0) for x in paths)
+            background = jnp.repeat(background, 2, axis=0)
 
     def exchange(upper, difference, total_occupation=False):
         def integrate(total, ray):
@@ -159,9 +161,66 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
             intensity = mean * incoming + response * chord * emissivity
             return total + project_lines(project * intensity[:, None, :]), None
 
-        occupation, _ = lax.scan(integrate, jnp.zeros_like(upper), (coefficients, projection, background, *paths))
+        def polarized(total, ray):
+            coeff, project, sky, indices, lengths, angular_modes, rotation = ray
+            links = coeff[None] * angular_modes
+            alpha = dust + jnp.sum(links * gather(difference), axis=2)
+            emission = thermal + jnp.sum(links * gather(upper) / factor, axis=2)
+            intensity = _ordered_modes(alpha, emission, sky, indices, lengths, rotation)
+            pump = (angular_modes * intensity[:, :, None, :]).mean(axis=0)
+            return total + project_lines(project * pump), None
+
+        rays = (coefficients, projection, background, *paths)
+        if varying:
+            rays += (modes, spin)
+        occupation, _ = lax.scan(polarized if varying else integrate, jnp.zeros_like(upper), rays)
         # Ordinary Lambda iteration retains all local photons, including
         # those from other transitions. No independent-line escape factor.
         return occupation if total_occupation else (1., occupation)
 
     return exchange, coverage.min(), coverage.max(), valid
+
+
+def _sky_spin(angles, axis):
+    """Cosine and sine of twice the projected field angle per ray and cell."""
+    ref = jnp.eye(3, dtype=angles.dtype)[jnp.argmin(jnp.abs(angles), axis=1)]
+    y = jnp.cross(angles, ref)
+    y /= jnp.linalg.norm(y, axis=1, keepdims=True)
+    u = jnp.cross(y, angles) @ axis.T
+    v = y @ axis.T
+    norm = u*u + v*v
+    pole = norm < 1e-28
+    # At a pole the two modes are identical. Choose the first sky axis.
+    return jnp.stack([jnp.where(pole, 1., u*u-v*v), jnp.where(pole, 0., 2*u*v)], -1) / jnp.where(
+        pole, 1., norm)[..., None]
+
+
+def _ordered_modes(alpha, emission, sky, indices, lengths, rotation):
+    """Carry I,Q,U in one ray frame. Average local modes over the target chord."""
+    def local(stokes, spin):
+        i, q, u = stokes
+        c, s = spin[:, 0:1], spin[:, 1:2]
+        aligned = q*c + u*s
+        return jnp.stack([i+aligned, i-aligned]), u*c-q*s
+
+    def advance(stokes, segment):
+        index, ds = segment
+        index = jnp.where(ds > 0, index, 0)
+        spin = rotation[index]
+        incoming, across = local(stokes, spin)
+        tau = alpha[:, index] * ds[:, None]
+        mean, _ = _exponential_integrals(tau)
+        pos, neg = incoming*jnp.exp(-tau) + mean*ds[:, None]*emission[:, index]
+        # Local U has no source and damps with the arithmetic mean opacity.
+        across *= jnp.exp(-tau.mean(axis=0))
+        aligned = (pos-neg)/2
+        c, s = spin[:, 0:1], spin[:, 1:2]
+        return ((pos+neg)/2, aligned*c-across*s, aligned*s+across*c), None
+
+    i = jnp.broadcast_to(sky, alpha.shape[1:])
+    zero = jnp.zeros_like(i)
+    stokes, _ = lax.scan(advance, (i, zero, zero), (indices[:, 1:].T, lengths[:, 1:].T), reverse=True)
+    incoming, _ = local(stokes, rotation)
+    chord = 2*lengths[:, :1]
+    mean, response = _exponential_integrals(alpha*chord)
+    return mean*incoming + response*chord*emission

@@ -6,7 +6,7 @@ This opt-in Python model solves non-LTE populations and polarized transfer
 together for one electric dipole. Use it when Larmor precession is much
 faster than radiative, stimulated and collisional relaxation, and magnetic
 splitting is much smaller than the Doppler width. The magnetic direction
-must be uniform. The caller must check these inequalities independently.
+can be uniform or [specified per cell](rotor.md#varying-field-directions). The caller must check these inequalities independently.
 The solver takes only the field direction. It cannot diagnose a field
 strength from the polarization fraction.
 
@@ -71,7 +71,7 @@ multipliers for emission, extinction **and** pumping.
 
 Average the two mode contributions with equal weights after transporting
 each mode with its own extinction. Each column averages to unity for an
-isotropic radiation field. The solver rejects angular rules with
+isotropic radiation field. For a uniform axis the solver rejects angular rules with
 |⟨μ²⟩−1/3| > 10⁻¹⁰. This test does not ensure angular convergence.
 For optically thin unpolarized illumination proportional to 1+aP₂(μ),
 the π and σ pumping moments scale as 1−a/5 and 1+a/10. Reversing the
@@ -80,7 +80,7 @@ Equal populations per m restore the scalar line. Both mode intensities
 feed back into the populations, including when polarization is generated
 inside the cloud.
 
-The closure excludes changing field axes along a ray, weak-field
+The two-level closure excludes weak-field
 coherences, orientation, resolved Zeeman structure, polarized dust,
 masers and higher rotational or hyperfine ladders. The [OH example](oh_fir.md)
 continues to use statistical magnetic populations. Do not apply the

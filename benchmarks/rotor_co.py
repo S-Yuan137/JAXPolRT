@@ -52,10 +52,8 @@ def slab(data, order=12):
     return solve
 
 
-def signed_reference(data, density, column, factor, sobolev=False, order=12):
-    """Resolve all 16 signed states. Column is per m/s in the Sobolev limit."""
-    from scipy.optimize import root
-    from scipy.special import exprel
+def signed_states(data, density, factor):
+    """Explicit Wigner strengths and collision matrix for the CO references."""
     from sympy.physics.wigner import wigner_3j
 
     f, a, rates = data
@@ -65,12 +63,6 @@ def signed_reference(data, density, column, factor, sobolev=False, order=12):
     energies = np.r_[0., np.cumsum(f)*h/k]
     lte = np.exp(-energies[j]/TEMP)
     collision = np.zeros((16, 16))
-    # Cartesian dipoles in the field frame. The second axis is orthogonal
-    # to both the ray and the projected field.
-    mu, w = np.polynomial.legendre.leggauss(order)
-    mu = (mu+1)/2
-    parallel = np.stack([mu, np.zeros_like(mu), -np.sqrt(1-mu**2)], axis=1)
-    e = np.stack([parallel, np.broadcast_to([0., 1., 0.], parallel.shape)], axis=1)
     branches = []
     for u, (ju, m) in enumerate(states):
         for l, (jl, r) in enumerate(states):
@@ -87,6 +79,22 @@ def signed_reference(data, density, column, factor, sobolev=False, order=12):
     u, l, line, q, spontaneous = map(np.array, zip(*branches))
     dipoles = np.array([[1, 1j*s, 0] if s else [0, 0, 1] for s in q])
     dipoles /= np.linalg.norm(dipoles, axis=1)[:, None]
+    return lte, groups, collision, u, l, line, spontaneous, dipoles
+
+
+def signed_reference(data, density, column, factor, sobolev=False, order=12):
+    """Resolve all 16 signed states. Column is per m/s in the Sobolev limit."""
+    from scipy.optimize import root
+    from scipy.special import exprel
+
+    f, a, _ = data
+    lte, groups, collision, u, l, line, spontaneous, dipoles = signed_states(data, density, factor)
+    # Cartesian dipoles in the field frame. The second axis is orthogonal
+    # to both the ray and the projected field.
+    mu, w = np.polynomial.legendre.leggauss(order)
+    mu = (mu+1)/2
+    parallel = np.stack([mu, np.zeros_like(mu), -np.sqrt(1-mu**2)], axis=1)
+    e = np.stack([parallel, np.broadcast_to([0., 1., 0.], parallel.shape)], axis=1)
     angular = 1.5*abs(e@dipoles.T)**2
     # Integrate separately over separated bands (over 10^5 Doppler widths apart).
     indices = [np.where(line == i)[0] for i in range(3)]

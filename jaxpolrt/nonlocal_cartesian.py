@@ -128,9 +128,9 @@ def solve_nonlocal_cartesian(
     Alternatively to velocity channels, pass a SharedSpectrum with explicit
     centre paths for full line overlap and thermal dust pumping. This
     float64 mode uses ordinary Lambda iteration without batching or meshes.
-    With dipole_rate_table or rotor_rate_table, specify a uniform unit dipole_axis to solve
+    With dipole_rate_table or rotor_rate_table, specify a unit dipole_axis (3,) or (*shape, 3) to solve
     the two linear modes of an unresolved strong-field ladder.
-    See docs/dipole.md for the required symmetry and rate assumptions.
+    See docs/dipole.md and docs/rotor.md for symmetry and rate assumptions.
     Optional external_intensity adds unpolarized incident intensity in
     W m^-2 Hz^-1 sr^-1 per shared node or (direction, node). Set static lines_per_node to bound
     the candidate lines per frequency. Insufficient capacity fails the solve.
@@ -179,8 +179,9 @@ def solve_nonlocal_cartesian(
         raise ValueError("supply exactly one of channel_velocity_m_s or shared_spectrum")
     if dipole_axis is not None:
         dipole_axis = jnp.asarray(dipole_axis)
-        if shared_spectrum is None or dipole_axis.shape != (3,) or jnp.iscomplexobj(dipole_axis):
-            raise ValueError("dipole_axis requires a real unit vector and shared_spectrum")
+        axis_shapes = ((3,), (*jnp.shape(molecule_density_m3), 3))
+        if shared_spectrum is None or dipole_axis.shape not in axis_shapes or jnp.iscomplexobj(dipole_axis):
+            raise ValueError("dipole_axis requires a real unit vector or XYZ vector field and shared_spectrum")
     if shared_spectrum is None and (external_intensity is not None or lines_per_node is not None):
         raise ValueError("external_intensity and lines_per_node require shared_spectrum")
     if shared_spectrum is not None:
