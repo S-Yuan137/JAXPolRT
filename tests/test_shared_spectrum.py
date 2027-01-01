@@ -111,3 +111,91 @@ def test_separated_windows_and_inversion(case):
     result = solve(model)
     assert not result.converged and result.inverted.ravel()[0]
     assert np.isnan(result.fractions).all()
+
+
+@pytest.mark.parametrize("pair", [(2509.935440, 2509.949010), (2514.298730, 2514.316705)])
+def test_oh_shifted_pairs(case, pair):
+    """LAMDA IDs 5/7 and 10/14 isolated as controlled three-level systems."""
+    from scipy.constants import c
+    from jaxpolrt import SharedSpectrum, cell_center_ray_paths, shared_frequency_grid
+    from jaxpolrt._overlap import shared_transport
+
+    _, solve, reference = case
+    f = np.array(pair)*1e9
+    resonance = c*(f[1]-f[0])/f[0]
+    a = np.array([.01361, .1361]) if pair[0] < 2510 else np.array([.01368, .1368])
+    g = np.array([5., 5., 7.])
+    down = np.zeros((3, 3))
+    down[1:, 0] = [.01, .001]
+    shape = (1, 1, 2)
+    density = np.full(shape, 1e3)
+    length = 1e13
+    angles = np.array([[0., 0., 1.], [0., 0., -1.]])
+    paths = cell_center_ray_paths(shape, length, angles)
+    nodes, df = shared_frequency_grid(f, 4200., 60.)
+    np.testing.assert_allclose(df.sum(), f[1]-f[0]+4200*(f[1]+f[0])/c, rtol=1e-10)
+    spectrum = SharedSpectrum(nodes, df)
+    model = dict(args=(np.r_[0., h*f/k], g, np.array([1, 2]), np.array([0, 0]), f, a, down,
+                       density, 200., 30.), size=length, shared_spectrum=spectrum,
+                 directions=angles, angle_weights=np.ones(2), background_temperature_k=2.725)
+    frozen = np.array([[.98, .02, 0.], [1., 0., 0.]])
+    incoming, populations = [], []
+    for speed in (0., resonance):
+        v = np.array([[0., 0., speed], [0., 0., 0.]])
+        model["velocity_m_s"] = v
+        coeff = density.reshape(2, 1)*a*(c/f)**3/(8*np.pi)
+        exchange, _, _, valid = shared_transport(
+            SharedSpectrum(*map(jnp.asarray, spectrum)), shape, paths, jnp.array(angles), jnp.ones(2),
+            jnp.full(2, 200.), jnp.array(v), None, jnp.array(f), jnp.array(coeff), 2.725,
+            jnp.ones(2, bool), jnp.array(0.), None)
+        assert valid
+        x = jnp.array(frozen)
+        p = exchange(x[:, 1:], x[:, :1]*g[1:]/g[0]-x[:, 1:], True)
+        np.testing.assert_allclose(p, reference(model, frozen=frozen).reshape(2, 2), rtol=2e-8, atol=1e-19)
+        incoming.append(p[1, 1])
+        answer = solve(model)
+        assert answer.converged
+        expected, _ = reference(model)
+        np.testing.assert_allclose(answer.fractions, expected, rtol=1e-9)
+        populations.append(expected[0, 0, 1, 2])
+    assert incoming[1] > 1e4*incoming[0]
+    assert populations[1] > 1.05*populations[0]
+
+
+def test_sparse_bands_and_external_pumping(case):
+    from scipy.constants import c
+    from jaxpolrt import SharedSpectrum, shared_frequency_grid
+    slab, solve, reference = case
+    model = slab()
+    f = np.array([2e11, 1e11, 1e11+2e5])
+    nodes, df = shared_frequency_grid(f, 3600., 100.)
+    u = np.array([3, 1, 2])
+    down = np.zeros((4, 4))
+    down[u, 0] = 1e-5
+    model["args"] = (np.r_[0., h*np.sort(f)/k], np.array([1., 3., 5., 3.]), u,
+                     np.zeros(3, int), f, np.full(3, 1e-5), down, np.ones((1, 1, 2))*1e3, 400., 20.)
+    illumination = 2*h*f.min()**3/c**2*(nodes/f.min())**2
+    model.update(shared_spectrum=SharedSpectrum(nodes, df, 1e-14, 14.),
+                 velocity_m_s=np.array([[0., 0., 350.], [0., 0., 0.]]), external_intensity=illumination)
+    dense = solve(model)
+    expected, photons = reference(model)
+    assert dense.converged
+    assert not solve(dict(model, lines_per_node=1)).converged
+    assert not solve(dict(model, external_intensity=-illumination)).converged
+    model["lines_per_node"] = 2
+    sparse = solve(model)
+    assert sparse.converged
+    np.testing.assert_allclose(sparse.fractions, dense.fractions, rtol=1e-12)
+    np.testing.assert_allclose(sparse.mean_photon_occupation, photons, rtol=2e-9)
+    np.testing.assert_allclose(sparse.fractions, expected, rtol=2e-9)
+    np.testing.assert_allclose(sparse.minimum_profile_coverage, dense.minimum_profile_coverage, rtol=1e-13)
+
+    def response(scale):
+        return solve(dict(model, external_intensity=illumination*scale)).fractions[0, 0, 1, 1]
+
+    value, jv = jax.jvp(response, (1.,), (1.,))
+    assert value > 0 and abs(jv) > 1e-4
+    np.testing.assert_allclose(jax.grad(response)(1.), jv, rtol=2e-9)
+    step = 1e-4
+    fd = (response(1.+step)-response(1.-step))/(2*step)
+    np.testing.assert_allclose(jv, fd, rtol=1e-6)

@@ -31,7 +31,7 @@ def _normalized_weights(weights):
 
 def _exponential_integrals(tau):
     """Return the two integrated attenuation factors, with their vacuum limits."""
-    small = tau < 1e-2
+    small = jnp.abs(tau) < 1e-2
     x = jnp.where(small, tau, 0)
     regular = jnp.where(small, 1, tau)
     mean = -jnp.expm1(-regular) / regular

@@ -63,6 +63,8 @@ def solve_nonlocal_cartesian(
     velocity_covariance_m2_s2: ArrayLike | None = None,
     channel_velocity_m_s: ArrayLike | None = None,
     shared_spectrum: SharedSpectrum | None = None,
+    external_intensity: ArrayLike | None = None,
+    lines_per_node: int | None = None,
     directions: ArrayLike,
     angle_weights: ArrayLike,
     paths: RayPaths | _TranslatedRayPaths | _ChordRayTemplate | _GroupedChordRayTemplate | None = None,
@@ -70,6 +72,7 @@ def solve_nonlocal_cartesian(
     background_temperature_k: ArrayLike = 2.725,
     tolerance: float | None = None,
     max_iterations: int = 500,
+    relaxation: float = 1.0,
     linear_tolerance: float | None = None,
     linear_max_iterations: int = 16,
     krylov_restart: int | None = None,
@@ -120,8 +123,13 @@ def solve_nonlocal_cartesian(
     directions, angle_weights and paths returned together by
     prepare_chord_quadrature, omitting cell_size_m.
     Alternatively to velocity channels, pass a SharedSpectrum with explicit
-    centre paths for full line overlap and thermal dust pumping. This dense
+    centre paths for full line overlap and thermal dust pumping. This
     float64 mode uses ordinary Lambda iteration without batching or meshes.
+    Optional external_intensity adds isotropic incident intensity in
+    W m^-2 Hz^-1 sr^-1 per shared node. Set static lines_per_node to bound
+    the candidate lines per frequency. Insufficient capacity fails the solve.
+    A static relaxation factor in (0,1] damps the fixed-point step in
+    either mode. Convergence tests the undamped change and final balance.
     Empty gas cells still transport dust. See docs/shared_spectrum.md.
 
     In independent mode the strictly increasing spectral
@@ -163,7 +171,14 @@ def solve_nonlocal_cartesian(
     """
     if (shared_spectrum is None) == (channel_velocity_m_s is None):
         raise ValueError("supply exactly one of channel_velocity_m_s or shared_spectrum")
+    if shared_spectrum is None and (external_intensity is not None or lines_per_node is not None):
+        raise ValueError("external_intensity and lines_per_node require shared_spectrum")
     if shared_spectrum is not None:
+        if lines_per_node is not None:
+            if isinstance(lines_per_node, bool) or index(lines_per_node) < 1:
+                raise ValueError("lines_per_node must be a positive integer")
+            lines_per_node = index(lines_per_node)
+        external = jnp.asarray(0 if external_intensity is None else external_intensity)
         if not isinstance(paths, RayPaths) or cell_mesh is not None or angle_mesh is not None:
             raise ValueError("shared_spectrum requires explicit RayPaths without meshes")
         shared_spectrum = SharedSpectrum(*map(jnp.asarray, shared_spectrum))
@@ -172,6 +187,8 @@ def solve_nonlocal_cartesian(
         if shared_spectrum.weights_hz.shape != shared_spectrum.nodes_hz.shape:
             raise ValueError("expected matching shared frequency nodes and weights")
         channel_velocity_m_s = shared_spectrum.nodes_hz
+    if not 0 < relaxation <= 1:
+        raise ValueError("relaxation must be in (0, 1]")
     translated = isinstance(paths, _TranslatedRayPaths)
     grouped = isinstance(paths, _GroupedChordRayTemplate)
     chord_template = isinstance(paths, (_ChordRayTemplate, _GroupedChordRayTemplate))
@@ -279,7 +296,7 @@ def solve_nonlocal_cartesian(
     inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
               einstein_a, *((variance,) if variance is not None else ()))
     if shared_spectrum is not None:
-        inputs += shared_spectrum
+        inputs += (*shared_spectrum, external)
     if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
            for x in (*inputs, *geometry_values)):
         raise ValueError("physical inputs must be real-valued")
@@ -356,7 +373,7 @@ def solve_nonlocal_cartesian(
     if shared_spectrum is not None:
         exchange, coverage_min, coverage_max, resolved_geometry = shared_transport(
             SharedSpectrum(*(x.astype(dtype) for x in shared_spectrum)), shape, paths, angles, angular,
-            width, velocity, variance, frequency, line_density, bath, ~empty,
+            width, velocity, variance, frequency, line_density, bath, ~empty, external.astype(dtype), lines_per_node,
         )
     else:
         exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
@@ -392,6 +409,9 @@ def solve_nonlocal_cartesian(
             updated = jnp.linalg.solve(balance_matrix(fractions), target[..., None])[..., 0]
             floor = eps * jnp.abs(updated).max(axis=-1, keepdims=True) + tiny
             change = jnp.max(jnp.abs(updated - fractions) / jnp.maximum(jnp.abs(updated), floor))
+            # Test the full step even when damping oscillatory fixed points.
+            if relaxation < 1:
+                updated = (1 - relaxation) * fractions + relaxation * updated
             return iteration + 1, updated, change
 
         iteration, solution, error = lax.while_loop(

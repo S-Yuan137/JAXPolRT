@@ -60,7 +60,7 @@ from .mueller_cartesian import (
     solve_mueller_camera, solve_mueller_cartesian,
 )
 from .mueller_phase import mueller_phase_matrix
-from ._overlap import SharedSpectrum
+from ._overlap import SharedSpectrum, shared_frequency_grid
 from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
@@ -145,6 +145,7 @@ __all__ = [
     "solve_escape_probability",
     "solve_nonlocal_slab",
     "SharedSpectrum",
+    "shared_frequency_grid",
     "solve_nonlocal_cartesian",
     "solve_mueller_camera",
     "solve_mueller_cartesian",

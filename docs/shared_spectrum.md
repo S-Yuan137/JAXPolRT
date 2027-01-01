@@ -14,8 +14,17 @@ paths = cell_center_ray_paths(shape, cell_size_m, directions)
 solution = solve_nonlocal_cartesian(
     **material, directions=directions, angle_weights=weights_sr, paths=paths,
     shared_spectrum=SharedSpectrum(nodes_hz, weights_hz, alpha_dust, temperature_dust),
+    external_intensity=incident_fir,  # optional additional I_nu, SI
+    lines_per_node=6,  # optional static capacity, specific to this scene
 )
 ```
+
+For a complete scene see [OH illumination and HCN validation](oh_fir.md).
+Use `nodes_hz, weights_hz = jaxpolrt.shared_frequency_grid(rest_hz, 10500., 300.)`
+for the midpoint rule in that example (half-width and spacing in m/s).
+The optional `external_intensity` is a nonnegative scalar or node vector
+in W m⁻² Hz⁻¹ sr⁻¹ added to the blackbody at all incident faces.
+Set `background_temperature_k=0.` if it already contains the sky background.
 
 Use float64 frequencies and omit `channel_velocity_m_s`. Supply unique positive
 increasing nodes and positive integration weights in Hz. For separated bands
@@ -61,8 +70,16 @@ scattering-dominated gas. Reject any result with false `converged`. The
 cells at the last iterate. Inversion is outside the passive closure and
 invalidates the physical outputs. A failed iterate is not evidence of a maser.
 
-This dense small-grid reference stores direction × cell × line × node
-profiles, uses explicit centre paths and has no mesh or batch tiling.
+By default profiles have direction × cell × transition × node axes.
+A positive integer `lines_per_node` bounds the third axis. For each frequency
+the solver uses sorted rest frequencies to include every line within the
+global maximum of |projected velocity| + 40 projected standard deviations.
+More distant Gaussians are already zero in float64. This grouping never
+shortens the quadrature or re-normalizes windows separately. Insufficient
+capacity invalidates the solve. Increase the bound or omit it to check.
+The mode uses explicit centre paths and has no mesh or batch tiling.
+For oscillatory iterations try a static `relaxation=0.5` (default 1).
+The convergence check still uses the full undamped update and balance.
 Implicit derivatives use the coupled residual. Keep quadrature topology,
 paths and the vacuum mask fixed. The camera can take the resulting level
 densities via `population_line_coefficients`. Magnetic sublevels remain

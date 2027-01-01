@@ -14,7 +14,7 @@ from scipy.special import exprel, hyp1f1
 from jaxpolrt import SharedSpectrum, cell_center_ray_paths, load_lamda_catalog, solve_nonlocal_cartesian
 
 
-def reference(model, *, independent=False):
+def reference(model, *, independent=False, frozen=None):
     """Solve all level balances simultaneously. Use physical I_nu in SI."""
     energies, g, u, l, nu, A, down, density, sigma, temp = model["args"]
     grid = density.shape
@@ -29,9 +29,11 @@ def reference(model, *, independent=False):
     collision = down + down.T * thermal[None, :]/thermal[:, None]
 
     def planck(t):
+        if t == 0:
+            return np.zeros_like(f)
         return 2*h*f**3/c**2/np.expm1(h*f/(k*t))
 
-    boundary = planck(model["background_temperature_k"])
+    boundary = planck(model["background_temperature_k"]) + model.get("external_intensity", 0.)
     continuum = dust*planck(td)
     rays = []
     for direction in model["directions"]:
@@ -64,6 +66,9 @@ def reference(model, *, independent=False):
                 result[cells] += ((mean*profile[cells])@df)/b
                 incoming = incoming*np.exp(-tau)+emitted[cells]*exprel(-tau)
         return result/len(rays)
+
+    if frozen is not None:
+        return radiation(frozen.reshape(n, -1)).reshape(*grid, -1)
 
     def residual(flat):
         x = flat.reshape(n, -1)
