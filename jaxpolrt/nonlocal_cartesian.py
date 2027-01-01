@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 
-from ._constants import _LIGHT_SPEED
+from ._constants import _BOLTZMANN_CONSTANT, _LIGHT_SPEED, _PLANCK_CONSTANT
 from ._overlap import SharedSpectrum, shared_transport
 from ._velocity import covariance_field
 from .cartesian_rays import RayPaths
@@ -65,6 +65,7 @@ def solve_nonlocal_cartesian(
     shared_spectrum: SharedSpectrum | None = None,
     external_intensity: ArrayLike | None = None,
     lines_per_node: int | None = None,
+    dipole_axis: ArrayLike | None = None,
     directions: ArrayLike,
     angle_weights: ArrayLike,
     paths: RayPaths | _TranslatedRayPaths | _ChordRayTemplate | _GroupedChordRayTemplate | None = None,
@@ -125,8 +126,11 @@ def solve_nonlocal_cartesian(
     Alternatively to velocity channels, pass a SharedSpectrum with explicit
     centre paths for full line overlap and thermal dust pumping. This
     float64 mode uses ordinary Lambda iteration without batching or meshes.
-    Optional external_intensity adds isotropic incident intensity in
-    W m^-2 Hz^-1 sr^-1 per shared node. Set static lines_per_node to bound
+    With dipole_rate_table, specify a uniform unit dipole_axis to solve
+    the two linear modes of an unresolved strong-field J=1 -> 0 line.
+    See docs/dipole.md for the required symmetry and rate assumptions.
+    Optional external_intensity adds unpolarized incident intensity in
+    W m^-2 Hz^-1 sr^-1 per shared node or (direction, node). Set static lines_per_node to bound
     the candidate lines per frequency. Insufficient capacity fails the solve.
     A static relaxation factor in (0,1] damps the fixed-point step in
     either mode. Convergence tests the undamped change and final balance.
@@ -171,6 +175,12 @@ def solve_nonlocal_cartesian(
     """
     if (shared_spectrum is None) == (channel_velocity_m_s is None):
         raise ValueError("supply exactly one of channel_velocity_m_s or shared_spectrum")
+    if dipole_axis is not None:
+        dipole_axis = jnp.asarray(dipole_axis)
+        if shared_spectrum is None or dipole_axis.shape != (3,) or jnp.iscomplexobj(dipole_axis):
+            raise ValueError("dipole_axis requires a real unit vector and shared_spectrum")
+        if lines_per_node is not None:
+            raise ValueError("omit lines_per_node for the isolated dipole")
     if shared_spectrum is None and (external_intensity is not None or lines_per_node is not None):
         raise ValueError("external_intensity and lines_per_node require shared_spectrum")
     if shared_spectrum is not None:
@@ -370,10 +380,21 @@ def solve_nonlocal_cartesian(
     collision = collision / scale[:, None, None]
     a_rate = einstein_a / scale[:, None]
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
+    if dipole_axis is not None:
+        if n_levels != 3 or frequency.size != 2:
+            raise ValueError("dipole_axis requires dipole_rate_table")
+        material_valid &= jnp.all(weights == jnp.array([1., 1., 2.]))
+        material_valid &= jnp.all(upper == jnp.array([1, 2])) & jnp.all(lower == 0)
+        material_valid &= (frequency[0] == frequency[1]) & (einstein_a[0] == einstein_a[1])
+        gap = frequency[0]*(_PLANCK_CONSTANT/_BOLTZMANN_CONSTANT)
+        material_valid &= (energies[1] == energies[2]) & (einstein_a[0] > 0)
+        material_valid &= jnp.abs((energies[1]-energies[0])-gap) <= 1e-10*gap
+        material_valid &= jnp.all(down[:, 1, 0] == down[:, 2, 0])
     if shared_spectrum is not None:
         exchange, coverage_min, coverage_max, resolved_geometry = shared_transport(
             SharedSpectrum(*(x.astype(dtype) for x in shared_spectrum)), shape, paths, angles, angular,
             width, velocity, variance, frequency, line_density, bath, ~empty, external.astype(dtype), lines_per_node,
+            dipole_axis,
         )
     else:
         exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(

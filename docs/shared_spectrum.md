@@ -22,7 +22,7 @@ solution = solve_nonlocal_cartesian(
 For a complete scene see [OH illumination and HCN validation](oh_fir.md).
 Use `nodes_hz, weights_hz = jaxpolrt.shared_frequency_grid(rest_hz, 10500., 300.)`
 for the midpoint rule in that example (half-width and spacing in m/s).
-The optional `external_intensity` is a nonnegative scalar or node vector
+The optional `external_intensity` is a nonnegative scalar, node vector or (direction, node) array
 in W m⁻² Hz⁻¹ sr⁻¹ added to the blackbody at all incident faces.
 Set `background_temperature_k=0.` if it already contains the sky background.
 
@@ -83,7 +83,7 @@ The convergence check still uses the full undamped update and balance.
 Implicit derivatives use the coupled residual. Keep quadrature topology,
 paths and the vacuum mask fixed. The camera can take the resulting level
 densities via `population_line_coefficients`. Magnetic sublevels remain
-statistical. Anisotropic sublevel excitation requires a separate rate model.
+statistical. For one isolated J = 1 → 0 transition see the separate [strong-field mode](dipole.md).
 
 ## Reproduce on CPU
 

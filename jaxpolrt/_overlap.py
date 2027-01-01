@@ -9,6 +9,7 @@ from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED, _PLANCK_CONSTANT
 from ._velocity import projected_variance
+from .dipole import _dipole_modes
 from .nonlocal_excitation import _photon_background
 from .rayleigh_slab import _exponential_integrals
 
@@ -58,7 +59,7 @@ def shared_frequency_grid(frequency_hz, half_width_m_s, spacing_m_s):
 
 
 def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, variance,
-                     frequency, line_density, bath, active, external, capacity):
+                     frequency, line_density, bath, active, external, capacity, dipole_axis=None):
     nodes, weights, dust, temperature = spectrum
     dust = jnp.broadcast_to(dust, (*shape, nodes.size)).reshape(-1, nodes.size)
     temperature = jnp.broadcast_to(temperature, shape).reshape(-1, 1)
@@ -67,7 +68,7 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
     valid &= jnp.all(jnp.isfinite(dust) & (dust >= 0))
     valid &= jnp.all(jnp.isfinite(temperature) & (temperature >= 0))
 
-    external = jnp.broadcast_to(external, nodes.shape)
+    external = jnp.broadcast_to(external, (angles.shape[0], nodes.size))
     valid &= jnp.all(jnp.isfinite(external) & (external >= 0))
     background = _photon_background(nodes, bath) + external * (_LIGHT_SPEED**2 / (2 * _PLANCK_CONSTANT)) / nodes**3
     thermal = dust * _photon_background(nodes, temperature)
@@ -121,9 +122,21 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
     coefficients = phi * gather(line_density)
     projection = phi * (measure * factor) * (angular / angular.sum())[:, None, None, None]
 
+    if dipole_axis is not None:
+        axis = dipole_axis.astype(nodes.dtype)
+        valid &= jnp.abs(axis@axis - 1) <= 1e-10
+        mu2 = (angles @ axis)**2
+        # An isotropic incident field must pump all three m states equally.
+        valid &= jnp.abs((angular / angular.sum()) @ mu2 - 1/3) <= 1e-10
+        modes = _dipole_modes(mu2).reshape(-1, 1, 2, 1)
+        coefficients = jnp.repeat(coefficients, 2, axis=0) * modes
+        projection = jnp.repeat(projection, 2, axis=0) * (modes / 2)
+        paths = tuple(jnp.repeat(x, 2, axis=0) for x in paths)
+        background = jnp.repeat(background, 2, axis=0)
+
     def exchange(upper, difference, total_occupation=False):
         def integrate(total, ray):
-            coeff, project, indices, lengths = ray
+            coeff, project, sky, indices, lengths = ray
             alpha = dust + jnp.sum(coeff * gather(difference), axis=1)
             emissivity = thermal + jnp.sum(coeff * gather(upper) / factor, axis=1)
 
@@ -135,14 +148,14 @@ def shared_transport(spectrum, shape, paths, angles, angular, width, velocity, v
                 outgoing = incoming * jnp.exp(-tau) + mean * distance[:, None] * emissivity[index]
                 return outgoing, None
 
-            boundary = jnp.broadcast_to(background, alpha.shape)
+            boundary = jnp.broadcast_to(sky, alpha.shape)
             incoming, _ = lax.scan(advance, boundary, (indices[:, 1:].T, lengths[:, 1:].T), reverse=True)
             chord = 2 * lengths[:, :1]
             mean, response = _exponential_integrals(alpha * chord)
             intensity = mean * incoming + response * chord * emissivity
             return total + project_lines(project * intensity[:, None, :]), None
 
-        occupation, _ = lax.scan(integrate, jnp.zeros_like(upper), (coefficients, projection, *paths))
+        occupation, _ = lax.scan(integrate, jnp.zeros_like(upper), (coefficients, projection, background, *paths))
         # Ordinary Lambda iteration retains all local photons, including
         # those from other transitions. No independent-line escape factor.
         return occupation if total_occupation else (1., occupation)
