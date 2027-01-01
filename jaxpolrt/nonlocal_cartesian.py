@@ -9,6 +9,7 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from jax.typing import ArrayLike
 
 from ._constants import _LIGHT_SPEED
+from ._overlap import SharedSpectrum, shared_transport
 from ._velocity import covariance_field
 from .cartesian_rays import RayPaths
 from .excitation import (
@@ -32,6 +33,19 @@ class NonlocalCartesianSolution(NamedTuple):
     maximum_profile_coverage: Array
 
 
+class SharedCartesianSolution(NamedTuple):
+    """Shared-grid result including negative line opacity at the last iterate."""
+
+    fractions: Array
+    mean_photon_occupation: Array
+    iterations: Array
+    relative_balance_error: Array
+    converged: Array
+    minimum_profile_coverage: Array
+    maximum_profile_coverage: Array
+    inverted: Array
+
+
 def solve_nonlocal_cartesian(
     level_energies_k: ArrayLike,
     level_weights: ArrayLike,
@@ -47,7 +61,8 @@ def solve_nonlocal_cartesian(
     velocity_m_s: ArrayLike = 0.0,
     velocity_variance_m2_s2: ArrayLike | None = None,
     velocity_covariance_m2_s2: ArrayLike | None = None,
-    channel_velocity_m_s: ArrayLike,
+    channel_velocity_m_s: ArrayLike | None = None,
+    shared_spectrum: SharedSpectrum | None = None,
     directions: ArrayLike,
     angle_weights: ArrayLike,
     paths: RayPaths | _TranslatedRayPaths | _ChordRayTemplate | _GroupedChordRayTemplate | None = None,
@@ -64,7 +79,7 @@ def solve_nonlocal_cartesian(
     angle_mesh: Mesh | None = None,
     cell_mesh: Mesh | None = None,
     shard_krylov_basis: bool = False,
-) -> NonlocalCartesianSolution:
+) -> NonlocalCartesianSolution | SharedCartesianSolution:
     """Solve a multilevel steady rate balance on a piecewise-constant XYZ grid.
 
     With a static 1D or (data, rt) JAX angle_mesh, each device transports
@@ -104,7 +119,12 @@ def solve_nonlocal_cartesian(
     positive and normalized internally. For volume quadrature supply the
     directions, angle_weights and paths returned together by
     prepare_chord_quadrature, omitting cell_size_m.
-    The strictly increasing spectral
+    Alternatively to velocity channels, pass a SharedSpectrum with explicit
+    centre paths for full line overlap and thermal dust pumping. This dense
+    float64 mode uses ordinary Lambda iteration without batching or meshes.
+    Empty gas cells still transport dust. See docs/shared_spectrum.md.
+
+    In independent mode the strictly increasing spectral
     samples have frequency detuning ``frequency_hz * channel_velocity_m_s/c``
     for each line. The line centre is shifted by the material velocity
     projected along the photon propagation direction. Every incoming face
@@ -113,7 +133,7 @@ def solve_nonlocal_cartesian(
     The solver averages the angular intensity along each target chord and
     over the local absorption profile, with complete redistribution. The
     default open-grid geometry uses one centre chord per direction and cell.
-    Lines share the rate balance and use separate transport windows. The
+    By default lines share the rate balance and use separate windows. The default
     radiation is scalar and the excitation omits Zeeman splitting, continuum
     coupling, line overlap and population inversion. Accuracy also depends
     on spatial, angular and spectral refinement. Both extrema of the raw
@@ -125,7 +145,7 @@ def solve_nonlocal_cartesian(
     Returned fractions and mean photon occupations have final axes for levels
     and retained radiative transitions, respectively. A cell with zero
     molecular density and zero collisional rates has zero fractions by
-    convention and transmits radiation unchanged. Its occupation diagnostic
+    convention and contributes no line opacity or emission. Its occupation diagnostic
     still uses the sampled local profile, or is zero if that profile is
     unsampled. Derivatives hold the vacuum mask and geometry fixed. The
     converged calculation uses implicit JVPs and VJPs with independent
@@ -141,6 +161,17 @@ def solve_nonlocal_cartesian(
     can require more cycles or fail the unchanged residual checks. Omit
     this option to retain JAX incremental GMRES with restart 32.
     """
+    if (shared_spectrum is None) == (channel_velocity_m_s is None):
+        raise ValueError("supply exactly one of channel_velocity_m_s or shared_spectrum")
+    if shared_spectrum is not None:
+        if not isinstance(paths, RayPaths) or cell_mesh is not None or angle_mesh is not None:
+            raise ValueError("shared_spectrum requires explicit RayPaths without meshes")
+        shared_spectrum = SharedSpectrum(*map(jnp.asarray, shared_spectrum))
+        if shared_spectrum.nodes_hz.dtype != jnp.float64 or jnp.asarray(frequency_hz).dtype != jnp.float64:
+            raise ValueError("shared_spectrum requires float64 nodes and rest frequencies with JAX x64 enabled")
+        if shared_spectrum.weights_hz.shape != shared_spectrum.nodes_hz.shape:
+            raise ValueError("expected matching shared frequency nodes and weights")
+        channel_velocity_m_s = shared_spectrum.nodes_hz
     translated = isinstance(paths, _TranslatedRayPaths)
     grouped = isinstance(paths, _GroupedChordRayTemplate)
     chord_template = isinstance(paths, (_ChordRayTemplate, _GroupedChordRayTemplate))
@@ -247,6 +278,8 @@ def solve_nonlocal_cartesian(
     variance = None if variance is None else jnp.asarray(variance)
     inputs = (energies, weights, down, density, width, kinetic, velocity, channels, angles, angular, bath, frequency,
               einstein_a, *((variance,) if variance is not None else ()))
+    if shared_spectrum is not None:
+        inputs += shared_spectrum
     if any(not (jnp.issubdtype(x.dtype, jnp.floating) or jnp.issubdtype(x.dtype, jnp.integer))
            for x in (*inputs, *geometry_values)):
         raise ValueError("physical inputs must be real-valued")
@@ -320,11 +353,17 @@ def solve_nonlocal_cartesian(
     collision = collision / scale[:, None, None]
     a_rate = einstein_a / scale[:, None]
     line_density = density[:, None] * (einstein_a * (_LIGHT_SPEED / frequency)**3 / (8 * jnp.pi))
-    exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
-        channels, angles, angular, paths, width, velocity, variance, line_density, background,
-        active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
-        grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
-    )
+    if shared_spectrum is not None:
+        exchange, coverage_min, coverage_max, resolved_geometry = shared_transport(
+            SharedSpectrum(*(x.astype(dtype) for x in shared_spectrum)), shape, paths, angles, angular,
+            width, velocity, variance, frequency, line_density, bath, ~empty,
+        )
+    else:
+        exchange, coverage_min, coverage_max, resolved_geometry = cartesian_excitation_transport(
+            channels, angles, angular, paths, width, velocity, variance, line_density, background,
+            active_profiles=~empty, ray_batch_size=ray_batch_size, spectral_batch_size=spectral_batch_size,
+            grid_shape=shape, cell_size_m=cell_size_m, axis_rule=axis_rule, angle_mesh=angle_mesh, cell_mesh=cell_mesh,
+        )
     coverage_valid = (coverage_min > 0) & (coverage_min >= minimum_profile_coverage)
     coverage_valid &= jnp.isfinite(coverage_max) & (coverage_max <= 2 - minimum_profile_coverage)
     valid_inputs = material_valid & geometry_valid & resolved_geometry & channels_valid & coverage_valid
@@ -385,7 +424,7 @@ def solve_nonlocal_cartesian(
     converged &= jnp.all((difference >= 0) | (density[:, None] == 0)) & jnp.all(fractions >= 0)
     converged &= nonnegative(occupation) & jnp.all(jnp.abs(fractions.sum(axis=-1) - (~empty)) <= 5 * tolerance)
     valid = _convergence_multiplier(converged, dtype)
-    return NonlocalCartesianSolution(
+    result = NonlocalCartesianSolution(
         (fractions * valid).reshape(*shape, n_levels),
         (occupation * valid).reshape(*shape, frequency.size),
         iterations.astype(jnp.int32),
@@ -394,3 +433,7 @@ def solve_nonlocal_cartesian(
         lax.stop_gradient(coverage_min),
         lax.stop_gradient(coverage_max),
     )
+    if shared_spectrum is not None:
+        inverted = (difference < 0) & (density[:, None] > 0)
+        return SharedCartesianSolution(*result, lax.stop_gradient(inverted.reshape(*shape, frequency.size)))
+    return result
