@@ -27,14 +27,16 @@ solution = solve_nonlocal_cartesian(
     dipole_axis=field, directions=rays, angle_weights=weights, paths=paths,
     shared_spectrum=spectrum, background_temperature_k=2.73)
 assert solution.converged
-K, j = rotor_line_coefficients(solution.fractions * co_density[..., None],
-                               f, a, observer_field)
+chord = trace_cartesian_rays(co_density.shape, spacing, origin, basis[2])
+absolute, contrast = render_population_spectrum(
+    solution, chord, basis, nodes_hz, co_density, sigma, f, a,
+    dipole_axis=field, velocity_m_s=velocity, background_temperature_k=2.73)
 ```
 
 [Run the complete example](../benchmarks/rotor_cloud.py) with the commands
-below. K and j are frequency integrated, with a line axis before the
-Stokes axes. Multiply by each Doppler profile in Hz⁻¹, sum lines and
-propagate from far to near. Positive Q is along the first sky axis.
+below. The [population camera](population_camera.md) accepts the same
+world-frame field as the solver and returns observer-frame IQUV.
+Positive Q is along the first sky axis.
 Use the full set of branches by default. The optional shared-grid
 capacity counts **branches** at each node (8 suffice for these separated
 CO bands). Check convergence before rendering. An inverted branch fails
@@ -64,8 +66,10 @@ chord. Local U′ drops out of the population rates by dipole symmetry.
 The same projection factors weight emission, extinction and pumping.
 This treatment assumes local statistical equilibrium, no transport of
 molecular alignment between cells, unpolarized boundaries and at most
-scalar thermal dust. V stays zero. For the camera gather densities
+scalar thermal dust. V stays zero. For custom transfer, gather densities
 and axes along the chord and use one observer basis for the entire ray.
+The lower-level K and j below are integrated over frequency. Multiply
+by each profile in Hz⁻¹ and sum the line axis before transfer.
 
 ```python
 # idx and ds are in incident-to-observer order, without padding.
@@ -156,7 +160,7 @@ four-level comparison. The first three benchmarks use dark boundaries.
   order per hemisphere. These jointly refine the finite domain and
   quadrature at fixed 0.4σ spacing and tolerance 1e−10.
 * **Oblique camera.** The moving 2×2×2 cloud uses a 2.73 K background.
-  The four crossed cells give agreement within 8e−16 of I with SciPy
+  The four crossed cells give agreement within 1.3e−15 of I with SciPy
   affine matrix exponentials on the same frozen coefficients. Using
   16, 24, 32 polar nodes and twice as many azimuths changes Q/I and
   U/I by at most 3.89e−5 then 1.06e−5 across 99 channels. This angular

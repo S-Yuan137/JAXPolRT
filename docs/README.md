@@ -14,6 +14,7 @@ Use the forward workflow for a complete scene calculation. Use the array APIs to
 | [Low-level transport API](transport.md) | Stokes transfer with prescribed coefficients, thermal dust, normal and overlapping Zeeman lines, local line excitation, and Rayleigh source and transport functions. |
 | [Numerical design](numerical_design.md) | SI and FP64, relative spectral coordinates, and stable arithmetic for weak observables and extreme optical depths. |
 | [Three-dimensional molecular excitation](nonlocal_cartesian.md) | Statistical equilibrium, angular and spectral quadrature, convergence, differentiation and solver configuration. |
+| [Spectra from shared populations](population_camera.md) | Oblique OH and CO spectra, continuum subtraction and receiver channels. |
 | [Overlapping lines and FIR pumping](oh_fir.md) | Shared-frequency excitation, HCN and OH benchmarks. |
 | [Magnetic alignment of a J = 1 → 0 line](dipole.md) | Rapid precession, polarized feedback and angular tests. |
 | [CO rotational alignment](rotor.md) | Multiple J levels, magnetic sublevels, PyRaTE comparison and oblique spectra. |

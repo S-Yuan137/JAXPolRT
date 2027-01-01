@@ -65,6 +65,7 @@ from ._overlap import SharedSpectrum, shared_frequency_grid
 from .nonlocal_cartesian import solve_nonlocal_cartesian
 from .nonlocal_excitation import solve_nonlocal_slab
 from .oblique import prepare_oblique_camera
+from .population_camera import render_population_spectrum
 from .parameters import forward_parameters
 from .projection import prepare_conservative_projection, project_column
 from .rayleigh_cartesian import rayleigh_point_source_moments, render_rayleigh_cartesian, solve_rayleigh_cartesian
@@ -131,6 +132,7 @@ __all__ = [
     "render_forward",
     "render_gaussian_line",
     "render_gaussian_spectrum",
+    "render_population_spectrum",
     "render_mueller_cartesian",
     "render_mueller_emissivity",
     "render_rayleigh_cartesian",

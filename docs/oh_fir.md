@@ -20,6 +20,10 @@ The observer looks along the outgoing +z photon direction. Scalar spectra
 cover all four lines. Pass the two pinned POLARIS main-line patterns to
 obtain IQUV for IDs 2 and 3. Only this camera includes Zeeman splitting.
 
+For arbitrary observing frequencies use the [population camera](population_camera.md).
+In the original slab benchmark, pass the same `sigma` in m/s to `model`
+and `observe` when changing the default width of 1000 m/s.
+
 ## Illumination and signed contrasts
 
 The plane-parallel cloud has length 10¹⁵ m, T = 20 K, para-H₂ density

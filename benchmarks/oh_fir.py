@@ -54,7 +54,7 @@ def model(path, levels=24, cells=2, order=3, spacing=300., sigma=1000.):
     return gas, jax.jit(solve)
 
 
-def observe(gas, lines, x, column, external, mixed, shear=0., field=(1., 2., 4.)):
+def observe(gas, lines, x, column, external, mixed, shear=0., field=(1., 2., 4.), sigma=1000.):
     """Binned line contrast above the dust continuum along +z in RJ kelvin.
 
     Pass None for lines to compute scalar quartet spectra. Otherwise supply
@@ -71,7 +71,7 @@ def observe(gas, lines, x, column, external, mixed, shear=0., field=(1., 2., 4.)
         nu, gas.einstein_a_s[select])
     velocity = shear*((jnp.arange(cells)+0.5)/cells-0.5)
     center = nu*(1+velocity[:, None]/c)
-    sigma = nu*1000./c
+    sigma = nu*sigma/c
     edges = np.linspace(-4250., 4250., 86)
     f = (nu[:, None]*(1+(edges[:-1]+50.)/c)).ravel()
     if lines is None:

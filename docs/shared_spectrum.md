@@ -19,6 +19,7 @@ solution = solve_nonlocal_cartesian(
 )
 ```
 
+Render this solution with the [population camera](population_camera.md).
 For a complete scene see [OH illumination and HCN validation](oh_fir.md).
 Use `nodes_hz, weights_hz = jaxpolrt.shared_frequency_grid(rest_hz, 10500., 300.)`
 for the midpoint rule in that example (half-width and spacing in m/s).

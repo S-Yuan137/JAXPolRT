@@ -9,7 +9,7 @@ from scipy.constants import c, h, k
 from scipy.linalg import expm
 
 from benchmarks.rotor_co import TEMP, WIDTH, catalog, mixing
-from jaxpolrt import (SharedSpectrum, cell_center_ray_paths, formal_solve, rotor_line_coefficients,
+from jaxpolrt import (SharedSpectrum, cell_center_ray_paths, render_population_spectrum, rotor_line_coefficients,
                       rotor_rate_table, shared_frequency_grid, solve_nonlocal_cartesian, trace_cartesian_rays)
 
 
@@ -62,20 +62,26 @@ def cloud(data, order, snapshot=None, *, uniform=False):
     n = unit([.35, -.22, 1.])
     ey = unit(np.cross(n, [1., 0., 0.]))
     basis = np.array([np.cross(ey, n), ey, n])
-    idx, ds = trace_cartesian_rays(shape, spacing, spacing*[1.6, .7, 2.], n)
+    chord = trace_cartesian_rays(shape, spacing, spacing*[1.6, .7, 2.], n)
+    nodes = (f[:, None]*(1+np.linspace(-4., 4., 33)*WIDTH/c)).ravel()
+    stokes, contrast = render_population_spectrum(
+        result, chord, basis, nodes, co, WIDTH, f, a, dipole_axis=field,
+        velocity_m_s=velocity, background_temperature_k=2.73)
+
+    # Independently assemble profiles and propagate the frozen solution.
+    idx, ds = chord
     idx, ds = idx[ds > 0][::-1], ds[ds > 0][::-1]
     densities = (result.fractions*co[..., None]).reshape(-1, 10)[idx]
     axes = np.broadcast_to(field, (*shape, 3)).reshape(-1, 3)[idx]@basis.T
     matrix, emission = jax.vmap(rotor_line_coefficients, in_axes=(0, None, None, 0))(densities, f, a, axes)
     shift = velocity.reshape(-1, 3)[idx]@n
-    nodes = (f[:, None]*(1+np.linspace(-4., 4., 33)*WIDTH/c)).ravel()
     dv = (nodes[:, None]-f)*c/f
     profile = np.exp(-.5*((dv[:, None, :]-shift[:, None])/WIDTH)**2)*c/(f*WIDTH*np.sqrt(2*np.pi))
     K = np.einsum('vdl,dlij->vdij', profile, matrix)
     j = np.einsum('vdl,dli->vdi', profile, emission)
     sky = np.zeros((len(nodes), 4))
     sky[:, 0] = 2*h*nodes**3/c**2/np.expm1(h*nodes/(k*2.73))
-    stokes = np.asarray(jax.vmap(formal_solve, in_axes=(0, 0, None, 0))(K, j, ds, sky))
+    np.testing.assert_allclose(stokes-contrast, sky, atol=1e-29, rtol=1e-12)
     # Independent affine matrix exponential on the frozen coefficients.
     expected = sky.copy()
     for i, length in enumerate(ds):
@@ -86,7 +92,7 @@ def cloud(data, order, snapshot=None, *, uniform=False):
         expected = np.einsum('vij,vj->vi', step[:, :4, :4], expected)+step[:, :4, 4]
     error = np.max(abs(stokes-expected)/expected[:, :1])
     assert error < 1e-11
-    linear = (stokes[:, 1:3]/stokes[:, :1]).reshape(3, -1, 2)
+    linear = np.asarray(stokes[:, 1:3]/stokes[:, :1]).reshape(3, -1, 2)
     print(order, len(ds), error, linear[:, 16])
     return linear
 
