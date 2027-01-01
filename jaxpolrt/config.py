@@ -245,6 +245,7 @@ class RunConfig:
     channel_batch_size: int = 8
     output: Path | None = None
     overwrite: bool = False
+    axial_tile_rows: int | None = None
 
 
 @dataclass(frozen=True)
@@ -954,6 +955,10 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
             any(line.excitation_radiation == "illumination" for line in lines),
         )
     run = _section(mapping, "run", RunConfig)
+    if run.get("axial_tile_rows") is not None and (
+        observation.oblique is not None or not (has_dust or has_zeeman or line_tables)
+    ):
+        raise ValueError("run.axial_tile_rows requires an axial dust or line camera")
     precision = _choice(run.get("precision", "float64"), "run.precision", ("float32", "float64"))
     if observation.receiver_gauss_order is not None:
         _receiver_rule(observation.receiver_velocity_edges_m_s, observation.receiver_gauss_order, precision)
@@ -966,6 +971,9 @@ def config_from_mapping(mapping, *, base_dir=None) -> ForwardConfig:
             precision=precision,
             channel_batch_size=_integer(run.get("channel_batch_size", 8), "run.channel_batch_size", minimum=1),
             output=_path(run.get("output"), "run.output", base),
+            axial_tile_rows=None if run.get("axial_tile_rows") is None else _integer(
+                run["axial_tile_rows"], "run.axial_tile_rows", minimum=1,
+            ),
             overwrite=_boolean(run.get("overwrite", False), "run.overwrite"),
         ),
         schema_version=version,
@@ -1020,6 +1028,8 @@ def config_to_mapping(config: ForwardConfig) -> dict:
         return value
 
     result = json_value(asdict(config))
+    if config.run.axial_tile_rows is None:
+        result["run"].pop("axial_tile_rows")
     observation = result["observation"]
     if observation.get("receiver_gauss_order") is None:
         observation.pop("receiver_gauss_order", None)

@@ -37,7 +37,7 @@ def columns(shape, axis, mesh, read):
     return jax.make_array_from_callback(tuple(padded), layout, load)
 
 
-def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None):
+def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, rays=None, tile_rows=None):
     view = {"los_axis": los} if oblique is None else {"oblique": oblique}
     line = dict(mode="zeeman_populations" if prescribed else "zeeman",
                 catalog="gas.dat", zeeman_catalog="splitting.dat", transitions=[3], micro_sigma_m_s=50.)
@@ -50,7 +50,8 @@ def model(directory, los, size, mesh=None, prescribed=False, *, oblique=None, ra
         "observation": {**view, "dust_frequencies_hz": [230e9, 353e9],
                         "output_contrast": True, "beam_fwhm_arcsec": 5., "distance_m": 4e18, "beam_half_width": 2, "receiver_velocity_edges_m_s": [-300., -60., 60., 300.],
                         "receiver_gauss_order": 4},
-        "run": {"precision": "float64" if jax.config.x64_enabled else "float32", "channel_batch_size": 4},
+        "run": {"precision": "float64" if jax.config.x64_enabled else "float32", "channel_batch_size": 4,
+                "axial_tile_rows": tile_rows},
     }, base_dir=directory)
     catalogs = prepare_line_catalogs(config)
 

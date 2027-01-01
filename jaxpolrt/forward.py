@@ -591,9 +591,30 @@ def _render_view(config, fields, density, cell_size, world_velocity, world_field
     ), axis=-1)
     velocity = None if world_velocity is None else -sign * orient(world_velocity[..., axes[2]])
     los_variance = None if variance is None else orient(diagonal_variance(variance)[..., axes[2]])
-    products = _render_transport(
-        config, fields, density, prepared, spectra, orient, cell_size[axes[2]], velocity, field, los_variance,
-    )
+    rows = density.shape[axes[0]]
+    width = config.run.axial_tile_rows
+
+    def render(select):
+        return _render_transport(
+            config, fields, density, prepared, spectra, lambda x: select(orient(x)), cell_size[axes[2]],
+            select(velocity), select(field), select(los_variance),
+        )
+
+    if width is None or width >= rows:
+        products = render(lambda x: x)
+    else:
+        # Tile complete ordered rays after global excitation. Repeat the
+        # final valid row only inside transport, before any beam or loss.
+        def tile(start):
+            ids = jnp.minimum(start + jnp.arange(width), rows - 1)
+            return render(lambda x: x[ids] if x is not None and x.ndim >= 3 else x)
+
+        def assemble(x):
+            # tile, [window,] channel, row, column, Stokes
+            x = jnp.moveaxis(x, 0, -4)
+            return x.reshape(*x.shape[:-4], -1, *x.shape[-2:])[..., :rows, :, :]
+
+        products = tree.map(assemble, lax.map(checkpoint(tile), jnp.arange(0, rows, width)))
     pixel_size = jnp.stack((cell_size[axes[0]], cell_size[axes[1]]))
     return products, pixel_size
 

@@ -202,6 +202,109 @@ These compiler estimates exclude runtime allocator overhead. Complete
 image planes for FFTs and local transport intermediates still need to fit.
 These measurements do not establish a feasible 512³ training run.
 
+### Axial camera memory
+
+Set `[run]` → `axial_tile_rows = 4` in TOML or the corresponding
+mapping key. Omit it for the original full-height camera. This positive
+integer caps the first sky dimension of each line and dust transport
+call, independently of `channel_batch_size` and second-axis sharding.
+Oblique views already have ray batches and reject this option.
+Illumination itself is unaffected.
+
+The global excitation solve and its residual stay outside the tiles.
+A checkpointed JAX map selects complete ordered columns and evaluates
+the existing channel blocks, profiles and Stokes scans on demand.
+Reverse mode replays a tile from the material and incident spectrum.
+It never inverts an absorbing segment. Extra copies of the last row
+are trimmed before the native-plane beam and channel response.
+For training, reduce weighted errors on the physical output as
+`sum(w * error**2) / sum(w)` with broadcast weights and positive total
+weight. Do this once on global arrays. Do not average tile means.
+The example uses separate weighted means for line and dust.
+
+**Capacity plan.** The line and dust scans already checkpoint segment
+responses. The large reverse workspace in axial Zeeman transport includes
+channel-block propagation matrices over the whole local slab. Bound that
+workspace first. The material, global populations, complete camera products
+and requested voxel gradients can still dominate. In particular, gradients
+of a compact law need less output storage but may still require volume
+temporaries. Nonlocal transport already checkpoints frequency blocks and
+uses an implicit root with partitioned Krylov storage. Keep both primal
+and transpose checks. Do not truncate the cloud or differentiate a shorter
+iteration to fit memory.
+
+Run [the probe](../examples/gradient_memory.py) from an installed checkout
+with the same devices and precision for both settings. It compares scalar
+loss, shared parameter derivatives and derivatives of the material inputs.
+The nonlocal example varies abundance or density and keeps its 5×3 oblique
+camera fixed. Its cost is not a camera tiling comparison.
+
+```bash
+export JAX_ENABLE_X64=1 JAX_PLATFORMS=cpu JAX_NUM_CPU_DEVICES=4
+python examples/gradient_memory.py --cells 32
+python examples/gradient_memory.py --cells 32 --tile-rows 4
+python examples/gradient_memory.py --cells 16 --nonlocal-line
+```
+
+JAX 0.12.1, four logical CPU devices, FP64, 32³ OH LTE plus dust,
+12 Gauss nodes in blocks of four, 32² pixels. The two runs use the
+same physical inputs and objective. XLA estimates below are bytes
+per device. Timings are medians of three synchronized calls after
+compilation and one first execution, in seconds.
+
+| Signature | Arguments | Output | Temp default | Temp 4 rows | Warm default | Warm 4 rows |
+|---|---:|---:|---:|---:|---:|---:|
+| Forward | 589840 | 8 | 8540504 | 1681312 | 0.106 | 0.117 |
+| Two shared log scales | 589840 | 40 | 27276304 | 4700792 | 0.449 | 0.522 |
+| All five material fields | 589840 | 589880 | 35083792 | 5808120 | 1.025 | 0.412 |
+
+Aliased bytes were zero. The shared reverse HLO has a
+`f64[4,32,8,32,4,4]` matrix buffer (4 MiB). With four rows it is
+`f64[4,4,8,32,4,4]` (512 KiB). Loss was 0.3264367434138844 in both
+runs. Small CPU timings vary and the shared gradient slowed down.
+Use tiling for capacity and measure throughput on the target hardware.
+
+The separate 16³ two-window nonlocal run used 13576 argument bytes,
+zero alias bytes and 8/32/8216 output bytes (loss, abundance, density).
+Temps were 1309800/2412744/2413000 bytes and warm medians
+0.461/1.255/0.736 s. Both pullbacks retained seven [4096,2] and
+four [4096,3] FP64 leaves, including captured inputs. These counts
+are not additive memory estimates. Row tiling does not address this
+global solve.
+
+**Hardware acceptance.** On a single GPU host start with the small
+case above using `unset JAX_NUM_CPU_DEVICES` and `export JAX_PLATFORMS=cuda`.
+Confirm the printed backend and mesh. Repeat with `JAX_ENABLE_X64=0`.
+Use `--residuals` on small inputs for AD residuals and XLA's
+`XLA_FLAGS=--xla_dump_to=/path/to/private/directory` for optimized
+buffer reports. Use `--signature material` (or `shared`, `forward`) to isolate device
+peaks. Inspect allocator high-water marks and a device trace, including
+collectives and any full-slab scatter in the transpose. A compiler
+estimate is not peak HBM. Compare cold compile, first execution and
+synchronized warm median separately.
+
+Compare against untiled FP64 on the same grid. Check finite excitation
+and gradients, every native and receiver Stokes component separately,
+the JVP/VJP dot product and a centered directional difference over a
+step-size plateau. For the small OH example aim for peak-normalized
+component and gradient disagreement below 1e-8 in FP64 or 1e-4 against
+same-precision untiled FP32. Check absolute error near nulls. Recheck
+physical accuracy against FP64 before accepting FP32. Keep the existing
+geometry restrictions. No half-precision transport is assumed.
+
+Increase to 64³, 128³, 256³ and only then 512³, checking available
+memory each time. `--compile-only` still builds the sharded inputs.
+Compare time at matched accuracy including replay. Avoid donation when
+reusing inputs for comparisons. Consider donation or host offload only
+after profiling live buffers. This probe does not launch multiple hosts.
+
+**Next experiment.** If long-column replay still dominates, generate
+coefficients inside checkpointed contiguous depth blocks carrying the
+incoming absolute and contrast Stokes vectors. Compare against row
+tiling alone at identical channel count and full beam. If voxel
+cotangents dominate instead, profile passing tiles as scan inputs to
+avoid repeated dense scatter updates.
+
 ## Oblique cameras with distributed material
 
 For a fixed orthographic view, `column_mesh` also supports independent

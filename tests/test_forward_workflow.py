@@ -76,8 +76,19 @@ def test_conflicting_line_names_refused(other):
     assert len(config_from_mapping({**settings, "lines": {"co": specification, other: specification}}).lines) == 2
 
 
+def test_axial_tile_settings():
+    settings = {"dust": {"kappa_i_m2_kg": 2., "kappa_p_m2_kg": .1}, "observation": {"dust_frequencies_hz": [230e9]}}
+    for bad in (True, 0, -1, 1.5):
+        with pytest.raises(ValueError, match="axial_tile_rows"):
+            config_from_mapping({**settings, "run": {"axial_tile_rows": bad}})
+    settings["observation"]["oblique"] = {"los_direction": [1., 2., 3.]}
+    with pytest.raises(ValueError, match="axial_tile_rows"):
+        config_from_mapping({**settings, "run": {"axial_tile_rows": 2}})
+
+
 @pytest.mark.smoke
-def test_forward_zeeman_matches_circular_modes_from_opposite_views():
+@pytest.mark.parametrize("tile_rows", [None, 2])
+def test_forward_zeeman_matches_circular_modes_from_opposite_views(tile_rows):
     rest, coefficient, sigma_v, opacity, length = 1.667359e9, 9.81e9, 95.0, 5e5, 1e14
     density = np.array([[[1.4e-16, 2e-16]]])
     temperature = np.array([[[11.0, 23.0]]])
@@ -94,7 +105,7 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
                 "los_axis": los_axis, "line_velocity_min_m_s": -650.0,
                 "line_velocity_max_m_s": 650.0, "line_channels": 65,
             },
-            "run": {"channel_batch_size": 3},
+            "run": {"channel_batch_size": 3, "axial_tile_rows": tile_rows},
         })
         resolved = config_to_mapping(config)
         assert resolved["observation"]["los_axis"] == los_axis
@@ -103,7 +114,7 @@ def test_forward_zeeman_matches_circular_modes_from_opposite_views():
         assert config_from_mapping({**resolved, "observation": legacy}) == config
         assert config_from_mapping(resolved) == config
         products = jax.jit(lambda arrays: render_forward(config, arrays))({
-            "density": density, "gas_temperature_k": temperature,
+            "density": np.repeat(density, 3 if tile_rows else 1, axis=0), "gas_temperature_k": temperature,
             "velocity": velocity, "magnetic_field": field,
         })
         frequency = np.asarray(products["line_frequency_hz"])

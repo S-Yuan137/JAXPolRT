@@ -37,7 +37,8 @@ if __name__ == "__main__":
     physical = jax.tree.map(lambda x: np.asarray(x)[:, :, :3], cloud)
     for data in (cloud, physical):
         data["oh_boundary_iquv"] = np.array([1., .1, -.05, .03])*1e-21
-    distributed = model(directory, "+x", 3, rt, prescribed=True)
+    # Three sky rows and two rows per tile exercise both padding axes.
+    distributed = model(directory, "+x", 3, rt, prescribed=True, tile_rows=2)
     serial = jax.jit(model(directory, "+x", 3, prescribed=True))
     p, dp = jnp.array([.03, -.07]), jnp.array([.8, -.3])
 
@@ -52,6 +53,12 @@ if __name__ == "__main__":
         scale = np.max(np.abs(reference), axis=(0, 1, 2))
         np.testing.assert_allclose(image, reference, rtol=1e-8, atol=1e-15)
         np.testing.assert_allclose(slope/(scale+1e-30), (plus-minus)/(2*h)/(scale+1e-30), atol=1e-6)
+
+    # A non-uniform receiver cotangent crosses the tile boundary through
+    # the beam. The repeated final row must receive no extra gradient.
+    weights = jnp.linspace(-1., 2., images[1].size).reshape(images[1].shape)
+    gradient = jax.jit(jax.grad(lambda v: jnp.vdot(distributed(v, cloud)[1], weights)))(p)
+    np.testing.assert_allclose(gradient @ dp, jnp.vdot(slopes[1], weights), rtol=1e-8, atol=1e-13)
 
     # Reverse the other axis and sightline with two independent data shards.
     mesh = Mesh(np.array(jax.devices()).reshape(2, 2), ("data", "rt"))
