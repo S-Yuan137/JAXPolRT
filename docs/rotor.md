@@ -189,6 +189,9 @@ the signed signal changes from −2.08e−4 at S=0.02 to positive near
 the peak. Absolute-value plots hide this reversal. See the separate
 [two-level Fig. 7 comparison](dipole.md) for the isolated line.
 
+See the [fixed-geometry feedback benchmark](rotor_feedback.md) for a comparison
+with one pass of alignment from converged scalar radiation.
+
 ## Tests with nonparallel axes
 
 Using the same pinned CO file and environment as above, run
