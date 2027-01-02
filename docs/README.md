@@ -16,6 +16,7 @@ Use the forward workflow for a complete scene calculation. Use the array APIs to
 | [Three-dimensional molecular excitation](nonlocal_cartesian.md) | Statistical equilibrium, angular and spectral quadrature, convergence, differentiation and solver configuration. |
 | [Spectra from shared populations](population_camera.md) | Oblique OH and CO spectra, continuum subtraction and receiver channels. |
 | [Overlapping lines and FIR pumping](oh_fir.md) | Shared-frequency excitation, HCN and OH benchmarks. |
+| [Para-ammonia spectra](nh3.md) | (1,1) and (2,2) inversion groups, hyperfine collisions, overlap and velocity gradients. |
 | [Magnetic alignment of a J = 1 → 0 line](dipole.md) | Rapid precession, polarized feedback and angular tests. |
 | [CO rotational alignment](rotor.md) | Multiple J levels, magnetic sublevels, PyRaTE comparison and oblique spectra. |
 | [Tabulated Mueller scattering](mueller_cartesian.md) | Optical table conventions, angular conservation, the transport equation and the Python API. |
