@@ -9,7 +9,7 @@ main signal. The satellites respond differently.
 ## Run from the repository root
 
 Use the prototype dependencies. The CPU run used Python 3.12, JAX 0.12.1,
-NumPy 2.5.5 and SciPy 1.18.1. Only the last command needs pythonradex 3.0.3.
+NumPy 2.5.5 and SciPy 1.18.1. Only the last two commands need pythonradex 3.0.3.
 
 ```sh
 curl -fsSL 'https://home.strw.leidenuniv.nl/~moldata/datafiles/p-nh3%40loreau.dat' -o p-nh3.dat
@@ -18,6 +18,7 @@ python -m benchmarks.nh3 p-nh3.dat
 python -m benchmarks.nh3_reference p-nh3.dat
 python -m benchmarks.nh3_checks p-nh3.dat
 python -m benchmarks.nh3_lvg p-nh3.dat
+python -m benchmarks.nh3_slab p-nh3.dat
 ```
 
 [The example](../benchmarks/nh3.py) uses the existing shared-frequency solver
@@ -157,6 +158,67 @@ areas by at most 2.56×10⁻⁷ K km/s. Doubling the receiver sampling changes
 individual channel means by less than 0.93 mK. These discretization
 effects exceed the differences between solvers on matched grids.
 
+## Full overlap in an independent static slab code
+
+[The pythonradex 3.0.3 slab benchmark](../benchmarks/nh3_slab.py) uses
+`static slab`, Gaussian FWHM 1 km/s and `treat_line_overlap=True` with
+the same CMB, no dust and 10 K gas. It checks both readers' 48 energies
+and weights, 115 line endpoints, frequencies and A coefficients, and all
+1127 para-H₂ collision rows at all 11 temperatures. The package identifies
+192 overlapping pairs by intersecting ±1.57 FWHM intervals. This is a
+pair-selection rule for excitation. JAX integrates the shared frequency
+grid without imposing this pair cutoff.
+
+Both approaches average radiation over depth and angle for one uniform
+population vector. For total normal optical depth τ, the escape factor is
+the integral of μ[1−exp(−τ/μ)]/τ over 0 < μ < 1. JAX uses 192 angular
+nodes and 100 m/s excitation spacing for this check. For the thin case,
+increasing 96 to 192 changes areas by under 2.45×10⁻⁶ relative.
+Pythonradex interpolates an integral tabulated with 200 equally spaced
+μ points from 10⁻⁵ to 1, taking β = 1 below τ = 10⁻⁵. Its Gaussian
+profile integrals use adaptive trapezoids with a 1% change criterion.
+Its mean relative excitation-temperature iteration target here is 10⁻¹⁰
+over all positive-opacity lines.
+
+The package's normal-ray spectrum returns S[1−exp(−τ)]. We subtract
+the absorbed CMB at each frequency before averaging into the same 210
+signed channels. At 10⁴ cm⁻³ the maxima below compare JAX to **stock
+pythonradex**. Relative errors use pythonradex as denominator.
+
+| Column (cm⁻²) | Max relative population | Max absolute fraction difference | Max channel difference (K) | Max relative area, all ten groups |
+|---|---:|---:|---:|---:|
+| 10¹² | 1.74×10⁻³ | 7.21×10⁻⁶ | 4.84×10⁻⁶ | 5.82×10⁻⁴ |
+| 10¹⁴ | 9.07×10⁻⁴ | 2.37×10⁻⁷ | 1.10×10⁻⁵ | 1.49×10⁻⁴ |
+
+At 10¹⁴ cm⁻² the (1,1) main areas are 1.647722 and 1.647733 K km/s,
+and the (2,2) main areas are 0.092540 and 0.092551 respectively.
+The largest relative population discrepancies are in levels 20 and 29
+for the thin and moderate cases, with fractions 3.08×10⁻¹¹ and 1.38×10⁻¹².
+At 10³ cm⁻³ and 10¹⁴ cm⁻² both codes flag IDs 22, 23, 24, 26, 27, 31
+and 32. The benchmark excludes this case from spectral comparisons.
+A divide warning can arise in `rate_equations.py` when NumPy evaluates
+the unused branch of the zero-opacity selection. The checks require
+finite optical depths, normalized positive populations and finite
+accepted spectra.
+
+Two diagnostics help interpret the differences.
+
+* With pythonradex populations fixed, applying the independent slab
+  camera above instead of the package camera changes channels by at most
+  5.06×10⁻⁸ and 4.06×10⁻⁶ K respectively. Pythonradex uses ΔE/h for
+  Einstein B, catalog centers for the profiles and running frequency
+  in the opacity denominator. JAX uses the catalog rest frequency for
+  the line coefficients.
+* In a separate **modified** pythonradex calculation, replacing only
+  its angular escape table by the analytic integral [½−E₃(τ)]/τ reduces
+  maximum relative area differences to 6.63×10⁻⁶ and 5.53×10⁻⁶ or less.
+  The largest relative population differences become 1.19×10⁻⁶ and
+  1.41×10⁻⁴ or less. Angular integration explains much of the thin-case
+  discrepancy. This diagnostic does not enter the stock acceptance checks.
+
+This comparison covers a static homogeneous slab. The moving layers still
+have only the independent SciPy reference.
+
 ## Can MOLPOP-CEP check this overlap calculation?
 
 A source audit of [MOLPOP-CEP c358267](https://github.com/aasensio/molpop-cep/tree/c35826774521ee9c9c440646ddd559d2d6ea821e/Source)
@@ -212,4 +274,4 @@ when self-absorption probability is below 10⁻³
 (`sol_molpop.f90:442–465,526–598`, `maths_molpop.f90:1248–1302`).
 The CMB is evaluated at line centers (`io_molpop.f90:352–367`).
 Thus a thin isolated-line agreement alone would not test overlap.
-The independent full-overlap evidence here remains the SciPy calculation.
+The static full-overlap checks above use SciPy and pythonradex.
