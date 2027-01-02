@@ -156,3 +156,60 @@ absolute area changes for 6→12→24→48 angles are 2.48×10⁻⁴, 3.10×10�
 areas by at most 2.56×10⁻⁷ K km/s. Doubling the receiver sampling changes
 individual channel means by less than 0.93 mK. These discretization
 effects exceed the differences between solvers on matched grids.
+
+## Can MOLPOP-CEP check this overlap calculation?
+
+A source audit of [MOLPOP-CEP c358267](https://github.com/aasensio/molpop-cep/tree/c35826774521ee9c9c440646ddd559d2d6ea821e/Source)
+([paper](https://arxiv.org/abs/1806.02611)) found two barriers to a
+matched external test. No MOLPOP-CEP spectra or populations were used.
+
+* **Multiple zones.** In `Source/io_molpop.f90:62–81,265–290`, CEP selects
+  `kbeta=3`. Overlap requires `kbeta=2` (single-zone SLAB) and disallows
+  dust absorption. There is no CEP overlap path for the two moving layers.
+* **Single zone.** Even for a static dust-free slab, the overlap index
+  misses 14 nonzero transitions at 10 K. The input routine weights A by
+  the upper Boltzmann weight before `molpop.f90:155–163` calls `numlin`
+  (`io_molpop.f90:739–751,1060–1067`). The line list requires weighted
+  A ≥ 10⁻¹⁶ (`maths_molpop.f90:1372–1405`). The rate and overlap loops
+  instead skip only zero A and look up indices by matching endpoints
+  (`sol_molpop.f90:435–445,540–575`). For missing entries those searches
+  cannot assign the intended index. A converged run would not establish
+  that all 115 lines were coupled correctly.
+
+Reproduce the line-list check using the download above and the constants
+from `maths_molpop.f90:1489–1491`. Both the original energy zero and
+the para ground state as zero give IDs 86–88, 90–91, 95–96, 105–107,
+109–110 and 114–115.
+
+```python
+from math import exp
+from pathlib import Path
+
+rows = Path("p-nh3.dat").read_text().splitlines()
+levels = [tuple(map(float, row.split()[1:3])) for row in rows[7:55]]
+hc_k = 6.62606876e-27 * 2.99792458e10 / 1.3806503e-16
+for zero in (0., levels[0][0]):
+    missing = []
+    for row in rows[58:173]:
+        line, upper, _, a, *_ = row.split()
+        energy, g = levels[int(upper)-1]
+        if 0 < float(a)*g*exp(-hc_k*(energy-zero)/10) < 1e-16:
+            missing.append(int(line))
+    print(missing)
+```
+
+There is also a spectroscopy mismatch. The molecule reader derives
+frequencies from level differences (`io_molpop.f90:1030–1054`). Rounded
+energies collapse the 600 Hz separation of IDs 2 and 6. Even refitting
+energies cannot exactly preserve the listed frequencies. The closed
+level cycle ν₇ − ν₈ + ν₁₃ − ν₁₁ gives −100 Hz instead of zero.
+
+The single-zone algorithm does include frequency-dependent absorption.
+For 1 km/s FWHM its Doppler width is 0.60056 km/s. It admits neighbors
+within five Doppler widths, uses a fixed 16-point Hermite rule and an
+exponential-integral slab average, and falls back to isolated escape
+when self-absorption probability is below 10⁻³
+(`sol_molpop.f90:442–465,526–598`, `maths_molpop.f90:1248–1302`).
+The CMB is evaluated at line centers (`io_molpop.f90:352–367`).
+Thus a thin isolated-line agreement alone would not test overlap.
+The independent full-overlap evidence here remains the SciPy calculation.
